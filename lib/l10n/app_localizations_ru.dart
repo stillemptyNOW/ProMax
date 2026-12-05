@@ -1167,6 +1167,9 @@ class AppLocalizationsRu extends AppLocalizations {
   String get callStatusEnded => 'Звонок завершён';
 
   @override
+  String get callWebPushUnavailable => 'Входящий звонок уже недоступен';
+
+  @override
   String get callDecline => 'Отклонить';
 
   @override
@@ -5666,7 +5669,7 @@ class AppLocalizationsRu extends AppLocalizations {
   }
 
   @override
-  String get pluginsScreenPickPmxFile => 'Выберите файл с расширением .pmx';
+  String get pluginsScreenPickPmxFile => 'Выберите файл .pmx или .kinet';
 
   @override
   String get pluginsScreenReadFileFailed =>
@@ -5674,7 +5677,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String pluginsScreenOpenFailed(String error) {
-    return 'Не удалось открыть .pmx: $error';
+    return 'Не удалось открыть плагин: $error';
   }
 
   @override
@@ -5682,7 +5685,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String pluginsScreenDownloadFailed(String error) {
-    return 'Не удалось загрузить .pmx: $error';
+    return 'Не удалось загрузить плагин: $error';
   }
 
   @override
@@ -5743,7 +5746,7 @@ class AppLocalizationsRu extends AppLocalizations {
   String get pluginsScreenTitle => 'Плагины';
 
   @override
-  String get pluginsScreenInstallFile => 'Установить .pmx';
+  String get pluginsScreenInstallFile => 'Установить .pmx или .kinet';
 
   @override
   String get pluginsScreenInstallUrl => 'Установить по URL';

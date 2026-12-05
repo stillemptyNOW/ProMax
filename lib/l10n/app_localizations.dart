@@ -2252,6 +2252,12 @@ abstract class AppLocalizations {
   /// **'Call ended'**
   String get callStatusEnded;
 
+  /// No description provided for @callWebPushUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The incoming call is no longer available'**
+  String get callWebPushUnavailable;
+
   /// No description provided for @callDecline.
   ///
   /// In en, this message translates to:
@@ -10037,7 +10043,7 @@ abstract class AppLocalizations {
   /// No description provided for @pluginsScreenPickPmxFile.
   ///
   /// In en, this message translates to:
-  /// **'Choose a file with the .pmx extension'**
+  /// **'Choose a .pmx or .kinet file'**
   String get pluginsScreenPickPmxFile;
 
   /// No description provided for @pluginsScreenReadFileFailed.
@@ -10049,7 +10055,7 @@ abstract class AppLocalizations {
   /// No description provided for @pluginsScreenOpenFailed.
   ///
   /// In en, this message translates to:
-  /// **'Couldn\'t open .pmx: {error}'**
+  /// **'Couldn\'t open plugin: {error}'**
   String pluginsScreenOpenFailed(String error);
 
   /// No description provided for @pluginsScreenHttpsRequired.
@@ -10061,7 +10067,7 @@ abstract class AppLocalizations {
   /// No description provided for @pluginsScreenDownloadFailed.
   ///
   /// In en, this message translates to:
-  /// **'Couldn\'t download .pmx: {error}'**
+  /// **'Couldn\'t download plugin: {error}'**
   String pluginsScreenDownloadFailed(String error);
 
   /// No description provided for @pluginsScreenVersionAuthor.
@@ -10157,7 +10163,7 @@ abstract class AppLocalizations {
   /// No description provided for @pluginsScreenInstallFile.
   ///
   /// In en, this message translates to:
-  /// **'Install .pmx'**
+  /// **'Install .pmx or .kinet'**
   String get pluginsScreenInstallFile;
 
   /// No description provided for @pluginsScreenInstallUrl.

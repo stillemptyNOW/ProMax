@@ -48,8 +48,11 @@ class PluginRuntime {
         bridge: (value) =>
             _bridge(plugin, host, storage, sentMessageIds, value),
       );
-      await engine.declareNewModule(
-        module: JsModule.code(module: 'promax:api', code: _apiModule),
+      await engine.declareNewModules(
+        modules: [
+          JsModule.code(module: 'promax:api', code: _apiModule),
+          JsModule.code(module: 'komet:api', code: _apiModule),
+        ],
       );
       final sources = await plugin.loadModules();
       final prefix = 'plugin:${plugin.manifest.id}/';

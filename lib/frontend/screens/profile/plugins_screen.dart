@@ -7,6 +7,7 @@ import 'package:material_symbols_icons/symbols.dart';
 import '../../../core/config/build_profile.dart';
 import '../../../core/plugins/plugin_installer.dart';
 import '../../../core/plugins/plugin_models.dart';
+import '../../../core/plugins/plugin_package.dart';
 import '../../../core/plugins/plugin_permission_label.dart';
 import '../../../core/plugins/plugin_store.dart';
 import '../../../core/plugins/plugin_updater.dart';
@@ -39,7 +40,7 @@ class _PluginsScreenState extends State<PluginsScreen> {
     if (picked == null || !mounted) return;
     final l10n = AppLocalizations.of(context)!;
     try {
-      if (!picked.name.toLowerCase().endsWith('.pmx')) {
+      if (!PluginPackage.supportsFilename(picked.name)) {
         throw FormatException(l10n.pluginsScreenPickPmxFile);
       }
       final path = picked.path;

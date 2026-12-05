@@ -7,6 +7,7 @@ import '../../../backend/api.dart';
 import '../../../core/config/product_links.dart';
 import '../../../core/hub/diagnostics.dart';
 import '../../../core/security/app_lock.dart';
+import '../../../core/storage/token_storage.dart';
 import '../../../core/utils/format.dart';
 import '../../../core/webpush/max_web_socket.dart';
 import '../../../core/webpush/web_push_service.dart';
@@ -49,7 +50,11 @@ class _WebPushScreenState extends State<WebPushScreen> {
   void initState() {
     super.initState();
     WebPushService.instance.changes.addListener(_onServiceChanged);
-    _reload();
+    _reload().then((_) {
+      if (mounted && widget.pendingLink != null && _stage == _Stage.ready) {
+        _run(_registerPendingLink);
+      }
+    });
   }
 
   void _onServiceChanged() {
@@ -123,21 +128,33 @@ class _WebPushScreenState extends State<WebPushScreen> {
 
   Future<void> _connect() => _run(() async {
     final l10n = AppLocalizations.of(context)!;
-    if (api.state != SessionState.online) {
-      showCustomNotification(context, l10n.webPushNeedsOnline);
-      return;
-    }
-
+    final accountId =
+        widget.pendingLink?.accountId ?? await TokenStorage.getActiveAccountId();
+    if (!mounted || accountId == null) return;
     final service = WebPushService.instance;
     final watch = Stopwatch()..start();
     try {
+      setState(() => _stage = _Stage.waiting);
+      if (api.state == SessionState.disconnected) api.wakeUp();
+      if (!await api.waitForOnline()) {
+        throw MaxWebException(l10n.webPushNeedsOnline);
+      }
+      if (!mounted || AppLock.instance.locked.value) return;
+      final currentAccount = await TokenStorage.getActiveAccountId();
+      if (currentAccount != accountId || !mounted || AppLock.instance.locked.value) {
+        return;
+      }
       final track = await service.startQrAuth();
-      if (!mounted) {
+      if (!await api.waitForOnline(timeout: track.pollInterval)) {
+        throw MaxWebException(l10n.webPushNeedsOnline);
+      }
+      final accountAfterQr = await TokenStorage.getActiveAccountId();
+      if (!mounted ||
+          AppLock.instance.locked.value ||
+          accountAfterQr != accountId) {
         await service.cancelAuth();
         return;
       }
-      setState(() => _stage = _Stage.waiting);
-
       await accountModule.authorizeWebQrLogin(track.qrLink);
       final step = await service.awaitApproval(track);
       await _applyStep(step);
@@ -157,6 +174,10 @@ class _WebPushScreenState extends State<WebPushScreen> {
         elapsed: watch.elapsed,
       );
       rethrow;
+    } finally {
+      if (mounted && _stage == _Stage.waiting) {
+        setState(() => _stage = _Stage.intro);
+      }
     }
   });
 
@@ -206,11 +227,15 @@ class _WebPushScreenState extends State<WebPushScreen> {
         AppLocalizations.of(context)!.webPushLinked,
       );
     } catch (error) {
+      await _reload();
       if (!mounted) return;
       final l10n = AppLocalizations.of(context)!;
+      final reason = error is MaxWebException
+          ? error.message
+          : userFacingError(error, l10n);
       showCustomNotification(
         context,
-        l10n.webPushLinkFailed(userFacingError(error)),
+        l10n.webPushLinkFailed(reason),
       );
     }
   }

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:promax_effects/promax_effects.dart';
 
 import '../../backend/api.dart';
 import '../../backend/modules/calls.dart';
@@ -151,6 +152,19 @@ class CallController {
   IncomingCall? _pending;
   IncomingCall? get pendingIncoming => _pending;
 
+  Future<bool> waitForIncomingFrom(int callerId) async {
+    if (_pending?.callerId == callerId) return true;
+    try {
+      final incoming = await incomingCalls
+          .where((call) => call.callerId == callerId)
+          .timeout(const Duration(seconds: 5))
+          .first;
+      return identical(_pending, incoming);
+    } on TimeoutException {
+      return false;
+    }
+  }
+
   bool _starting = false;
 
   // #***! занято, второй звонок не берём
@@ -257,11 +271,9 @@ class CallController {
     if (_pending?.conversationId == incoming.conversationId) return;
     _pending = incoming;
     _ringTimer?.cancel();
-    if (_desktop) {
-      _ringTimer = Timer(ringTimeout, () {
-        if (identical(_pending, incoming)) dismissIncoming();
-      });
-    }
+    _ringTimer = Timer(ringTimeout, () {
+      if (identical(_pending, incoming)) dismissIncoming();
+    });
     _incoming.add(incoming);
   }
 
@@ -339,8 +351,10 @@ class CallController {
   }
 
   // #***! принятие входящего
-  Future<CallSession> acceptIncoming(IncomingCall call) =>
-      _launchCallee(_calleeSession(call), call);
+  Future<CallSession> acceptIncoming(
+    IncomingCall call, {
+    ProMaxVoice initialVoice = ProMaxVoice.normal,
+  }) => _launchCallee(_calleeSession(call), call, initialVoice: initialVoice);
 
   CallSession _calleeSession(IncomingCall call) {
     _pending = null;
@@ -359,8 +373,19 @@ class CallController {
     );
   }
 
-  Future<CallSession> _launchCallee(CallSession session, IncomingCall call) =>
+  Future<CallSession> _launchCallee(
+    CallSession session,
+    IncomingCall call, {
+    ProMaxVoice initialVoice = ProMaxVoice.normal,
+  }) =>
       _launch(session, () async {
+        if (initialVoice != ProMaxVoice.normal && session.effectsAvailable) {
+          try {
+            await session.setVoiceEffect(initialVoice);
+          } catch (error) {
+            logger.w('CallController: голосовой эффект недоступен ($error)');
+          }
+        }
         await session.start();
         await session.accept();
       }, caller: call.callerName);

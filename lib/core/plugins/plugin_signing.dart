@@ -18,6 +18,8 @@ class PluginSigning {
   PluginSigning._();
 
   static final Ed25519 _algorithm = Ed25519();
+  static const _promaxFormat = 'promax-plugin-signature-v1';
+  static const _kometFormat = 'komet-plugin-signature-v1';
 
   static Future<PluginSignatureVerification> verify(
     PluginManifest manifest,
@@ -39,17 +41,19 @@ class PluginSigning {
         publicKeyBytes,
         type: KeyPairType.ed25519,
       );
-      final valid = await _algorithm.verify(
-        payload(manifest, files),
-        signature: Signature(signatureBytes, publicKey: publicKey),
-      );
-      if (!valid) {
-        throw const FormatException('Подпись плагина недействительна');
+      final signed = Signature(signatureBytes, publicKey: publicKey);
+      for (final format in [_promaxFormat, _kometFormat]) {
+        if (await _algorithm.verify(
+          _payload(manifest, files, format),
+          signature: signed,
+        )) {
+          return PluginSignatureVerification(
+            status: PluginSignatureStatus.verified,
+            fingerprint: fingerprint(publicKeyBytes),
+          );
+        }
       }
-      return PluginSignatureVerification(
-        status: PluginSignatureStatus.verified,
-        fingerprint: fingerprint(publicKeyBytes),
-      );
+      throw const FormatException('Подпись плагина недействительна');
     } on FormatException {
       rethrow;
     } catch (_) {
@@ -60,6 +64,12 @@ class PluginSigning {
   static Uint8List payload(
     PluginManifest manifest,
     Map<String, Uint8List> files,
+  ) => _payload(manifest, files, _promaxFormat);
+
+  static Uint8List _payload(
+    PluginManifest manifest,
+    Map<String, Uint8List> files,
+    String format,
   ) {
     final modules = <String, String>{};
     final paths = files.keys.where((path) => path.endsWith('.js')).toList()
@@ -68,7 +78,7 @@ class PluginSigning {
       modules[path] = sha256.convert(files[path]!).toString();
     }
     final canonical = _canonicalJson({
-      'format': 'promax-plugin-signature-v1',
+      'format': format,
       'manifest': manifest.toUnsignedJson(),
       'modules': modules,
     });

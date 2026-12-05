@@ -875,6 +875,20 @@ class Api {
     await connect();
   }
 
+  Future<bool> waitForOnline({
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    if (state == SessionState.online) return true;
+    try {
+      final next = await stateStream.where((s) => s == SessionState.online)
+          .timeout(timeout)
+          .firstWhere((_) => true, orElse: () => SessionState.disconnected);
+      return next == SessionState.online;
+    } on TimeoutException {
+      return false;
+    }
+  }
+
   Future<bool> reconnectToEndpoint({
     Duration timeout = const Duration(seconds: 15),
   }) async {

@@ -158,6 +158,15 @@ test('opening ProMax and a local test never claim a remote push was received', a
   assert.match(location.href, /^promax:\/\/webpush\?/);
   assert.equal(element('link').hidden, false);
   assert.match(element('remote-status').textContent, /ещё не проверена/);
+  Object.defineProperty(location, 'href', {set() {throw new Error('Synthetic open failure');}});
+  await element('btn-link').handlers.click();
+  assert.equal(element('link').hidden, false);
+  assert.equal(element('failed').hidden, true);
+  assert.match(element('link-result').textContent, /скопируйте ссылку/i);
+  element('btn-copy').handlers.click();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(element('link').hidden, false);
+  assert.match(element('link-result').textContent, /не удалось скопировать/i);
   element('btn-test').handlers.click();
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(local.length, 1);

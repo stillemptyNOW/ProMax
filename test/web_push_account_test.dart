@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:promax/backend/api.dart';
 import 'package:promax/core/storage/token_storage.dart';
 import 'package:promax/core/webpush/max_web_socket.dart';
 import 'package:promax/core/webpush/web_push_service.dart';
@@ -9,6 +11,27 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('Web Push waits for the primary session after resuming', () async {
+    final api = _ResumingApi();
+    addTearDown(api.states.close);
+    final ready = api.waitForOnline(timeout: const Duration(seconds: 1));
+    api.states.add(SessionState.connecting);
+    api.states.add(SessionState.connected);
+    api.states.add(SessionState.online);
+    expect(await ready, isTrue);
+    expect(api.states.hasListener, isFalse);
+  });
+
+  test('Web Push can retry after waiting for a disconnected session', () async {
+    final api = _ResumingApi();
+    addTearDown(api.states.close);
+    expect(await api.waitForOnline(timeout: Duration.zero), isFalse);
+    expect(api.states.hasListener, isFalse);
+    final retry = api.waitForOnline();
+    api.states.add(SessionState.online);
+    expect(await retry, isTrue);
+  });
 
   test('browser links accept only complete Apple Push subscriptions', () {
     final point = List<int>.filled(65, 1)..[0] = 4;
@@ -83,4 +106,11 @@ void main() {
       expect((await service.linkInfo())?.deviceId, 'synthetic-first-device');
     },
   );
+}
+
+class _ResumingApi extends Api {
+  final states = StreamController<SessionState>.broadcast();
+
+  @override
+  Stream<SessionState> get stateStream => states.stream;
 }

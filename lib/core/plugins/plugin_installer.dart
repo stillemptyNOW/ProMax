@@ -33,7 +33,7 @@ class PluginInstaller {
       await for (final chunk in response.timeout(_timeout)) {
         bytes.addAll(chunk);
         if (bytes.length > _maxBytes) {
-          throw const FormatException('.pmx слишком большой');
+          throw const FormatException('Пакет плагина слишком большой');
         }
       }
       return await preview(bytes);

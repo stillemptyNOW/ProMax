@@ -18,6 +18,11 @@ class PluginPackage {
   final PluginManifest manifest;
   final Map<String, Uint8List> files;
 
+  static bool supportsFilename(String name) {
+    final lower = name.toLowerCase();
+    return lower.endsWith(kPluginPackageExtension) || lower.endsWith('.kinet');
+  }
+
   static Future<PluginPackagePreview> preview(List<int> bytes) async {
     final package = decode(bytes);
     final verification = await PluginSigning.verify(
@@ -34,7 +39,7 @@ class PluginPackage {
 
   static PluginPackage decode(List<int> bytes) {
     if (bytes.isEmpty || bytes.length > _maxPackageBytes) {
-      throw const FormatException('Некорректный размер .pmx');
+      throw const FormatException('Некорректный размер пакета плагина');
     }
     final archive = ZipDecoder().decodeBytes(bytes, verify: true);
     if (archive.isEmpty || archive.length > _maxFiles) {

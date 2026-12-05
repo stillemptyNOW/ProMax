@@ -79,6 +79,8 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
   bool _chatOpen = false;
   CallSessionState _state = CallSessionState.connecting;
   bool _incomingPending = false;
+  ProMaxVoice _incomingVoice = ProMaxVoice.normal;
+  bool _showIncomingVoices = false;
 
   bool _isMuted = false;
   bool _isSpeaker = false;
@@ -403,16 +405,25 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
 
   Future<void> _accept() async {
     final incoming = widget.incoming;
-    if (incoming == null) return;
+    if (incoming == null || !_incomingPending) return;
     unawaited(CallTones.instance.stop());
     setState(() {
       _incomingPending = false;
       _state = CallSessionState.connecting;
     });
     try {
-      final session = await CallController.instance.acceptIncoming(incoming);
+      final session = await CallController.instance.acceptIncoming(
+        incoming,
+        initialVoice: _incomingVoice,
+      );
       if (!mounted) return;
       _bind(session);
+      if (session.voiceEffect != _incomingVoice) {
+        showCustomNotification(
+          context,
+          AppLocalizations.of(context)!.proMaxEffectFailed,
+        );
+      }
     } catch (_) {
       _close();
     }
@@ -634,13 +645,11 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
     final session = _session;
     if (session == null) return;
     final l10n = AppLocalizations.of(context)!;
-    final selected = await _chooseCallEffect(l10n.proMaxCallVoice, [
-      l10n.proMaxVoiceNormal,
-      l10n.proMaxVoiceDeep,
-      l10n.proMaxVoiceHelium,
-      l10n.proMaxVoiceRobot,
-      l10n.proMaxVoiceRadio,
-    ], session.voiceEffect.index);
+    final selected = await _chooseCallEffect(
+      l10n.proMaxCallVoice,
+      _voiceNames(l10n),
+      session.voiceEffect.index,
+    );
     if (selected == null || !mounted || _session != session) return;
     try {
       await session.setVoiceEffect(ProMaxVoice.values[selected]);
@@ -649,6 +658,14 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
       if (mounted) showCustomNotification(context, l10n.proMaxEffectFailed);
     }
   }
+
+  List<String> _voiceNames(AppLocalizations l10n) => [
+    l10n.proMaxVoiceNormal,
+    l10n.proMaxVoiceDeep,
+    l10n.proMaxVoiceHelium,
+    l10n.proMaxVoiceRobot,
+    l10n.proMaxVoiceRadio,
+  ];
 
   Future<void> _showFaceMasks() async {
     final session = _session;
@@ -1595,7 +1612,7 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
 
   Widget _incomingControls(ColorScheme cs) {
     final l10n = AppLocalizations.of(context)!;
-    return Padding(
+    final answer = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 56),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1618,6 +1635,37 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
           ),
         ],
       ),
+    );
+    if (!ProMaxEffects.supported || widget.autoAccept) return answer;
+    final names = _voiceNames(l10n);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        TextButton.icon(
+          onPressed: () =>
+              setState(() => _showIncomingVoices = !_showIncomingVoices),
+          icon: const Icon(Symbols.record_voice_over),
+          label: Text('${l10n.proMaxCallVoice} · ${names[_incomingVoice.index]}'),
+        ),
+        if (_showIncomingVoices)
+          Wrap(
+            spacing: 8,
+            alignment: WrapAlignment.center,
+            children: [
+              for (final voice in ProMaxVoice.values)
+                ChoiceChip(
+                  label: Text(names[voice.index]),
+                  selected: _incomingVoice == voice,
+                  onSelected: (_) => setState(() {
+                    _incomingVoice = voice;
+                    _showIncomingVoices = false;
+                  }),
+                ),
+            ],
+          ),
+        const SizedBox(height: 8),
+        answer,
+      ],
     );
   }
 

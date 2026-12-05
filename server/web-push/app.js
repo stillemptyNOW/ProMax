@@ -81,29 +81,38 @@ function button(id, action) {
     } catch (error) { element.disabled = false; failure(error); }
   });
 }
+function openProMax() {
+  const result = document.getElementById('link-result');
+  try {
+    if (!subscription) throw new Error('Сначала создайте подписку.');
+    location.href = ProMaxPush.subscriptionLink(subscription);
+    result.textContent = 'Завершите подключение в ProMax. Если приложение не открылось, скопируйте ссылку привязки.';
+  } catch {
+    result.textContent = 'Не удалось открыть ProMax. Скопируйте ссылку привязки и откройте её на этом iPhone.';
+  }
+}
 button('btn-permission', () => Notification.requestPermission().then(safeRefresh));
 button('btn-subscribe', () => {
   if (!registration) throw new Error('Дождитесь проверки приложения и повторите.');
   return timeout(registration.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: ProMaxPush.keyBytes()}), 20000,
     'iPhone не создал подписку. Проверьте интернет, версию iOS и запуск с экрана «Домой».').then(safeRefresh);
 });
-button('btn-link', () => {
-  if (!subscription) throw new Error('Сначала создайте подписку.');
-  document.getElementById('link-result').textContent = 'Дождитесь подтверждения регистрации в ProMax. Если приложение не открылось, установите ProMax 1.0.2 или новее.';
-  location.href = ProMaxPush.subscriptionLink(subscription);
-});
+button('btn-link', openProMax);
 button('btn-copy', async () => {
-  if (!subscription) throw new Error('Сначала создайте подписку.');
-  await navigator.clipboard.writeText(ProMaxPush.subscriptionLink(subscription));
-  document.getElementById('link-result').textContent = 'Ссылка скопирована. Откройте её на этом iPhone с установленным ProMax.';
+  const result = document.getElementById('link-result');
+  try {
+    if (!subscription) throw new Error('Сначала создайте подписку.');
+    await navigator.clipboard.writeText(ProMaxPush.subscriptionLink(subscription));
+    result.textContent = 'Ссылка скопирована. Откройте её на этом iPhone с установленным ProMax.';
+  } catch {
+    result.textContent = 'Не удалось скопировать ссылку. Попробуйте открыть ProMax кнопкой выше.';
+  }
 });
 button('btn-test', async () => {
   await registration.showNotification('ProMax', {body: 'Проверка показа на этом iPhone. Доставка из MAX этим тестом не проверяется.', data: {url: '/'}});
   document.getElementById('test-result').textContent = 'Местное уведомление показано. Теперь проверьте настоящее сообщение с другого аккаунта.';
 });
-button('btn-relink', () => {
-  if (subscription) location.href = ProMaxPush.subscriptionLink(subscription);
-});
+button('btn-relink', openProMax);
 for (const id of ['btn-retry', 'btn-refresh-denied']) button(id, safeRefresh);
 navigator.serviceWorker?.addEventListener('message', event => {
   if (event.data?.type === 'remote-push') displayReceipt(event.data);

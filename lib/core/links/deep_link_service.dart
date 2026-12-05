@@ -4,20 +4,19 @@ import 'dart:io' show Platform;
 import 'package:app_links/app_links.dart';
 import 'package:flutter/widgets.dart';
 
-import '../../l10n/app_localizations.dart';
-
 import '../../backend/api.dart';
 import '../../frontend/debug/log_export.dart';
 import '../../frontend/screens/digital_id/digital_id_web_screen.dart';
 import '../../frontend/widgets/custom_notification.dart';
 import '../../frontend/widgets/max_link_handler.dart';
 import '../../frontend/widgets/max_link_nav.dart';
+import '../../l10n/app_localizations.dart';
+import '../calls/call_controller.dart';
 import '../privacy/host_policy.dart';
 import '../storage/app_database.dart';
 import '../storage/token_storage.dart';
 import '../../frontend/widgets/swipe_route.dart';
 import '../../main.dart';
-import '../webpush/max_web_socket.dart';
 import '../webpush/web_push_service.dart';
 import 'desktop_url_scheme.dart';
 import 'max_link.dart';
@@ -42,7 +41,7 @@ class DeepLinkService {
   bool _pendingLogExport = false;
   String? _pendingExternalCallback;
   WebPushSubscription? _pendingWebPush;
-  ({int? chatId, int? userId})? _pendingPushTarget;
+  ({int? chatId, int? userId, int? callerId})? _pendingPushTarget;
   String? _lastExternalCallback;
   final Set<String> _externalCallbacksInFlight = {};
   Timer? _externalCallbackRetry;
@@ -207,7 +206,7 @@ class DeepLinkService {
     }
   }
 
-  ({int? chatId, int? userId})? _parsePushTarget(Uri uri) {
+  ({int? chatId, int? userId, int? callerId})? _parsePushTarget(Uri uri) {
     if (uri.scheme.toLowerCase() != 'promax') return null;
 
     final segments = <String>[
@@ -218,18 +217,17 @@ class DeepLinkService {
 
     final params = uri.queryParameters;
     final chatId = int.tryParse(params['chatId']?.trim() ?? '');
-    final userId = int.tryParse(
-      (params['userId'] ?? params['callerId'])?.trim() ?? '',
-    );
-    if (chatId == null && userId == null) return null;
+    final userId = int.tryParse(params['userId']?.trim() ?? '');
+    final callerId = int.tryParse(params['callerId']?.trim() ?? '');
+    if (chatId == null && userId == null && callerId == null) return null;
 
-    return (chatId: chatId, userId: userId);
+    return (chatId: chatId, userId: userId, callerId: callerId);
   }
 
   // #***! переход из пуша в чат или сообщение
   Future<void> _openPushTarget(
     BuildContext context,
-    ({int? chatId, int? userId}) target,
+    ({int? chatId, int? userId, int? callerId}) target,
   ) async {
     final chatId = target.chatId;
     if (chatId != null && chatId != 0) {
@@ -237,7 +235,24 @@ class DeepLinkService {
       return;
     }
 
-    final userId = target.userId;
+    final callerId = target.callerId;
+    if (callerId != null && callerId > 0) {
+      final account = await TokenStorage.getActiveAccountId();
+      final calls = CallController.instance;
+      if (await calls.waitForIncomingFrom(callerId) ||
+          calls.isBusy ||
+          calls.pendingIncoming != null ||
+          await TokenStorage.getActiveAccountId() != account ||
+          !context.mounted ||
+          AppLock.instance.locked.value) {
+        return;
+      }
+      showCustomNotification(
+        context,
+        AppLocalizations.of(context)!.callWebPushUnavailable,
+      );
+    }
+    final userId = target.userId ?? callerId;
     if (userId == null || userId <= 0) return;
 
     final accountId = await TokenStorage.getActiveAccountId();
@@ -272,46 +287,16 @@ class DeepLinkService {
     BuildContext context,
     WebPushSubscription subscription,
   ) async {
-    final l10n = AppLocalizations.of(context)!;
     final accountId = await TokenStorage.getActiveAccountId();
-    if (!context.mounted || accountId == null) return;
-    final service = WebPushService.instance;
-
-    try {
-      if (await service.isAuthorized()) {
-        try {
-          await service.registerSubscription(
-            subscription,
-            expectedAccountId: accountId,
-          );
-          if (context.mounted) {
-            showCustomNotification(context, l10n.webPushLinked);
-          }
-          return;
-        } on MaxWebException {
-          if (await service.isAuthorized()) rethrow;
-        }
-      }
-      if (await TokenStorage.getActiveAccountId() != accountId ||
-          !context.mounted ||
-          AppLock.instance.locked.value) {
-        return;
-      }
-      await pushSwipeable<void>(
-        context,
-        (_) => WebPushScreen(
-          pendingLink: (accountId: accountId, subscription: subscription),
-        ),
-      );
-    } on MaxWebException catch (e) {
-      if (context.mounted) {
-        showCustomNotification(context, l10n.webPushLinkFailed(e.message));
-      }
-    } catch (e) {
-      if (context.mounted) {
-        showCustomNotification(context, l10n.webPushLinkFailed('$e'));
-      }
+    if (!context.mounted || accountId == null || AppLock.instance.locked.value) {
+      return;
     }
+    await pushSwipeable<void>(
+      context,
+      (_) => WebPushScreen(
+        pendingLink: (accountId: accountId, subscription: subscription),
+      ),
+    );
   }
 
   // #***! специальная ссылка для выгрузки лога
