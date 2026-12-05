@@ -879,13 +879,21 @@ class Api {
     Duration timeout = const Duration(seconds: 15),
   }) async {
     if (state == SessionState.online) return true;
+    final result = Completer<bool>();
+    final subscription = stateStream.listen(
+      (state) {
+        if (state == SessionState.online && !result.isCompleted) {
+          result.complete(true);
+        }
+      },
+      onDone: () {
+        if (!result.isCompleted) result.complete(false);
+      },
+    );
     try {
-      final next = await stateStream.where((s) => s == SessionState.online)
-          .timeout(timeout)
-          .firstWhere((_) => true, orElse: () => SessionState.disconnected);
-      return next == SessionState.online;
-    } on TimeoutException {
-      return false;
+      return await result.future.timeout(timeout, onTimeout: () => false);
+    } finally {
+      await subscription.cancel();
     }
   }
 
