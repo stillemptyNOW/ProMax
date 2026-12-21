@@ -215,7 +215,6 @@ abstract class UpdateInstaller {
     UpdateAsset asset,
     String tag,
     void Function(double progress)? onProgress,
-    void Function()? onSigning,
   ) async {
     final dir = await getTemporaryDirectory();
     final safeTag = tag.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
