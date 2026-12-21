@@ -58,7 +58,7 @@ jobs:
               echo "::error::A release requires the permanent Android signing key."
               exit 1
             fi
-            echo "::warning::No release keystore in secrets: the APKs are signed with the debug key and are not published."
+            echo "::warning::No release keystore in secrets: the preview APK uses the debug key and will not be published."
             echo "signed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -70,16 +70,14 @@ jobs:
             echo "keyPassword=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
           } > android/key.properties
           echo "signed=true" >> "$GITHUB_OUTPUT"
-      - name: Build APKs
+      - name: Build universal APK
         run: |
-          flutter build apk --release --split-per-abi --flavor promax \
-            --obfuscate --split-debug-info=build/symbols
           flutter build apk --release --flavor promax \
             --obfuscate --split-debug-info=build/symbols
       - name: Verify update compatibility
         if: steps.signing.outputs.signed == 'true'
         run: bash .github/scripts/verify-android-apks.sh
-      - name: Collect APKs
+      - name: Collect universal APK
         env:
           SIGNED: ${{ steps.signing.outputs.signed }}
         run: |
@@ -87,10 +85,6 @@ jobs:
           channel=promax
           if [ "$SIGNED" != "true" ]; then channel=preview; fi
           mkdir -p dist
-          for abi in arm64-v8a armeabi-v7a x86_64; do
-            cp "build/app/outputs/flutter-apk/app-$abi-promax-release.apk" \
-              "dist/ProMax-$version-$channel-$abi.apk"
-          done
           cp build/app/outputs/flutter-apk/app-promax-release.apk \
             "dist/ProMax-$version-$channel-universal.apk"
           ls -la dist
@@ -98,11 +92,11 @@ jobs:
         if: env.RELEASE_TAG != '' && steps.signing.outputs.signed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/publish-release.sh "$RELEASE_TAG" dist/ProMax-*-promax-*.apk
+        run: .github/scripts/publish-release.sh "$RELEASE_TAG" dist/ProMax-*-promax-universal.apk
       - uses: actions/upload-artifact@v4
         with:
           name: ProMax-android
-          path: dist/*.apk
+          path: dist/*-universal.apk
           retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
@@ -199,56 +193,4 @@ jobs:
           path: |
             dist/ProMax-windows-x64.zip
             dist/ProMax-Setup-*.exe
-          retention-days: 14
-
-  macos:
-    runs-on: macos-15
-    timeout-minutes: 90
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          submodules: recursive
-      - name: Select Xcode 26
-        run: |
-          xcode="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | grep -viE 'beta|release_candidate|_rc' | sort -V | tail -1 || true)"
-          if [ -z "$xcode" ]; then
-            echo "::error::Xcode 26 is required by the bundled audio libraries."
-            exit 1
-          fi
-          sudo xcode-select -s "$xcode/Contents/Developer"
-          xcodebuild -version
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
-      - uses: ./.github/actions/setup-rust
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - name: Dependencies
-        run: flutter pub get
-      - name: Rebuild bundled audio libraries without LTO bitcode
-        run: .github/scripts/build-macos-opus-libs.sh
-      - name: Build
-        run: |
-          flutter config --no-enable-swift-package-manager
-          flutter build macos --release --config-only
-          xcodebuild -workspace macos/Runner.xcworkspace -scheme Runner -configuration Release -derivedDataPath build/macos -destination 'generic/platform=macOS' ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO
-      - name: Package
-        run: |
-          app=build/macos/Build/Products/Release/ProMax.app
-          test -d "$app"
-          lipo "$app/Contents/MacOS/ProMax" -verify_arch arm64 x86_64
-          mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent "$app" dist/ProMax-macos-universal.zip
-      - name: Publish release
-        if: env.RELEASE_TAG != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/publish-release.sh "$RELEASE_TAG" dist/ProMax-macos-universal.zip
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ProMax-macos-universal
-          path: dist/ProMax-macos-universal.zip
           retention-days: 14

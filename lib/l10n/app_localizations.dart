@@ -5618,6 +5618,8 @@ abstract class AppLocalizations {
   /// **'Sign in under \"Notifications via PWA\" first'**
   String get webPushNotAuthorized;
 
+  String get webPushConfirmDevice;
+
   /// No description provided for @webPushConnect.
   ///
   /// In en, this message translates to:

@@ -1260,6 +1260,7 @@
     }
   },
   "webPushNotAuthorized": "Sign in under \"Notifications via PWA\" first",
+  "webPushConfirmDevice": "Only confirm if you opened ProMax Notifications on this iPhone yourself. A link from someone else could send your notifications to another device.",
   "webPushConnect": "Connect notifications",
   "webPushWaitingBody": "ProMax is approving the web session from this device. This usually takes a few seconds.",
   "webPushNeedsOnline": "No connection to the server. Wait for it and try again.",

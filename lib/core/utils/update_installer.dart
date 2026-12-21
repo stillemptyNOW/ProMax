@@ -65,7 +65,10 @@ abstract class UpdateInstaller {
     AppUpdateInfo info, {
     bool installedBySetup = false,
   }) => switch (operatingSystem) {
-    'android' => true,
+    'android' => info.assets.any(
+      (asset) => asset.name.endsWith('-promax-universal.apk') ||
+          asset.name.endsWith('-oneme-universal.apk'),
+    ),
     'ios' => info.assetWithSuffix('.ipa') != null,
     'windows' => installedBySetup && resolveWindowsSetup(info) != null,
     _ => false,
@@ -167,6 +170,8 @@ abstract class UpdateInstaller {
         ? 'oneme'
         : 'promax';
 
+    final universal = info.assetWithSuffix('-$flavor-universal.apk');
+    if (universal != null) return universal;
     final androidInfo = await DeviceInfoPlugin().androidInfo;
     final abis = androidInfo.supportedAbis;
 
@@ -174,7 +179,7 @@ abstract class UpdateInstaller {
       final asset = info.assetWithSuffix('-$flavor-$abi.apk');
       if (asset != null) return asset;
     }
-    return info.assetWithSuffix('-$flavor-universal.apk');
+    return null;
   }
 
   static String packageExtension(String assetName) {

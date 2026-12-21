@@ -33,6 +33,24 @@ void main() {
     expect(await retry, isTrue);
   });
 
+  test('pending Web Push waits for account and unlock, then checks identity', () {
+    final link = PendingWebPush(
+      const WebPushSubscription(
+        endpoint: 'https://web.push.apple.com/synthetic',
+        publicKey: 'synthetic-public',
+        authKey: 'synthetic-auth',
+      ),
+    );
+    expect(link.resolve(null, available: true), WebPushDecision.wait);
+    expect(link.resolve(101, available: false), WebPushDecision.wait);
+    expect(link.resolve(101, available: true), WebPushDecision.open);
+    expect(link.resolve(202, available: true), WebPushDecision.reject);
+    expect(
+      PendingWebPush(null).resolve(101, available: true),
+      WebPushDecision.reject,
+    );
+  });
+
   test('browser links accept only complete Apple Push subscriptions', () {
     final point = List<int>.filled(65, 1)..[0] = 4;
     Uri link(String endpoint, {String? auth}) => Uri(
@@ -45,6 +63,13 @@ void main() {
       },
     );
     const endpoint = 'https://web.push.apple.com/synthetic';
+    for (final uri in [
+      link(endpoint).replace(path: '/unexpected'),
+      link(endpoint).replace(host: 'open'),
+      link(endpoint).replace(fragment: 'extra'),
+    ]) {
+      expect(WebPushSubscription.fromAppleLink(uri), isNull);
+    }
     expect(
       WebPushSubscription.fromAppleLink(link(endpoint))?.endpoint,
       endpoint,

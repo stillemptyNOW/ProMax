@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {assetsFor, chooseRelease, detectPlatform, safeDownload} from '../server/promax-hub/site/release-utils.mjs';
+import {assetLabel, assetsFor, chooseRelease, detectPlatform, safeDownload} from '../server/promax-hub/site/release-utils.mjs';
 import {recordDownload} from '../server/promax-hub/site/download-counter.mjs';
 
 const base = 'https://github.com/stillemptyNOW/ProMax/releases/download/synthetic/';
@@ -21,6 +21,8 @@ assert.equal(detectPlatform('Mozilla Macintosh', 'MacIntel', 5), 'ios');
 assert.equal(detectPlatform('Mozilla Macintosh', 'MacIntel', 0), 'macos');
 const mac = {name: 'ProMax-macos-universal.zip', url: base + 'synthetic.zip'};
 assert.deepEqual(assetsFor({assets: [mac, apk]}, 'macos'), [mac]);
+assert.match(assetLabel(mac), /^macOS/);
+assert.match(assetLabel(apk), /APK/);
 assert.equal(safeDownload(base + 'synthetic.apk'), true);
 for (const url of ['javascript:alert(1)', 'https://github.com.synthetic.example/file', 'https://synthetic@github.com/stillemptyNOW/ProMax/releases/download/file', base + 'file?redirect=synthetic']) {
   assert.equal(safeDownload(url), false);

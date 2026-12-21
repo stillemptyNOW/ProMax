@@ -133,6 +133,7 @@ void main() {
       'ProMax-Setup-2.0.0-200.exe',
       'ProMax-linux-x64.tar.gz',
       'ProMax-ios-unsigned.ipa',
+      'ProMax-2.0.0-promax-universal.apk',
     ]);
     final desktopOnly = _releaseNamed([
       'ProMax-windows-x64.zip',
@@ -165,10 +166,13 @@ void main() {
       }
     });
 
-    test('needs an IPA on iOS and nothing more on Android', () {
+    test('needs an IPA on iOS and a release APK on Android', () {
       expect(UpdateInstaller.canInstallOn('ios', full), isTrue);
       expect(UpdateInstaller.canInstallOn('ios', desktopOnly), isFalse);
-      expect(UpdateInstaller.canInstallOn('android', desktopOnly), isTrue);
+      expect(UpdateInstaller.canInstallOn('android', full), isTrue);
+      expect(UpdateInstaller.canInstallOn('android', desktopOnly), isFalse);
+      final preview = _releaseNamed(['ProMax-2.0.0-preview-universal.apk']);
+      expect(UpdateInstaller.canInstallOn('android', preview), isFalse);
     });
 
     test(

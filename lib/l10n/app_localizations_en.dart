@@ -2982,6 +2982,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Sign in under \"Notifications via PWA\" first';
 
   @override
+  String get webPushConfirmDevice =>
+      'Only confirm if you opened ProMax Notifications on this iPhone yourself. A link from someone else could send your notifications to another device.';
+
+  @override
   String get webPushConnect => 'Connect notifications';
 
   @override

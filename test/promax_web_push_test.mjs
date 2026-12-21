@@ -128,7 +128,7 @@ test('a subscription change clears old receipt and requests relinking even when 
   assert.ok(!value.stores.has('promax-push-status-v1'));
   assert.match(value.notifications.at(-1).options.body, /заново/);
 });
-test('opening ProMax and a local test never claim a remote push was received', async () => {
+function webApp({existing, ready, installing} = {}) {
   const elements = new Map();
   function element(id) {
     if (!elements.has(id)) elements.set(id, {hidden: true, textContent: '', handlers: {},
@@ -142,16 +142,62 @@ test('opening ProMax and a local test never claim a remote push was received', a
       this.port2 = {close() {}, postMessage: data => this.port1.onmessage?.({data})};
     }
   }
-  const subscription = {toJSON: () => ({endpoint: 'https://web.push.apple.com/synthetic', keys: {p256dh: 'synthetic-public', auth: 'synthetic-auth'}})};
-  const registration = {active: {postMessage(_, ports) {ports[0].postMessage(null);}},
+  let subscription = existing ?? {toJSON: () => ({endpoint: 'https://web.push.apple.com/synthetic', keys: {p256dh: 'synthetic-public', auth: 'synthetic-auth'}})};
+  const active = {state: 'activated', postMessage(_, ports) {ports[0].postMessage(null);}};
+  const registration = {active: installing ? null : active, installing,
     pushManager: {async getSubscription() {return subscription;}},
     async showNotification(title, options) {local.push({title, options});}};
   const location = {href: 'https://push.example.test'};
   const value = context({MessageChannel: Channel, location,
     Notification: {permission: 'granted'}, matchMedia: () => ({matches: true}),
-    navigator: {standalone: true, serviceWorker: {async register() {return registration;}, ready: Promise.resolve(registration), addEventListener() {}}},
+    navigator: {standalone: true, serviceWorker: {async register() {return registration;}, ready: Promise.resolve(ready ?? registration), addEventListener() {}}},
     PushManager: {}, document: {getElementById: element, addEventListener() {}}});
   vm.runInContext(readFileSync(resolve(root, 'app.js'), 'utf8'), value);
+  return {element, local, location, value, activate() {registration.active = active;}, clearSubscription() {subscription = null;}};
+}
+
+test('setup uses the registered notification worker rather than an older root worker', async () => {
+  let wrongWorkerRead = false;
+  const ready = {pushManager: {async getSubscription() {wrongWorkerRead = true; return null;}}};
+  const {element, value} = webApp({ready});
+  await value.safeRefresh();
+  assert.equal(wrongWorkerRead, false);
+  assert.equal(element('link').hidden, false);
+});
+
+test('setup waits for its worker to activate and detaches the listener', async () => {
+  let stateChange;
+  const installing = {state: 'installing',
+    addEventListener(_, listener) {stateChange = listener;},
+    removeEventListener(_, listener) {if (stateChange === listener) stateChange = null;}};
+  const app = webApp({installing});
+  const checking = app.value.safeRefresh();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(app.element('link').hidden, true);
+  app.activate();
+  installing.state = 'activated';
+  stateChange();
+  await checking;
+  assert.equal(app.element('link').hidden, false);
+  assert.equal(stateChange, null);
+});
+
+test('an expired or old-key subscription has to be replaced before linking', async () => {
+  for (const metadata of [{expirationTime: 1}, {options: {applicationServerKey: Uint8Array.of(4, 17).buffer}}]) {
+    let replaced = false;
+    const app = webApp({existing: {...metadata, async unsubscribe() {replaced = true; app.clearSubscription(); return true;}}});
+    await app.value.safeRefresh();
+    assert.equal(app.element('repair').hidden, false);
+    assert.equal(app.element('link').hidden, true);
+    app.element('btn-repair').handlers.click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(replaced, true);
+    assert.equal(app.element('subscribe').hidden, false);
+  }
+});
+
+test('opening ProMax and a local test never claim a remote push was received', async () => {
+  const {element, local, location, value} = webApp();
   await value.safeRefresh();
   element('btn-link').handlers.click();
   await new Promise(resolve => setTimeout(resolve, 10));

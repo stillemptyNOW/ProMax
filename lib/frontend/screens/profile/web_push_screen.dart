@@ -50,11 +50,7 @@ class _WebPushScreenState extends State<WebPushScreen> {
   void initState() {
     super.initState();
     WebPushService.instance.changes.addListener(_onServiceChanged);
-    _reload().then((_) {
-      if (mounted && widget.pendingLink != null && _stage == _Stage.ready) {
-        _run(_registerPendingLink);
-      }
-    });
+    _reload();
   }
 
   void _onServiceChanged() {
@@ -294,6 +290,10 @@ class _WebPushScreenState extends State<WebPushScreen> {
     _Stage.loading => const [],
     _Stage.intro => [
       _explainer(cs, l10n.webPushIntro),
+      if (widget.pendingLink != null) ...[
+        const SizedBox(height: 12),
+        _explainer(cs, l10n.webPushConfirmDevice),
+      ],
       const SizedBox(height: 20),
       _primary(l10n.webPushConnect, _connect),
     ],
@@ -337,17 +337,22 @@ class _WebPushScreenState extends State<WebPushScreen> {
       _primary(l10n.webPushConfirm, _submitPassword),
     ],
     _Stage.ready => [
-      if (widget.pendingLink != null && !_pendingLinkRegistered)
+      if (widget.pendingLink != null && !_pendingLinkRegistered) ...[
+        _explainer(cs, l10n.webPushConfirmDevice),
+        const SizedBox(height: 12),
         _primary(l10n.webPushConnect, () => _run(_registerPendingLink)),
+        const SizedBox(height: 16),
+      ],
       SectionHeader(
         l10n.proMaxPushWebLogin,
         padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
         fontSize: 14,
       ),
-      _explainer(
-        cs,
-        _link == null ? l10n.webPushInstallBody : l10n.webPushLinkedBody,
-      ),
+      if (widget.pendingLink == null || _pendingLinkRegistered)
+        _explainer(
+          cs,
+          _link == null ? l10n.webPushInstallBody : l10n.webPushLinkedBody,
+        ),
       const SizedBox(height: 16),
       _primary(l10n.webPushOpenSite, () async {
         final opened = await launchUrl(

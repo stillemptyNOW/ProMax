@@ -1,6 +1,6 @@
 importScripts('push-core.js');
 const BASE_URL = new URL('.', self.location.href);
-const SHELL_CACHE = 'promax-push-shell-v3';
+const SHELL_CACHE = 'promax-push-shell-v4';
 const STATUS_CACHE = 'promax-push-status-v1';
 const DIAGNOSTICS_CACHE = 'promax-push-diagnostics-v1';
 const SHELL = ['', 'index.html', 'app.js', 'push-core.js', 'styles.css', 'manifest.webmanifest', 'icons/icon-1024.png', 'open.html', 'open.js'].map(path => new URL(path, BASE_URL).pathname);
@@ -74,6 +74,7 @@ self.addEventListener('message', event => {
   if (!port) return;
   let reply;
   if (event.data?.type === 'get-receipt') reply = receipt();
+  if (event.data?.type === 'clear-receipt') reply = caches.delete(STATUS_CACHE);
   if (event.data?.type === 'get-diagnostics') reply = diagnosticsEnabled();
   if (event.data?.type === 'set-diagnostics' && typeof event.data.enabled === 'boolean') {
     reply = setDiagnostics(event.data.enabled);

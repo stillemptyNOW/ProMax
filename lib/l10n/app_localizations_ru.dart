@@ -2997,6 +2997,10 @@ class AppLocalizationsRu extends AppLocalizations {
       'Сначала подключите WEB-сессию: Настройки → Уведомления → Уведомления ProMax.';
 
   @override
+  String get webPushConfirmDevice =>
+      'Подтвердите привязку, только если сами открыли «ProMax Уведомления» на этом iPhone. По чужой ссылке ваши уведомления могут попасть на другое устройство.';
+
+  @override
   String get webPushConnect => 'Подключить уведомления';
 
   @override

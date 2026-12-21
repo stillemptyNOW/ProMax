@@ -1,5 +1,6 @@
-const stages = ['loading', 'install', 'unsupported', 'denied', 'permission', 'subscribe', 'link', 'failed'];
+const stages = ['loading', 'install', 'unsupported', 'denied', 'permission', 'subscribe', 'repair', 'link', 'failed'];
 let registration;
+let registrationRequest;
 let subscription;
 function show(stage) {
   for (const name of stages) document.getElementById(name).hidden = name !== stage;
@@ -13,6 +14,35 @@ function timeout(promise, milliseconds, message) {
   return Promise.race([promise, new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error(message)), milliseconds);
   })]).finally(() => clearTimeout(timer));
+}
+async function registerWorker() {
+  const unavailable = 'Не удалось запустить службу уведомлений. Проверьте интернет и откройте приложение заново.';
+  const registered = await timeout(navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}), 15000, unavailable);
+  if (registered.active?.state === 'activated') return registered;
+  const worker = registered.installing ?? registered.waiting ?? registered.active;
+  if (!worker) throw new Error(unavailable);
+  let onStateChange;
+  try {
+    await timeout(new Promise((resolve, reject) => {
+      onStateChange = () => {
+        if (worker.state === 'activated') resolve();
+        if (worker.state === 'redundant') reject(new Error(unavailable));
+      };
+      worker.addEventListener('statechange', onStateChange);
+      onStateChange();
+    }), 15000, unavailable);
+    return registered;
+  } finally {
+    worker.removeEventListener('statechange', onStateChange);
+  }
+}
+function subscriptionNeedsRepair(current) {
+  if (current.expirationTime != null && current.expirationTime <= Date.now()) return true;
+  const key = current.options?.applicationServerKey;
+  if (!key) return false;
+  const actual = new Uint8Array(key);
+  const expected = ProMaxPush.keyBytes();
+  return actual.length !== expected.length || actual.some((byte, index) => byte !== expected[index]);
 }
 function failure(error) {
   document.getElementById('error-detail').textContent = `${error?.name || 'Ошибка'}: ${error?.message || 'Повторите с включённым интернетом.'}\nРазрешение: ${globalThis.Notification?.permission || 'недоступно'}\nС экрана «Домой»: ${standalone() ? 'да' : 'нет'}`;
@@ -51,13 +81,14 @@ async function refresh() {
   if (!standalone()) return show('install');
   if (!('serviceWorker' in navigator) || !('PushManager' in globalThis) || !('Notification' in globalThis)) return show('unsupported');
   if (!registration) {
-    await navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'});
-    registration = await timeout(navigator.serviceWorker.ready, 15000, 'Не удалось запустить службу уведомлений. Проверьте интернет и откройте приложение заново.');
+    registrationRequest ??= registerWorker().finally(() => { registrationRequest = null; });
+    registration = await registrationRequest;
   }
   if (Notification.permission === 'denied') return show('denied');
   if (Notification.permission !== 'granted') return show('permission');
   subscription = await registration.pushManager.getSubscription();
   if (!subscription) return show('subscribe');
+  if (subscriptionNeedsRepair(subscription)) return show('repair');
   document.getElementById('status-permission').textContent = 'Разрешено';
   document.getElementById('status-subscription').textContent = 'Создана';
   show('link');
@@ -96,6 +127,12 @@ button('btn-subscribe', () => {
   if (!registration) throw new Error('Дождитесь проверки приложения и повторите.');
   return timeout(registration.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: ProMaxPush.keyBytes()}), 20000,
     'iPhone не создал подписку. Проверьте интернет, версию iOS и запуск с экрана «Домой».').then(safeRefresh);
+});
+button('btn-repair', async () => {
+  if (!subscription) return safeRefresh();
+  await subscription.unsubscribe();
+  await workerRequest({type: 'clear-receipt'});
+  await safeRefresh();
 });
 button('btn-link', openProMax);
 button('btn-copy', async () => {

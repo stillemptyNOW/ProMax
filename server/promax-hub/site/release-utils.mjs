@@ -26,7 +26,7 @@ function priority(name) {
 }
 
 export function assetLabel(asset) {
-  if (asset.name.includes('universal')) return 'Универсальный APK · для всех архитектур';
+  if (asset.name.endsWith('-promax-universal.apk')) return 'Универсальный APK · для всех архитектур';
   if (asset.name.includes('arm64-v8a')) return 'APK arm64 · большинство современных телефонов';
   if (asset.name.includes('armeabi-v7a')) return 'APK ARMv7 · старые 32-битные устройства';
   if (asset.name.includes('x86_64') && asset.name.endsWith('.apk')) return 'APK x86_64 · эмуляторы и совместимые устройства';

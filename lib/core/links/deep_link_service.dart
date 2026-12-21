@@ -40,7 +40,8 @@ class DeepLinkService {
   String? _pendingSettings;
   bool _pendingLogExport = false;
   String? _pendingExternalCallback;
-  WebPushSubscription? _pendingWebPush;
+  PendingWebPush? _pendingWebPush;
+  bool _openingWebPush = false;
   ({int? chatId, int? userId, int? callerId})? _pendingPushTarget;
   String? _lastExternalCallback;
   final Set<String> _externalCallbacksInFlight = {};
@@ -98,9 +99,9 @@ class DeepLinkService {
       _flushPending();
       return;
     }
-    final webPush = _parseWebPushLink(uri);
-    if (webPush != null) {
-      _pendingWebPush = webPush;
+    if (_isWebPushLink(uri)) {
+      if (!Platform.isIOS) return;
+      _pendingWebPush = PendingWebPush(WebPushSubscription.fromAppleLink(uri));
       _flushPending();
       return;
     }
@@ -151,20 +152,17 @@ class DeepLinkService {
       }
     }
 
-    if (_ready && _pendingWebPush != null) {
-      if (context == null || AppLock.instance.locked.value) {
-        _webPushRetry ??= Timer(const Duration(milliseconds: 300), () {
-          _webPushRetry = null;
-          _flushPending();
-        });
+    final pendingWebPush = _pendingWebPush;
+    if (_ready && pendingWebPush != null && !_openingWebPush) {
+      if (context == null || !context.mounted) {
+        _retryWebPush();
       } else {
-        final subscription = _pendingWebPush!;
-        _pendingWebPush = null;
-        _handleWebPush(context, subscription);
+        unawaited(_handleWebPush(context, pendingWebPush));
       }
     }
 
     if (_pendingPushTarget != null) {
+      if (!_ready || AppLock.instance.locked.value) return;
       if (context == null || api.state != SessionState.online) {
         _pushTargetRetry ??= Timer(const Duration(milliseconds: 300), () {
           _pushTargetRetry = null;
@@ -269,34 +267,53 @@ class DeepLinkService {
     await openChatById(context, existing ?? (accountId ^ userId));
   }
 
-  WebPushSubscription? _parseWebPushLink(Uri uri) {
-    if (!Platform.isIOS) return null;
-    if (uri.scheme.toLowerCase() != 'promax') return null;
+  bool _isWebPushLink(Uri uri) =>
+      uri.scheme == 'promax' &&
+      (uri.host == 'webpush' ||
+          (uri.host.isEmpty && uri.pathSegments.firstOrNull == 'webpush'));
 
-    final segments = <String>[
-      if (uri.host.isNotEmpty) uri.host,
-      ...uri.pathSegments,
-    ].where((s) => s.isNotEmpty).toList();
-    if (segments.length != 1 || segments.first != 'webpush') return null;
-
-    return WebPushSubscription.fromAppleLink(uri);
+  void _retryWebPush() {
+    _webPushRetry ??= Timer(const Duration(milliseconds: 500), () {
+      _webPushRetry = null;
+      _flushPending();
+    });
   }
 
-  // #***! вебпуш несёт свою ссылку внутри payload
   Future<void> _handleWebPush(
     BuildContext context,
-    WebPushSubscription subscription,
+    PendingWebPush pending,
   ) async {
-    final accountId = await TokenStorage.getActiveAccountId();
-    if (!context.mounted || accountId == null || AppLock.instance.locked.value) {
-      return;
+    _openingWebPush = true;
+    try {
+      final accountId = await TokenStorage.getActiveAccountId();
+      if (_pendingWebPush != pending) return;
+      final decision = pending.resolve(
+        accountId,
+        available: context.mounted && !AppLock.instance.locked.value,
+      );
+      if (decision == WebPushDecision.wait || !context.mounted) return;
+      _pendingWebPush = null;
+      if (decision == WebPushDecision.reject || accountId == null) {
+        final l10n = AppLocalizations.of(context)!;
+        showCustomNotification(
+          context,
+          l10n.webPushLinkFailed(l10n.settingsLinkInvalid),
+        );
+        return;
+      }
+      final subscription = pending.subscription!;
+      await pushSwipeable<void>(
+        context,
+        (_) => WebPushScreen(
+          pendingLink: (accountId: accountId, subscription: subscription),
+        ),
+      );
+    } finally {
+      _openingWebPush = false;
+      if (_pendingWebPush != null && !AppLock.instance.locked.value) {
+        _retryWebPush();
+      }
     }
-    await pushSwipeable<void>(
-      context,
-      (_) => WebPushScreen(
-        pendingLink: (accountId: accountId, subscription: subscription),
-      ),
-    );
   }
 
   // #***! специальная ссылка для выгрузки лога
@@ -347,6 +364,8 @@ class DeepLinkService {
     _logExportRetry = null;
     _externalCallbackRetry?.cancel();
     _externalCallbackRetry = null;
+    _pendingWebPush = null;
+    _ready = false;
     _webPushRetry?.cancel();
     _webPushRetry = null;
     _pushTargetRetry?.cancel();

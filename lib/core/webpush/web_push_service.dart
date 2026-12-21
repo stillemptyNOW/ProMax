@@ -26,6 +26,14 @@ class WebPushSubscription {
   });
 
   static WebPushSubscription? fromAppleLink(Uri uri) {
+    if (uri.scheme != 'promax' ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasPort ||
+        uri.hasFragment ||
+        !((uri.host == 'webpush' && (uri.path.isEmpty || uri.path == '/')) ||
+            (uri.host.isEmpty && uri.path == '/webpush'))) {
+      return null;
+    }
     final parameters = uri.queryParametersAll;
     if (parameters.length != 3 ||
         parameters.values.any((values) => values.length != 1)) {
@@ -66,6 +74,27 @@ class WebPushSubscription {
       publicKey: publicKey,
       authKey: authKey,
     );
+  }
+}
+
+enum WebPushDecision { wait, open, reject }
+
+class PendingWebPush {
+  PendingWebPush(this.subscription);
+
+  final WebPushSubscription? subscription;
+  final _age = Stopwatch()..start();
+  int? _account;
+
+  WebPushDecision resolve(int? account, {required bool available}) {
+    _account ??= account;
+    if (!available) return WebPushDecision.wait;
+    if (subscription == null ||
+        _age.elapsed >= const Duration(minutes: 2) ||
+        (_account != null && account != null && _account != account)) {
+      return WebPushDecision.reject;
+    }
+    return account == null ? WebPushDecision.wait : WebPushDecision.open;
   }
 }
 
