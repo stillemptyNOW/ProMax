@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+import 'ios_signing_tile.dart';
 import '../../../core/config/update_channel.dart';
 import '../../../core/hub/diagnostics.dart';
 import 'platform_settings_screen.dart';
@@ -65,6 +67,8 @@ class ProMaxSettingsScreen extends StatelessWidget {
             _ProMaxHero(onGhostChanged: _setGhostMode),
             SettingsCard(
               children: [
+                if (Platform.isIOS && BuildProfile.selfUpdate)
+                  const IosSigningTile(),
                 if (BuildProfile.selfUpdate)
                   ValueListenableBuilder<bool>(
                     valueListenable: UpdateChannel.beta,

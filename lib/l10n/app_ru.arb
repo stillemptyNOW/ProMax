@@ -843,7 +843,7 @@
   },
   "updateWhatsNew": "ЧТО НОВОГО",
   "updateAction": "Обновить",
-  "updateIosInstallHint": "После загрузки выберите eSign в меню «Поделиться», чтобы подписать и установить IPA.",
+  "updateIosInstallHint": "Для автоподписи добавьте сертификат в настройках ProMax. После загрузки выберите установщик в меню «Поделиться».",
   "updateWindowsInstallHint": "ProMax закроется, установит обновление и запустится снова.",
   "updateLater": "Позже",
   "updateSkip": "Пропустить",

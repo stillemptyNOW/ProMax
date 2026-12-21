@@ -39,6 +39,9 @@ final class ProMaxStreamHandler: NSObject, FlutterStreamHandler {
 
     if let controller = window?.rootViewController as? FlutterViewController {
       let messenger = controller.binaryMessenger
+      method("io.github.stillemptynow.promax/update_signing", messenger) { call, result in
+        ProMaxUpdateSigner.shared.handle(call, result: result)
+      }
       registerAppIcon(messenger)
       registerVideo(messenger)
       registerMediaExport(messenger)

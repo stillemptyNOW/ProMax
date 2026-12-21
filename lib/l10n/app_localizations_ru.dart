@@ -2662,7 +2662,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get updateIosInstallHint =>
-      'После загрузки выберите eSign в меню «Поделиться», чтобы подписать и установить IPA.';
+      'Для автоподписи добавьте сертификат в настройках ProMax. После загрузки выберите установщик в меню «Поделиться».';
 
   @override
   String get updateWindowsInstallHint =>

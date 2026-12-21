@@ -2648,7 +2648,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get updateIosInstallHint =>
-      'After downloading, choose eSign from the Share menu to sign and install the IPA.';
+      'Add a certificate in ProMax settings to sign on this device. Choose an installer from the Share menu after downloading.';
 
   @override
   String get updateWindowsInstallHint =>

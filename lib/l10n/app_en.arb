@@ -1099,7 +1099,7 @@
   },
   "updateWhatsNew": "WHAT'S NEW",
   "updateAction": "Update",
-  "updateIosInstallHint": "After downloading, choose eSign from the Share menu to sign and install the IPA.",
+  "updateIosInstallHint": "Add a certificate in ProMax settings to sign on this device. Choose an installer from the Share menu after downloading.",
   "updateWindowsInstallHint": "ProMax will close, install the update and start again.",
   "updateLater": "Later",
   "updateSkip": "Skip",

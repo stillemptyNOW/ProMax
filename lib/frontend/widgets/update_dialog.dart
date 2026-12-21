@@ -149,6 +149,7 @@ class _UpdateProgressDialog extends StatefulWidget {
 
 class _UpdateProgressDialogState extends State<_UpdateProgressDialog> {
   double _progress = 0;
+  bool _signing = false;
 
   @override
   void initState() {
@@ -159,11 +160,22 @@ class _UpdateProgressDialogState extends State<_UpdateProgressDialog> {
   Future<void> _run() async {
     final result = await UpdateInstaller.downloadAndInstall(
       widget.info,
+      onSigning: () {
+        if (mounted) setState(() => _signing = true);
+      },
       onProgress: (p) {
         if (mounted) setState(() => _progress = p.clamp(0.0, 1.0));
       },
     );
     if (!mounted) return;
+    if (Platform.isIOS && result.status == UpdateInstallStatus.installFailed) {
+      showCustomNotification(
+        context,
+        result.error ?? 'Не удалось подготовить IPA для установки.',
+      );
+      Navigator.pop(context);
+      return;
+    }
     Navigator.pop(context);
     if (!result.ok) {
       final l10n = AppLocalizations.of(context)!;
@@ -185,7 +197,7 @@ class _UpdateProgressDialogState extends State<_UpdateProgressDialog> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            l10n.updateDownloading,
+            _signing ? 'Подписываем IPA на этом iPhone…' : l10n.updateDownloading,
             style: TextStyle(
               color: cs.onSurface,
               fontSize: 15,
@@ -196,7 +208,7 @@ class _UpdateProgressDialogState extends State<_UpdateProgressDialog> {
           ClipRRect(
             borderRadius: BorderRadius.circular(8),
             child: LinearProgressIndicator(
-              value: _progress > 0 ? _progress : null,
+              value: !_signing && _progress > 0 ? _progress : null,
               minHeight: 6,
               backgroundColor: cs.surfaceContainerHighest,
               color: cs.primary,
@@ -204,7 +216,7 @@ class _UpdateProgressDialogState extends State<_UpdateProgressDialog> {
           ),
           const SizedBox(height: 10),
           Text(
-            '$percent%',
+            _signing ? 'Откроется меню «Поделиться»' : '$percent%',
             style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13),
           ),
         ],

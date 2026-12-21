@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		7A07ECBA1AE0000036D9A102 = {isa = PBXBuildFile; productRef = 7A07ECBA1AE0000036D9A101; };
+		7A07ECBA1AE0000036D9A002 = {isa = PBXBuildFile; productRef = 7A07ECBA1AE0000036D9A001; };
 		AA11BB22CC33DD44EE560200 /* ChatListModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE560100 /* ChatListModels.swift */; };
 		AA11BB22CC33DD44EE560201 /* ChatListStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE560101 /* ChatListStore.swift */; };
 		AA11BB22CC33DD44EE560202 /* AvatarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE560102 /* AvatarView.swift */; };
@@ -20,6 +22,7 @@
 		AA11BB22CC33DD44EE550101 /* ProMaxVideo.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE550001 /* ProMaxVideo.swift */; };
 		AA11BB22CC33DD44EE550102 /* ProMaxVideoNote.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE550002 /* ProMaxVideoNote.swift */; };
 		AA11BB22CC33DD44EE550103 /* ProMaxNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE550003 /* ProMaxNotifications.swift */; };
+		C9021CC8D1E6BE91F0080103 /* ProMaxUpdateSigner.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9021CC8D1E6BE91F0080003 /* ProMaxUpdateSigner.swift */; };
 		AA11BB22CC33DD44EE550105 /* ProMaxClipboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE550005 /* ProMaxClipboard.swift */; };
 		47A271E1B0DB4F64A32FEEC6 /* ProMaxLiveConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 619CFE2043B64492976E19E4 /* ProMaxLiveConnection.swift */; };
 		AA11BB22CC33DD44EE550106 /* ProMaxCallKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE550006 /* ProMaxCallKit.swift */; };
@@ -97,6 +100,7 @@
 		AA11BB22CC33DD44EE550001 /* ProMaxVideo.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ProMaxVideo.swift; sourceTree = "<group>"; };
 		AA11BB22CC33DD44EE550002 /* ProMaxVideoNote.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ProMaxVideoNote.swift; sourceTree = "<group>"; };
 		AA11BB22CC33DD44EE550003 /* ProMaxNotifications.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ProMaxNotifications.swift; sourceTree = "<group>"; };
+		C9021CC8D1E6BE91F0080003 /* ProMaxUpdateSigner.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ProMaxUpdateSigner.swift; sourceTree = "<group>"; };
 		AA11BB22CC33DD44EE550005 /* ProMaxClipboard.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ProMaxClipboard.swift; sourceTree = "<group>"; };
 		619CFE2043B64492976E19E4 /* ProMaxLiveConnection.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ProMaxLiveConnection.swift; sourceTree = "<group>"; };
 		AA11BB22CC33DD44EE550006 /* ProMaxCallKit.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ProMaxCallKit.swift; sourceTree = "<group>"; };
@@ -154,6 +158,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */,
+				7A07ECBA1AE0000036D9A102,
+				7A07ECBA1AE0000036D9A002,
 				4B1A4BBCD56B3CE42AD0A480 /* Pods_Runner.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -265,6 +271,7 @@
 				AA11BB22CC33DD44EE550001 /* ProMaxVideo.swift */,
 				AA11BB22CC33DD44EE550002 /* ProMaxVideoNote.swift */,
 				AA11BB22CC33DD44EE550003 /* ProMaxNotifications.swift */,
+				C9021CC8D1E6BE91F0080003 /* ProMaxUpdateSigner.swift */,
 				AA11BB22CC33DD44EE550005 /* ProMaxClipboard.swift */,
 				619CFE2043B64492976E19E4 /* ProMaxLiveConnection.swift */,
 				AA11BB22CC33DD44EE550006 /* ProMaxCallKit.swift */,
@@ -316,6 +323,8 @@
 		};
 		97C146ED1CF9000F007C117D /* Runner */ = {
 			packageProductDependencies = (
+				7A07ECBA1AE0000036D9A101,
+				7A07ECBA1AE0000036D9A001,
 				78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */,
 			);
 			isa = PBXNativeTarget;
@@ -344,6 +353,8 @@
 /* Begin PBXProject section */
 		97C146E61CF9000F007C117D /* Project object */ = {
 			packageReferences = (
+				7A07ECBA1AE0000036D9A100,
+				7A07ECBA1AE0000036D9A000,
 				781AD8BC2B33823900A9FFBB /* XCLocalSwiftPackageReference "Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage" */,
 			);
 			isa = PBXProject;
@@ -534,6 +545,7 @@
 				AA11BB22CC33DD44EE550101 /* ProMaxVideo.swift in Sources */,
 				AA11BB22CC33DD44EE550102 /* ProMaxVideoNote.swift in Sources */,
 				AA11BB22CC33DD44EE550103 /* ProMaxNotifications.swift in Sources */,
+				C9021CC8D1E6BE91F0080103 /* ProMaxUpdateSigner.swift in Sources */,
 				AA11BB22CC33DD44EE550105 /* ProMaxClipboard.swift in Sources */,
 				47A271E1B0DB4F64A32FEEC6 /* ProMaxLiveConnection.swift in Sources */,
 				AA11BB22CC33DD44EE550106 /* ProMaxCallKit.swift in Sources */,
@@ -909,6 +921,11 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+/* Begin XCRemoteSwiftPackageReference section */
+		7A07ECBA1AE0000036D9A100 = {isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/weichsel/ZIPFoundation.git"; requirement = {kind = revision; revision = e7048f0569f0ba37df26f8357f560b9d25e9a284; }; };
+		7A07ECBA1AE0000036D9A000 = {isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/zwsn/zsign-ios.git"; requirement = {kind = revision; revision = a7f275fb4830ea48adf536fcddee7d05471970d0; }; };
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCLocalSwiftPackageReference section */
 		781AD8BC2B33823900A9FFBB /* XCLocalSwiftPackageReference "Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage" */ = {
 			isa = XCLocalSwiftPackageReference;
@@ -916,6 +933,8 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 /* Begin XCSwiftPackageProductDependency section */
+		7A07ECBA1AE0000036D9A101 = {isa = XCSwiftPackageProductDependency; package = 7A07ECBA1AE0000036D9A100; productName = ZIPFoundation; };
+		7A07ECBA1AE0000036D9A001 = {isa = XCSwiftPackageProductDependency; package = 7A07ECBA1AE0000036D9A000; productName = ZSignApple; };
 		78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = FlutterGeneratedPluginSwiftPackage;

@@ -11,6 +11,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import 'update_checker.dart';
+import 'ios_update_signing.dart';
+import 'package:flutter/services.dart' show PlatformException;
 
 // #***! чем кончилась установка
 enum UpdateInstallStatus {
@@ -82,6 +84,7 @@ abstract class UpdateInstaller {
   static Future<UpdateInstallResult> downloadAndInstall(
     AppUpdateInfo info, {
     void Function(double progress)? onProgress,
+    void Function()? onSigning,
   }) async {
     final asset = await _resolve(info);
     if (asset == null) {
@@ -105,9 +108,26 @@ abstract class UpdateInstaller {
 
     if (Platform.isWindows) return _runWindowsSetup(file);
     if (Platform.isIOS) {
-      await Share.shareXFiles([
-        XFile(file.path, mimeType: 'application/octet-stream'),
-      ], subject: 'ProMax ${info.version}');
+      String? signed;
+      try {
+        if (await IosUpdateSigning.status() != null) {
+          onSigning?.call();
+          signed = await IosUpdateSigning.sign(file.path, info, asset);
+          if (signed == null) {
+            return const UpdateInstallResult(UpdateInstallStatus.installFailed);
+          }
+        }
+        await Share.shareXFiles([
+          XFile(signed ?? file.path, mimeType: 'application/octet-stream'),
+        ], subject: 'ProMax ${info.version}');
+      } on PlatformException catch (error) {
+        return UpdateInstallResult(
+          UpdateInstallStatus.installFailed,
+          error: error.message,
+        );
+      } catch (_) {
+        return const UpdateInstallResult(UpdateInstallStatus.installFailed);
+      }
     } else {
       final opened = await OpenFilex.open(
         file.path,
@@ -195,6 +215,7 @@ abstract class UpdateInstaller {
     UpdateAsset asset,
     String tag,
     void Function(double progress)? onProgress,
+    void Function()? onSigning,
   ) async {
     final dir = await getTemporaryDirectory();
     final safeTag = tag.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
