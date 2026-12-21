@@ -1,4 +1,4 @@
-import {assetsFor, assetLabel, chooseRelease, detectPlatform, formatSize, safeDownload} from './release-utils.mjs?v=20261104b';
+import {assetsFor, assetLabel, chooseRelease, detectPlatform, formatSize, safeDownload} from './release-utils.mjs?v=131';
 import {recordDownload} from './download-counter.mjs';
 
 const byId = id => document.getElementById(id);
@@ -22,17 +22,17 @@ let currentRelease = null;
 let currentAssets = [];
 let stale = false;
 const instructions = {
-  android: ['Скачай подходящий APK. Универсальный вариант подходит всем поддерживаемым архитектурам.', 'Открой файл. Если Android попросит разрешение установки для браузера, предоставь его этому источнику.', 'Подтверди установку и войди в свой аккаунт MAX.'],
+  android: ['Скачай универсальный APK для ARM64, ARMv7 и x86_64.', 'Открой файл. Если Android попросит разрешение установки для браузера, предоставь его этому источнику.', 'Подтверди установку и войди в свой аккаунт MAX.'],
   ios: ['Скачай IPA на iPhone или компьютер.', 'Подпиши файл своим сертификатом через совместимый инструмент, например eSign или AltStore.', 'Установи подписанную копию и войди в аккаунт. Прямая установка неподписанного IPA в iOS недоступна.'],
   windows: ['Скачай установщик .exe. Для запуска без установки выбери Portable.', 'Запусти установщик и выбери папку. Portable-архив сначала распакуй полностью.', 'Открой ProMax. В установленной версии доступны встроенные обновления.'],
   macos: ['Скачай ZIP для macOS и распакуй его.', 'Перенеси ProMax.app в папку «Программы». Архив подходит для Apple Silicon и Intel.', 'Бета не подписана Developer ID и не нотарифицирована Apple. Если macOS блокирует запуск, проверь источник и контрольную сумму файла; решение о запуске принимай в настройках безопасности macOS.'],
 };
 
 const hints = {
-  android: 'Подписанные APK из официального репозитория ProMax. Android 6.0 и новее.',
+  android: 'Один универсальный APK для Android 6.0 и новее.',
   ios: 'Файл IPA без подписи. Для установки нужен собственный сертификат или совместимый способ sideload.',
   windows: 'Установщик для Windows x64 и переносимый ZIP-архив.',
-  macos: 'Универсальное приложение для Apple Silicon и Intel. Без подписи Developer ID и нотарификации Apple.',
+  macos: 'Для macOS доступны предыдущие версии для Apple Silicon и Intel.',
 };
 
 for (const button of document.querySelectorAll('.theme-dot')) {
@@ -162,10 +162,10 @@ try {
   releases = catalog.releases;
   stale = Boolean(catalog.stale);
   selectChannel(true);
-  const latest = releases[0];
+  const latest = currentRelease;
   if (latest) byId('hero-version').textContent = latest.name;
   if (detected) {
-    const recommended = releases.find(release => assetsFor(release, detected).some(asset => safeDownload(asset.url)));
+    const recommended = currentRelease;
     const asset = assetsFor(recommended, detected).find(asset => safeDownload(asset.url));
     if (asset) {
       byId('hero-download').href = asset.url;

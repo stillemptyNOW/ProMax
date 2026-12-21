@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {assetLabel, assetsFor, chooseRelease, detectPlatform, safeDownload} from '../server/promax-hub/site/release-utils.mjs';
 import {recordDownload} from '../server/promax-hub/site/download-counter.mjs';
@@ -37,3 +38,8 @@ assert.equal(recorded.url, '/v1/downloads');
 assert.equal(recorded.keepalive, true);
 assert.deepEqual(JSON.parse(recorded.body), {asset: mac.url, event: 'a'.repeat(32)});
 await assert.rejects(recordDownload(mac.url, 'a'.repeat(32), async () => ({ok: false})));
+
+const html = readFileSync(new URL('../server/promax-hub/site/index.html', import.meta.url), 'utf8');
+assert.match(html, /<select id="channel">\s*<option value="stable"/);
+const stable = {...previous, beta: false, tag: 'synthetic-stable'};
+assert.equal(chooseRelease([latest, previous, stable], 'stable', 'android'), stable);
