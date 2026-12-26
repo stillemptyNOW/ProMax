@@ -208,7 +208,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         var tab by remember { mutableIntStateOf(0) }
-        var selectedProfile by remember(client.self) { mutableStateOf<Long?>(null) }
+        var selectedProfile by remember(client.self) { mutableStateOf<ContactProfileRoute?>(null) }
         var chat by remember { mutableStateOf("") }
         var query by remember { mutableStateOf("") }
         var draft by remember { mutableStateOf("") }
@@ -235,10 +235,12 @@ class MainActivity : ComponentActivity() {
                 }) { Text(if (confirm) "Сохранить" else "Открыть телефон") } },
                 dismissButton = { TextButton(onClick = { call = ""; confirm = false }) { Text("Отмена") } })
         }
-        selectedProfile?.let { id ->
-            val known = client.names[id] ?: if (id == client.self) "Мой профиль MAX" else null
-            ContactProfileDialog(client,id,known,{ selectedProfile = null },{ roomID ->
-                selectedProfile = null; client.openRoom = roomID; tab = 0; query = ""
+        selectedProfile?.let { route ->
+            val known = client.names[route.peer] ?: if (route.peer == client.self) "Мой профиль MAX" else null
+            ContactProfileDialog(client,route,known,{ if (selectedProfile == route) selectedProfile = null },{ roomID ->
+                if (selectedProfile == route && client.profileChat(route) == roomID) {
+                    selectedProfile = null; client.openRoom = roomID; tab = 0; query = ""
+                }
             })
         }
         if (create) {
@@ -252,7 +254,9 @@ class MainActivity : ComponentActivity() {
                     }
                 }) { Text("Создать") } }, dismissButton = { TextButton(onClick = { create = false }) { Text("Отмена") } })
         }
-        Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal=16.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal=12.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(7.dp)) {
+            if (!client.liveAccounts)
+                Text("Офлайн-пример",Modifier.align(Alignment.CenterHorizontally),fontSize=10.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             var local by remember { mutableStateOf(false) }
             if (client.stage != Stage.READY || (tab == 0 && !local)) {
                 MaxScreen(client,root.optBoolean("first",true),root.optBoolean("greet")) { local = true }
@@ -293,7 +297,7 @@ class MainActivity : ComponentActivity() {
                         appearance = appearance
                     ),
                     busy=busy,
-                    onOpenProfile={ if (client.self > 0) selectedProfile=client.self },
+                    onOpenProfile={ selectedProfile=client.captureProfile(client.self) },
                     onOpenWebsite={ open("https://proma-x.xyz/") },
                     onApply={ patch,done ->
                         save({ values ->
@@ -329,18 +333,23 @@ class MainActivity : ComponentActivity() {
                                 ProMaxSectionTitle("Контакты MAX")
                                 Field(query,{ query = it },"Имя или ID")
                                 val searchedID = ContactMetadata.parseID(query)
-                                if (searchedID != null) TextButton(onClick = { selectedProfile = searchedID }) { Text("Найти пользователя MAX по ID $searchedID") }
+                                if (searchedID != null) TextButton(enabled=client.captureProfile(searchedID)!=null,onClick = { selectedProfile = client.captureProfile(searchedID) }) { Text("Найти пользователя MAX по ID $searchedID") }
                                 val contacts = client.names.filter { it.key != client.self && (it.value.contains(query,true) || it.key == searchedID) }.toList().sortedBy { it.second }
                                 val byPeer = client.rooms.values.associateBy { it.peer }
                                 contacts.forEach { (id,name) ->
                                     val room = byPeer[id]
                                     Row(verticalAlignment=Alignment.CenterVertically) {
-                                        Row(Modifier.weight(1f).heightIn(min=56.dp).clickable { selectedProfile=id }.padding(vertical=4.dp),
+                                        Row(Modifier.weight(1f).heightIn(min=56.dp).clickable(enabled=!client.busy) { selectedProfile=client.captureProfile(id) }.padding(vertical=4.dp),
                                             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                                             ProMaxAvatar(id,name,40.dp)
                                             Text(name,fontSize=16.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
                                         }
-                                        if (room != null) IconButton(onClick={client.openRoom=room.id; tab=0; query=""},modifier=Modifier.size(48.dp)) {
+                                        if (room != null) IconButton(onClick={
+                                            val route=client.captureProfile(id)
+                                            if (route != null && client.profileChat(route)==room.id) {
+                                                client.openRoom=room.id; tab=0; query=""
+                                            }
+                                        },enabled=!client.busy,modifier=Modifier.size(48.dp)) {
                                             Icon(Icons.Default.Email,"Открыть чат",modifier=Modifier.size(20.dp),tint=accent)
                                         }
                                     }

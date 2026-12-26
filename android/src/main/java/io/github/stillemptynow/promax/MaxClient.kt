@@ -490,7 +490,11 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     }
 
     fun delivery(chat: Long, row: Line): Delivery? {
-        if (stage != Stage.READY || offlineUi != null || row.sender != self || row.fire != 0L || !canShowMessage(chat,row)) return null
+        if (stage != Stage.READY || row.sender != self || row.fire != 0L || !canShowMessage(chat,row)) return null
+        // The isolated screenshots variant can exercise the same strict proof
+        // path using only the exact immutable synthetic rows it supplied.
+        // No network access, fabricated live receipt or generation bypass.
+        if (offlineUi != null && offlineUi.history[chat]?.any { it === row } != true) return null
         val room = rooms[chat] ?: return null
         return ReceiptScope(self, generation, chat).delivery(row.confirmed, row.time, room.receipt)
     }
@@ -745,13 +749,38 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         }
     }
 
-    suspend fun contactMetadata(id: Long): ContactMetadata? {
-        check(stage == Stage.READY && self > 0 && id > 0)
+    private fun profileReady():Boolean {
+        @Suppress("UNUSED_VARIABLE") val observedRevision = deletionRevision
+        return stage == Stage.READY && !busy && self > 0L &&
+            (offlineUi != null || verifiedGeneration == generation)
+    }
+
+    private fun isolatedProfilePeer(peer:Long):Boolean =
+        offlineUi == null || peer == self || peer in offlineUi.names || peer in offlineUi.contacts
+
+    // A contact lookup with no known dialog is allowed, but an existing-chat
+    // action must be bound to one exact verified DIALOG, not a display-only peer.
+    fun captureProfile(peer:Long,fromChat:Long?=null):ContactProfileRoute? {
+        if (!profileReady() || peer <= 0L || !isolatedProfilePeer(peer)) return null
+        val isolated = offlineUi != null
+        fun route(chat:Long?) = ContactProfileRoute(self,generation,peer,chat,isolated,fromChat!=null)
+        if (fromChat != null) return route(fromChat).takeIf { profileRouteValid(it) }
+        val match = rooms.values.singleOrNull { profileRouteValid(route(it.id)) }
+        return route(match?.id).takeIf { profileRouteValid(it) }
+    }
+
+    fun profileRouteValid(route:ContactProfileRoute):Boolean =
+        isolatedProfilePeer(route.peer) && route.accepts(self,generation,profileReady(),offlineUi!=null,
+            route.chat?.let { rooms[it] },openRoom)
+
+    fun profileChat(route:ContactProfileRoute):Long? = route.chat?.takeIf { profileRouteValid(route) }
+
+    suspend fun contactMetadata(route:ContactProfileRoute):ContactMetadata? {
+        check(profileRouteValid(route))
+        val id=route.peer
         if (offlineUi != null) return offlineUi.contacts[id] ?: names[id]?.let { ContactMetadata(id,it,null) }
-        val owner = self
-        val current = generation
         val response = request(32, fields("contactIds" to JSONArray().put(id)))
-        check(ContactMetadata.accepts(owner,current,self,generation,stage == Stage.READY))
+        check(profileRouteValid(route))
         return ContactMetadata.exact(response,id)
     }
 

@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -89,23 +90,20 @@ internal fun NativeSettingsHome(
                         if (SettingsPage.Profile.matches(query) && client.self > 0) {
                             SettingsProfileHero(client,onOpenProfile)
                         }
-                        if (!searching) {
-                            Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),
-                                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                Image(painterResource(R.drawable.fox),null,Modifier.size(24.dp))
-                                Text("ProMax 0.1.0 Beta · На этом устройстве",style=MaterialTheme.typography.bodySmall,
-                                    color=MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            if (current.appearance == NativeAppearance.oled) {
-                                SettingsFootnote("Фон приложения #000000.")
-                            }
-                        }
                         SettingsGroup("Общение",
                             listOf(SettingsPage.Confirmations,SettingsPage.Notifications,SettingsPage.Chats,SettingsPage.Appearance)
-                                .filter { it.matches(query) }) { page=it }
+                                .filter { it.matches(query) },current.appearance) { page=it }
                         SettingsGroup("Данные и приложение",
                             listOf(SettingsPage.Transfer,SettingsPage.Website).filter { it.matches(query) }) {
                                 if (it == SettingsPage.Website) onOpenWebsite() else page=it
+                        }
+                        if (!searching) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=9.dp),
+                                horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
+                                Image(painterResource(R.drawable.fox),null,Modifier.size(20.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("ProMax 0.1.0 Beta",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                         if (searching && SettingsPage.entries.none { it.matches(query) && (it != SettingsPage.Profile || client.self > 0) }) {
                             ProMaxState("Ничего не найдено","Попробуйте другое слово.")
@@ -154,7 +152,7 @@ internal fun NativeSettingsHome(
                                 label={ Text("OLED Black") },enabled=!busy,modifier=Modifier.weight(1f).heightIn(min=48.dp))
                         }
                         if (current.appearance == NativeAppearance.oled)
-                            SettingsFootnote("Фон приложения #000000. Цвет клавиатуры задаётся выбранной клавиатурой и настройками Android.")
+                            SettingsFootnote("OLED Black использует чёрный фон. Цвет клавиатуры задаётся выбранной клавиатурой и настройками Android.")
                     }
                     SettingsPage.Notifications -> SettingsNotifications(client)
                     SettingsPage.Transfer -> NativeSettingsTransfer(
@@ -176,7 +174,7 @@ private fun SettingsProfileHero(client:MaxClient,onOpenProfile:()->Unit) {
         .semantics { contentDescription = "Мой профиль MAX · ID ${client.self}" }
         .padding(horizontal=12.dp,vertical=8.dp),
         horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)) {
-        ProMaxAvatar(client.self,title,60.dp)
+        ProMaxAvatar(client.self,title,76.dp)
         Text(title,style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold,textAlign=TextAlign.Center)
         Text("Мой профиль MAX · ID ${client.self}",style=MaterialTheme.typography.bodySmall,
             color=MaterialTheme.colorScheme.onSurfaceVariant,textAlign=TextAlign.Center)
@@ -184,21 +182,25 @@ private fun SettingsProfileHero(client:MaxClient,onOpenProfile:()->Unit) {
 }
 
 @Composable
-private fun SettingsGroup(title:String,rows:List<SettingsPage>,onSelect:(SettingsPage)->Unit) {
+private fun SettingsGroup(title:String,rows:List<SettingsPage>,appearance:NativeAppearance?=null,onSelect:(SettingsPage)->Unit) {
     if (rows.isEmpty()) return
     ProMaxSectionTitle(title)
-    Column {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(17.dp))
+        .background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
         rows.forEachIndexed { index,item ->
-            if (index>0) ProMaxDivider(Modifier.padding(start=44.dp))
+            if (index>0) ProMaxDivider(Modifier.padding(start=56.dp,end=12.dp))
             Row(Modifier.fillMaxWidth().heightIn(min=56.dp)
-                .clickable(role=Role.Button) { onSelect(item) }.padding(vertical=4.dp),
+                .clickable(role=Role.Button) { onSelect(item) }.padding(horizontal=12.dp,vertical=6.dp),
                 horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
                 Box(Modifier.size(32.dp).background(item.tint,RoundedCornerShape(8.dp)),contentAlignment=Alignment.Center) {
                     Icon(item.symbol,null,tint=Color.White,modifier=Modifier.size(18.dp))
                 }
                 Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
                     Text(item.title,fontSize=16.sp,lineHeight=20.sp,fontWeight=FontWeight.Medium)
-                    Text(item.detail,fontSize=12.sp,lineHeight=16.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    val detail = if (item == SettingsPage.Appearance && appearance != null)
+                        "Тема: " + (if (appearance == NativeAppearance.oled) "OLED Black" else "Тёмное")
+                    else item.detail
+                    Text(detail,fontSize=12.sp,lineHeight=16.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Icon(Icons.Default.KeyboardArrowRight,null,modifier=Modifier.size(20.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant)
             }

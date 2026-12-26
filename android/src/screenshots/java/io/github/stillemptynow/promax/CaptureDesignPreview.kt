@@ -35,18 +35,8 @@ internal class CaptureDesignPreview(override val scene: OfflineDesignScene) : Of
         }
     }
 
-    @Composable override fun RoomBadge(roomId: Long) {
-        if (scene != OfflineDesignScene.ROOMS) return
-        val label = when (roomId) {
-            101L, 103L -> "Личный · ДЕМО"
-            102L -> "Группа · ДЕМО"
-            104L -> "Канал · ДЕМО"
-            else -> return
-        }
-        Text(label, color = demoAccent, fontSize = 10.sp, fontWeight = FontWeight.Medium,
-            modifier = Modifier.background(Color(0xff29243b), RoundedCornerShape(8.dp))
-                .padding(horizontal = 6.dp, vertical = 2.dp))
-    }
+    @Composable override fun RoomBadge(roomId: Long) = Unit
+
 }
 
 private val demoPanel = Color(0xff17171c)
@@ -126,30 +116,30 @@ private val demoBorder = Color(0xff33313d)
 }
 
 @Composable private fun MediaDesign() {
-    PreviewPanel("ДЕМО UI · Макеты вложений", "Вымышленный дизайн. Ничего не отправлено; медиа не открываются.") {
+    PreviewPanel("Макет вложений · недоступно", "Визуальный пример: медиа не отправлены и не открываются.") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            MediaTile(Modifier.weight(1f), "Фото · ДЕМО", "Тестовый рисунок") { SamplePhoto() }
-            MediaTile(Modifier.weight(1f), "Видео · ДЕМО", "0:24 · без воспроизведения") { SampleVideo() }
+            MediaTile(Modifier.weight(1f), "Фото", "Тестовый рисунок") { SamplePhoto() }
+            MediaTile(Modifier.weight(1f), "Видео", "0:24 · без воспроизведения") { SampleVideo() }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            MediaTile(Modifier.weight(1f), "Стикер · ДЕМО", "Графический макет") {
+            MediaTile(Modifier.weight(1f), "Стикер", "Графический макет") {
                 Box(Modifier.fillMaxWidth().height(46.dp), contentAlignment = Alignment.Center) {
                     Text("🐱", fontSize = 32.sp)
                 }
             }
-            MediaTile(Modifier.weight(1f), "Файл · ДЕМО", "Макет.pdf · 248 КБ") {
+            MediaTile(Modifier.weight(1f), "Файл", "Макет.pdf · 248 КБ") {
                 Box(Modifier.fillMaxWidth().height(46.dp), contentAlignment = Alignment.CenterStart) {
                     Box(Modifier.size(width = 40.dp, height = 32.dp).background(Color(0xff413247), RoundedCornerShape(8.dp)),
                         contentAlignment = Alignment.Center) { Text("PDF", color = demoAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                 }
             }
         }
-        MediaTile(Modifier.fillMaxWidth(), "Голосовое · ДЕМО", "Статичная волна · не аудио") { SampleWaveform() }
+        MediaTile(Modifier.fillMaxWidth(), "Голосовое", "Статичная волна · не аудио") { SampleWaveform() }
     }
 }
 
 @Composable private fun SecurityDesign() {
-    PreviewPanel("ДЕМО UI · Шифрование не активно", "Это визуальный макет запроса согласия. Сквозное шифрование не запущено.") {
+    PreviewPanel("Макет · Шифрование не активно", "Это визуальный макет запроса согласия. Сквозное шифрование не запущено.") {
         Column(Modifier.fillMaxWidth().background(demoTile, RoundedCornerShape(14.dp)).padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Запрос на защищённый чат", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
@@ -160,36 +150,20 @@ private val demoBorder = Color(0xff33313d)
             }
         }
         Column(Modifier.fillMaxWidth().background(demoTile, RoundedCornerShape(14.dp)).padding(10.dp)) {
-            Text("Пропущенный звонок · ДЕМО UI", color = Color(0xffffb1ae), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text("Пропущенный звонок", color = Color(0xffffb1ae), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             Text("Пример карточки · перезвонить нельзя", color = demoMuted, fontSize = 11.sp)
         }
     }
 }
 
 @Composable private fun ProfileDesign() {
-    PreviewPanel("ДЕМО UI · Аватар и история", "Поля ниже придуманы для макета. История не открывается.") {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(Modifier.size(74.dp).border(2.dp, Brush.sweepGradient(listOf(demoAccent,Color(0xff8a91eb),demoAccent)), CircleShape)
-                .padding(5.dp).background(Color(0xff35334b), CircleShape), contentAlignment = Alignment.Center) {
-                Text("МД", color = demoAccent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Мира Демо", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                Text("Кольцо истории · ДЕМО", color = demoMuted, fontSize = 11.sp)
-            }
-        }
-        Column(Modifier.fillMaxWidth().background(demoTile, RoundedCornerShape(14.dp)).padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Био · ДЕМО UI", color = demoAccent, fontSize = 11.sp)
-            Text("Люблю дизайн, прогулки и музыку.", color = Color.White, fontSize = 13.sp)
-            Text("Номер · ДЕМО UI", color = demoAccent, fontSize = 11.sp)
-            Text("+7 000 000-00-00", color = Color.White, fontSize = 13.sp)
-        }
+    PreviewPanel("Макет · Дополнительные поля", "Био, номер и истории ещё не подключены.") {
+        Text("Доступные данные MAX показаны выше.",color=demoMuted,fontSize=12.sp)
     }
 }
 
 @Composable private fun ArchiveDesign() {
-    PreviewPanel("Архив · ДЕМО UI", "Макет раздела и типов чатов. Архив пока не подключён.") {
+    PreviewPanel("Макет · Архив чатов", "Архив не подключён в этой сборке-примере.") {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.size(40.dp).background(Color(0xff373043), CircleShape), contentAlignment = Alignment.Center) {
                 Text("↓", color = demoAccent, fontSize = 22.sp)
@@ -198,7 +172,6 @@ private val demoBorder = Color(0xff33313d)
                 Text("Архив чатов", color = Color.White, fontWeight = FontWeight.SemiBold)
                 Text("Не открывается в этом превью", color = demoMuted, fontSize = 11.sp)
             }
-            Text("ДЕМО", color = demoAccent, fontSize = 11.sp)
         }
     }
 }

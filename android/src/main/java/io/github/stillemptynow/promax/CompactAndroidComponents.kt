@@ -1,6 +1,7 @@
 package io.github.stillemptynow.promax
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -13,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
@@ -43,21 +45,32 @@ internal fun ProMaxAvatar(seed: Long, title: String, size: Dp = 44.dp) {
     val tone = avatarTones[java.lang.Math.floorMod(seed, avatarTones.size.toLong()).toInt()]
     Box(Modifier.size(size).background(tone,CircleShape).clearAndSetSemantics { },contentAlignment=Alignment.Center) {
         Text(initials,color=Color(0xfff2f2f5),fontWeight=FontWeight.Medium,
-            fontSize=if (size < 40.dp) 12.sp else 15.sp,maxLines=1,overflow=TextOverflow.Clip)
+            fontSize=when { size >= 96.dp -> 34.sp; size >= 64.dp -> 24.sp; size < 40.dp -> 12.sp; else -> 16.sp },maxLines=1,overflow=TextOverflow.Clip)
     }
 }
 
 @Composable
 internal fun ProMaxPageTitle(title:String, modifier:Modifier=Modifier) {
-    Text(title,modifier,fontSize=24.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+    Text(title,modifier,fontSize=27.sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
 }
 
 @Composable
 internal fun ProMaxCompactSearch(value:String,onChange:(String)->Unit,hint:String,modifier:Modifier=Modifier) {
-    OutlinedTextField(value,onChange,modifier.heightIn(min=48.dp),shape=RoundedCornerShape(14.dp),
-        singleLine=true,textStyle=MaterialTheme.typography.bodyMedium,
-        leadingIcon={ Icon(Icons.Default.Search,null,modifier=Modifier.size(20.dp)) },
-        placeholder={ Text(hint,style=MaterialTheme.typography.bodyMedium,maxLines=1,overflow=TextOverflow.Ellipsis) })
+    val scheme = MaterialTheme.colorScheme
+    val style = MaterialTheme.typography.bodyMedium.copy(color=scheme.onSurface)
+    BasicTextField(value,onChange,modifier.heightIn(min=48.dp),singleLine=true,
+        textStyle=style,cursorBrush=SolidColor(scheme.primary),decorationBox={ field ->
+            Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
+                .background(scheme.surfaceContainerHigh,RoundedCornerShape(24.dp))
+                .padding(horizontal=14.dp,vertical=10.dp),
+                horizontalArrangement=Arrangement.spacedBy(9.dp),verticalAlignment=Alignment.CenterVertically) {
+                Icon(Icons.Default.Search,null,modifier=Modifier.size(19.dp),tint=scheme.onSurfaceVariant)
+                Box(Modifier.weight(1f)) {
+                    if (value.isEmpty()) Text(hint,color=scheme.onSurfaceVariant,style=style,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    field()
+                }
+            }
+        })
 }
 
 internal fun proMaxRoomTime(timestamp:Long,now:Long=System.currentTimeMillis()):String? {

@@ -20,9 +20,9 @@ internal object ProMaxPalette {
     val oledElevated = Color(0xff101010)
     val oledIncoming = Color(0xff1c1c1c)
     val oledOutline = Color(0xff707078)
-    val oledMessageOutline = Color(0xff777780)
+    val oledMessageOutline = Color(0xffa4a4ab)
     val oledQuote = Color(0xff101014)
-    val oledMetadata = Color(0xffc7c7ce)
+    val oledMetadata = Color(0xffa8a8af)
     val selectedDark = Color(0xff363641)
     val selectedOLED = Color(0xff202024)
 

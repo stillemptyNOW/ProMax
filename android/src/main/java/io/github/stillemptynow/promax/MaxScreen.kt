@@ -49,7 +49,7 @@ import java.util.Date
     var tab by remember(folders) { mutableStateOf<String?>(null) }
     var archive by remember(folders) { mutableStateOf(false) }
     var lookup by remember(client.self) { mutableStateOf("") }
-    var lookupContact by remember(client.self) { mutableStateOf<Long?>(null) }
+    var lookupContact by remember(client.self) { mutableStateOf<ContactProfileRoute?>(null) }
     var menu by remember { mutableStateOf(false) }
     var forget by remember { mutableStateOf(false) }
     var removal by remember { mutableStateOf<AccountSessions.Choice?>(null) }
@@ -65,9 +65,11 @@ import java.util.Date
         text = { Text((removal?.owner?.let { "MAX · ID $it. " } ?: "") + "Для отзыва доступа завершите сеанс в разделе устройств MAX.") },
         confirmButton = { TextButton(onClick = { forget = false; client.clear(removal); removal = null; lookup = ""; value = "" }) { Text("Удалить") } },
         dismissButton = { TextButton(onClick = { forget = false; removal = null }) { Text("Отмена") } })
-    lookupContact?.let { id ->
-        ContactProfileDialog(client,id,client.names[id],{ lookupContact = null },{ chat ->
-            lookupContact = null; client.openRoom = chat
+    lookupContact?.let { route ->
+        ContactProfileDialog(client,route,client.names[route.peer],{ if (lookupContact == route) lookupContact = null },{ chat ->
+            if (lookupContact == route && client.profileChat(route) == chat) {
+                lookupContact = null; client.openRoom = chat
+            }
         })
     }
     val room = client.openRoom?.let { client.rooms[it] }
@@ -164,7 +166,7 @@ import java.util.Date
     } else {
         ProMaxCompactSearch(lookup,{lookup = it},"Чаты, сообщения или ID",Modifier.fillMaxWidth())
         val id = ContactMetadata.parseID(lookup)
-        if (id != null) TextButton(onClick = { lookupContact = id }) { Text("Найти пользователя MAX по ID $id") }
+        if (id != null) TextButton(enabled=client.captureProfile(id)!=null,onClick = { lookupContact = client.captureProfile(id) }) { Text("Найти пользователя MAX по ID $id") }
         val state = key(folders) { folders?.state?.collectAsState()?.value ?: FolderState() }
         val archived = state.archived.orEmpty()
         val tabs = remember(client.rooms, state.list, archived) {
@@ -214,10 +216,10 @@ import java.util.Date
                         Modifier.clickable { if (selected.isEmpty()) client.openRoom = row.id }
                     } else Modifier.combinedClickable(onLongClickLabel = "Выбрать чат", onLongClick = toggle,
                         onClick = { if (selected.isEmpty()) client.openRoom = row.id else toggle() })
-                    Row(Modifier.fillMaxWidth().heightIn(min=64.dp).then(action).padding(vertical=8.dp),
+                    Row(Modifier.fillMaxWidth().heightIn(min=72.dp).then(action).padding(vertical=7.dp),
                         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                         if (selected.isNotEmpty()) Checkbox(checked, onCheckedChange = null)
-                        ProMaxAvatar(row.id,row.title)
+                        ProMaxAvatar(row.peer ?: row.id,row.title,48.dp)
                         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                                 Text(row.title,Modifier.weight(1f),fontSize=16.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -226,11 +228,12 @@ import java.util.Date
                             }
                             if (!archive && row.id in archived) Text("В архиве на устройстве",
                                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            roomDesign?.RoomBadge(row.id)
-                            if (row.preview.isNotBlank()) Text(row.preview,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,fontSize=14.sp,overflow=TextOverflow.Ellipsis)
+                            val type = when (row.folderType) { "GROUP", "CHAT" -> "Группа"; "CHANNEL" -> "Канал"; else -> null }
+                            val preview = listOfNotNull(type,row.preview.takeIf { it.isNotBlank() }).joinToString(" · ")
+                            if (preview.isNotBlank()) Text(preview,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,fontSize=14.sp,overflow=TextOverflow.Ellipsis)
                         }
                     }
-                    ProMaxDivider(Modifier.padding(start=56.dp))
+                    ProMaxDivider(Modifier.padding(start=60.dp))
                 }
             }
         }
@@ -264,7 +267,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
     val recording = remember(room.id,owner) { AndroidComposerRecordingModel(context) }
     val requestMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { recording.permissionResult(it) }
     val appearance = LocalProMaxAppearance.current
-    val composerSurface = if (appearance == NativeAppearance.oled) ProMaxPalette.oledElevated else MaterialTheme.colorScheme.surface
+    val composerSurface = if (appearance == NativeAppearance.oled) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surface
     val composerEdge = MaterialTheme.colorScheme.outline
     var emojiMenu by remember { mutableStateOf(false) }
     ComposerRecordingLifecycle(recording)
@@ -306,7 +309,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
     var running by remember { mutableStateOf(false) }
     var query by remember(room.id) { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
-    var showProfile by remember(room.id, client.self) { mutableStateOf(false) }
+    var showProfile by remember(room.id, client.self) { mutableStateOf<ContactProfileRoute?>(null) }
     var sending by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
     val selectionScope = client.currentDeleteScope(room.id)
@@ -361,7 +364,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
     val receiptViewAllowed = LocalWindowInfo.current.isWindowFocused && !client.antiRead &&
         client.stage == Stage.READY && !client.incoming && client.issue == null &&
         !searching && query.isBlank() && results == null && !running && !sending && !confirm &&
-        !showProfile && queue == null && !options && !emojiMenu && !recording.busy &&
+        showProfile == null && queue == null && !options && !emojiMenu && !recording.busy &&
         !selectionMode && deleteConfirmation == null
     val currentReceiptViewAllowed = rememberUpdatedState(receiptViewAllowed)
     fun visibleReceiptRows(): List<Line> {
@@ -428,29 +431,44 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },title = { Text("Отправить в «${room.title}»?") },
         text = { Text((fire?.let { DateFormat.getDateTimeInstance().format(Date(it)) + " · " } ?: "") + draft.take(160)) },confirmButton = { TextButton(onClick = { send() }) { Text("Отправить") } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("Отмена") } })
-    if (showProfile) room.peer?.let { peer ->
-        ContactProfileDialog(client,peer,client.names[peer] ?: room.title,{ showProfile = false })
+    showProfile?.let { route ->
+        val known = client.names[route.peer] ?: room.title.takeIf { client.profileChat(route) == room.id }
+        ContactProfileDialog(client,route,known,{ if (showProfile == route) showProfile = null })
     }
-    Row(Modifier.fillMaxWidth().heightIn(min=48.dp),horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically) {
+    val headerProfile = room.peer?.let { client.captureProfile(it,room.id) }
+    fun openProfile() {
+        showProfile = headerProfile?.takeIf { client.profileRouteValid(it) }
+    }
+    val headerSurface = MaterialTheme.colorScheme.surfaceContainerHigh
+    Row(Modifier.fillMaxWidth().heightIn(min=52.dp),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
         IconButton(onClick={ if (selectionMode) selectedDeletes=emptySet() else exit() },
-            enabled=!sending && !deleting,modifier=Modifier.size(48.dp)) {
+            enabled=!sending && !deleting,modifier=Modifier.size(48.dp).clip(CircleShape).background(headerSurface)) {
             Icon(if (selectionMode) Icons.Default.Close else Icons.Default.ArrowBack,
                 if (selectionMode) "Отменить выбор" else "Назад",modifier=Modifier.size(22.dp))
         }
         if (selectionMode) Text("Выбрано: ${selectedDeletes.size}",Modifier.weight(1f),fontSize=18.sp,fontWeight=FontWeight.SemiBold)
         else if (searching) ProMaxCompactSearch(query,{query=it},"Поиск по чату",Modifier.weight(1f))
         else {
-            ProMaxAvatar(room.id,room.title,36.dp)
-            Text(room.title,Modifier.weight(1f).padding(start=4.dp),fontSize=18.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
-            if (room.peer != null) IconButton(onClick={showProfile=true},modifier=Modifier.size(48.dp)) {
-                Icon(Icons.Default.Person,"Открыть пользователя",modifier=Modifier.size(22.dp))
+            val chatType = when (room.folderType) { "DIALOG" -> "Личный чат"; "GROUP", "CHAT" -> "Группа"; "CHANNEL" -> "Канал"; else -> null }
+            Column(Modifier.weight(1f).heightIn(min=48.dp).clip(RoundedCornerShape(24.dp))
+                .background(headerSurface)
+                .then(if (headerProfile != null) Modifier.clickable { openProfile() } else Modifier)
+                .padding(horizontal=12.dp,vertical=6.dp),
+                horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+                Text(room.title,fontSize=16.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                chatType?.let { Text(it,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1) }
             }
         }
-        if (!selectionMode) IconButton(onClick={ searching = !searching; query = "" },modifier=Modifier.size(48.dp)) {
-            Icon(if (searching) Icons.Default.Close else Icons.Default.Search,if (searching) "Закрыть поиск" else "Поиск",modifier=Modifier.size(22.dp))
+        if (!selectionMode) IconButton(onClick={ searching = !searching; query = "" },
+            modifier=Modifier.size(48.dp).clip(CircleShape).background(headerSurface)) {
+            Icon(if (searching) Icons.Default.Close else Icons.Default.Search,if (searching) "Закрыть поиск" else "Поиск",modifier=Modifier.size(21.dp))
+        }
+        if (!selectionMode && !searching && room.peer != null) IconButton(onClick={openProfile()},enabled=headerProfile!=null,
+            modifier=Modifier.size(48.dp).semantics { contentDescription="Открыть пользователя" }) {
+            ProMaxAvatar(room.peer,client.names[room.peer] ?: room.title,44.dp)
         }
     }
-    ProMaxDivider()
+    Spacer(Modifier.height(2.dp))
 
     if (searching && query.isNotBlank()) TextButton(enabled = !running,onClick = {
         val term = query
@@ -716,7 +734,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
             if (inline) {
                 OledTextAndTime(rendered,stamp,delivery,allowInline=!displayed.contains('\n'))
             } else {
-                Text(rendered,color=Color(0xfff3f3f7),fontSize=15.sp,lineHeight=20.sp)
+                Text(rendered,color=Color(0xfff3f3f7),fontSize=16.sp,lineHeight=21.sp)
                 AddressCard(displayed)
                 if (outlined) {
                     if (reaction.isNotBlank() || stamp.isNotBlank()) {
@@ -798,11 +816,11 @@ private fun MessageStamp(text: String, delivery: Delivery?, color: Color, modifi
 @Composable
 private fun OledTextAndTime(text:AnnotatedString,stamp:String,delivery:Delivery?,allowInline:Boolean) {
     if (stamp.isBlank()) {
-        Text(text,color=Color(0xfff3f3f7),fontSize=15.sp,lineHeight=20.sp)
+        Text(text,color=Color(0xfff3f3f7),fontSize=16.sp,lineHeight=21.sp)
         return
     }
     Layout(content={
-        Text(text,color=Color(0xfff3f3f7),fontSize=15.sp,lineHeight=20.sp)
+        Text(text,color=Color(0xfff3f3f7),fontSize=16.sp,lineHeight=21.sp)
         MessageStamp(stamp, delivery, ProMaxPalette.oledMetadata)
     }) { measurables,constraints ->
         val loose = constraints.copy(minWidth=0,minHeight=0)
@@ -810,7 +828,7 @@ private fun OledTextAndTime(text:AnnotatedString,stamp:String,delivery:Delivery?
         val meta = measurables[1].measure(loose)
         val gap = 8.dp.roundToPx()
         val between = 2.dp.roundToPx()
-        val sameLine = allowInline && message.height <= 22.sp.roundToPx() &&
+        val sameLine = allowInline && message.height <= 24.sp.roundToPx() &&
             message.width + gap + meta.width <= constraints.maxWidth
         val desiredWidth = if (sameLine) message.width+gap+meta.width else maxOf(message.width,meta.width)
         val desiredHeight = if (sameLine) maxOf(message.height,meta.height) else message.height+between+meta.height

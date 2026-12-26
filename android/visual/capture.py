@@ -17,19 +17,19 @@ OUT = Path(sys.argv[1] if len(sys.argv) > 1 else "android-visuals")
 SCENES = [
     ("login", "Вход в MAX", None),
     ("code", "Код подтверждения", None),
-    ("rooms", "Демо-диалог", None),
-    ("conversation", "Посмотрим макет вместе?", None),
+    ("rooms", "Мира", None),
+    ("conversation", "Спасибо, уже открываю", None),
     ("contacts", "Контакты MAX", "Контакты"),
     ("calls", "Звонки MAX", "Звонки"),
-    ("settings", "ProMax 0.1.0 Beta", "Настройки"),
+    ("settings", "Тема: OLED Black", "Настройки"),
     ("profile", "Дата регистрации:", "Контакты"),
     ("self-profile", "Дата регистрации:", "Настройки"),
     ("incoming", "Входящий звонок. Для ответа откройте приложение MAX.", None),
     ("offline", "Повторить подключение", None),
-    ("demo-rooms", "Архив · ДЕМО UI", None),
-    ("demo-media", "ДЕМО UI · Макеты вложений", None),
-    ("demo-security", "ДЕМО UI · Шифрование не активно", None),
-    ("demo-profile", "ДЕМО UI · Аватар и история", "Контакты"),
+    ("demo-rooms", "Макет · Архив чатов", None),
+    ("demo-media", "Макет вложений · недоступно", None),
+    ("demo-security", "Макет · Шифрование не активно", None),
+    ("demo-profile", "Макет · Дополнительные поля", "Контакты"),
 ]
 
 
@@ -47,6 +47,9 @@ def node(label, *, allow_merged=False):
             root = ET.fromstring(adb("exec-out", "cat", DUMP, raw=True))
             for n in root.iter("node"):
                 if n.get("package") != PKG:
+                    continue
+                bounds = list(map(int, re.findall(r"-?\d+", n.get("bounds", ""))))
+                if len(bounds) != 4 or bounds[2] <= bounds[0] or bounds[3] <= bounds[1]:
                     continue
                 labels = (n.get("text", ""), n.get("content-desc", ""))
                 if any(label in value.splitlines() or (allow_merged and label in value)
@@ -88,33 +91,36 @@ def capture():
         if "Status: ok" not in launch:
             raise RuntimeError(f"{scene}: activity did not start: {launch}")
         if tab:
-            node("Демо-диалог", allow_merged=True)
+            node("Мира", allow_merged=True)
             tap(tab)
         if scene in ("profile", "demo-profile"):
             node("Контакты MAX", allow_merged=True)
-            tap("Мира Демо")
+            tap("Мира")
             node("ID MAX: 902", allow_merged=True)
             node("Дата регистрации:", allow_merged=True)
             if scene == "demo-profile":
-                node("Био · ДЕМО UI", allow_merged=True)
-                node("Номер · ДЕМО UI", allow_merged=True)
+                node("Био, номер и истории ещё не подключены.", allow_merged=True)
         elif scene == "self-profile":
-            node("ProMax 0.1.0 Beta", allow_merged=True)
+            node("Мой профиль MAX · ID 901", allow_merged=True)
             tap("Мой профиль MAX · ID 901")
             node("ID MAX: 901", allow_merged=True)
         elif scene == "conversation":
             node("↩ Посмотрим макет вместе?", allow_merged=True)
             node("example.com", allow_merged=True)
+            node("Прочитано собеседником", allow_merged=True)
+            node("Отправлено, подтверждено MAX", allow_merged=True)
         elif scene == "settings":
-            node("Фон приложения #000000.", allow_merged=True)
+            node("Тема: OLED Black", allow_merged=True)
+            node("Настройки по ссылке", allow_merged=True)
+            node("Мой профиль MAX · ID 901", allow_merged=True)
         elif scene == "demo-media":
-            for label in ("Фото · ДЕМО", "Видео · ДЕМО", "Стикер · ДЕМО", "Файл · ДЕМО", "Голосовое · ДЕМО"):
+            for label in ("Фото", "Видео", "Стикер", "Файл", "Голосовое"):
                 node(label, allow_merged=True)
         elif scene == "demo-security":
-            node("Пропущенный звонок · ДЕМО UI", allow_merged=True)
+            node("Пропущенный звонок", allow_merged=True)
         elif scene == "demo-rooms":
-            node("Группа · ДЕМО", allow_merged=True)
-            node("Канал · ДЕМО", allow_merged=True)
+            node("Группа ·", allow_merged=True)
+            node("Канал ·", allow_merged=True)
         node(marker, allow_merged=True)  # Match semantic text in the actual app, not a fixed sleep.
         png = adb("exec-out","screencap","-p",raw=True)
         if png[:8] != b"\x89PNG\r\n\x1a\n" or png[12:16] != b"IHDR":
@@ -133,7 +139,7 @@ def capture():
         print(f"Captured {scene}: {w}x{h}", flush=True)
     manifest = dict(commit=os.environ.get("GITHUB_SHA"), source="Android Emulator / adb screencap",
                     package=PKG, data="synthetic / no network permission",
-                    appearance="oled", theme_source="screenshots-only persisted OLED Black preference; settings #000000 marker",
+                    appearance="oled", theme_source="screenshots-only persisted OLED Black preference; actual settings appearance label",
                     system_night_mode=night_mode,
                     api=adb("shell","getprop","ro.build.version.sdk"),
                     model=adb("shell","getprop","ro.product.model"), images=records)

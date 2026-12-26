@@ -58,28 +58,53 @@ internal class CaptureApplication : ProMaxApplication(), OfflineUiSnapshotSource
         val viewer = 901L
         val peer = 902L
         val room = 101L
-        val last = "Макет: https://example.com/design"
-        val messages = listOf(
-            Line("1", peer, time - 120000, "Посмотрим макет вместе?", null, false, JSONArray(), 0L),
-            Line("2", viewer, time - 60000, "Да, открыл тестовую сборку.", "Посмотрим макет вместе?", false, JSONArray(), 0L),
-            Line("3", peer, time, last, null, false, JSONArray(), 0L)
+        val last = "Посмотри, здесь собрала всё: https://example.com/design"
+        val proof = ReceiptScope(viewer,0,room)
+        // These are invented wire-shaped fixtures, not a live receipt. Pass
+        // through the production validators to exercise both receipt glyphs.
+        fun message(id:Long,sender:Long,at:Long,text:String,quote:String?=null):Line {
+            val row=JSONObject().put("id",id).put("sender",sender).put("time",at).put("chatId",room)
+            val confirmed=if (sender == viewer) checkNotNull(proof.confirmed(row,JSONObject().put("chatId",room))) else null
+            return Line(id.toString(),sender,at,text,quote,false,JSONArray(),0L,confirmed=confirmed)
+        }
+        val messages = if (name == "demo-media" || name == "demo-security") listOf(
+            message(1,peer,time-180000,"Посмотрим макет вместе?"),
+            message(2,viewer,time-120000,"Да, давай вечером.","Посмотрим макет вместе?"),
+            message(3,peer,time,last)
+        ) else listOf(
+            message(1,peer,time-540000,"привет!"),
+            message(2,viewer,time-480000,"привет, как дела?"),
+            message(3,peer,time-420000,"всё хорошо, наконец-то закончила оформление"),
+            message(4,viewer,time-360000,"выглядит классно ♥"),
+            message(5,peer,time-300000,"Посмотрим макет вместе?"),
+            message(6,viewer,time-240000,"Да, давай вечером.","Посмотрим макет вместе?"),
+            message(7,peer,time,last),
+            message(8,viewer,time+60000,"Спасибо, уже открываю")
         )
+        val dialog = JSONObject().put("id",room).put("type","DIALOG")
+            .put("participants",JSONObject().put(viewer.toString(),time).put(peer.toString(),time-120000))
+        val peerProof = checkNotNull(PeerReceipt.snapshot(proof,dialog,null))
+        val latest = messages.last()
         return OfflineUiSnapshot(
             stage = Stage.READY, viewer = viewer,
-            names = mapOf(viewer to "Автор примера", peer to "Мира Демо", 903L to "Лев Демо"),
+            names = mapOf(viewer to "Саша", peer to "Мира", 903L to "Лев", 904L to "Аня", 905L to "Никита"),
             rooms = listOf(
-                Room(room, "Демо-диалог", last, time, false, peer),
-                Room(102L, "Дизайн-группа", "Новый вариант иконки", time - 3600000, true),
-                Room(103L, "Планы команды", "Обсудим завтра", time - 7200000, false, 903L),
-                Room(104L, "Демо-канал", "Тестовый анонс", time - 10800000, false)
+                Room(room,"Мира",latest.text,latest.time,false,peer,receipt=peerProof,folderType="DIALOG"),
+                Room(102L,"Студия","Ольга: новые варианты готовы",time-240000,true,folderType="GROUP"),
+                Room(103L,"Лев","созвонимся завтра?",time-360000,false,903L,folderType="DIALOG"),
+                Room(104L,"Дневник дизайна","Новые заметки о типографике",time-540000,false,folderType="CHANNEL"),
+                Room(105L,"Аня","спасибо!",time-840000,false,904L,folderType="DIALOG"),
+                Room(106L,"Никита","точно, уже посмотрел",time-1080000,false,905L,folderType="DIALOG"),
+                Room(107L,"Команда","Миша: буду через 10 минут",time-1800000,false,folderType="GROUP"),
+                Room(108L,"Кино и музыка","Новая подборка на выходные",time-2400000,false,folderType="CHANNEL")
             ),
             history = mapOf(room to messages),
-            openRoom = if (name in setOf("conversation", "demo-media", "demo-security")) room else null,
+            openRoom = if (name in setOf("conversation","demo-media","demo-security")) room else null,
             incoming = name == "incoming",
-            calls = listOf(CallRecord(peer, "Пропущен", time), CallRecord(903L, "Исходящий", time - 3600000)),
+            calls = listOf(CallRecord(peer,"Пропущен",time),CallRecord(903L,"Исходящий",time-3600000)),
             // Fixed invented profile dates. These are isolated screenshots, not real MAX IDs.
-            contacts = mapOf(viewer to ContactMetadata(viewer, "Автор примера", 1751284800000L),
-                peer to ContactMetadata(peer, "Мира Демо", 1753995600000L))
+            contacts = mapOf(viewer to ContactMetadata(viewer,"Саша",1751284800000L),
+                peer to ContactMetadata(peer,"Мира",1753995600000L))
         )
     }
 }
