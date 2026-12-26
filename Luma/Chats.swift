@@ -97,7 +97,6 @@ private final class ProMaxNotebook: ObservableObject {
 }
 
 struct ChatsView: View {
-    let openWeb: () -> Void
     @StateObject private var book = ProMaxNotebook()
     @State private var path: [UUID] = []
     @State private var query = ""
@@ -159,10 +158,9 @@ struct ChatsView: View {
                     .listStyle(.plain)
                 }
             }
-            .navigationTitle("Чаты")
+            .navigationTitle("Локальные заметки")
             .searchable(text: $query, prompt: "Чаты и заметки")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("MAX Web", action: openWeb) }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { creating = true } label: {
                         Label("Создать чат", systemImage: "square.and.pencil")
@@ -362,7 +360,7 @@ private struct ProMaxThreadView: View {
                 VStack(spacing:1) {
                     Text(item.title).bold().lineLimit(1)
                     Text("Локальный чат · Поиск").font(.caption).foregroundStyle(.secondary)
-                }.padding(.horizontal,16).frame(minHeight:44).background(.thinMaterial,in: Capsule())
+                }.padding(.horizontal,16).frame(minHeight:44).chatGlass()
             }
             Spacer(minLength: 0)
             if selection.isEmpty {

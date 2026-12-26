@@ -17,6 +17,18 @@ final class PolicyTests: XCTestCase {
         XCTAssertFalse(story.isActive(at: story.added.addingTimeInterval(86400)))
     }
 
+    func testPacket() throws {
+        let bytes = try MaxFrame.pack(49, 17, ["chatId": -911, "getMessages": true, "text": "Привет", "items": [1,2]])
+        let frame = try MaxFrame.parse(bytes)
+        XCTAssertEqual(frame.opcode,49)
+        XCTAssertEqual(frame.sequence,17)
+        XCTAssertEqual(frame.fields["chatId"] as? Int,-911)
+        XCTAssertEqual(frame.fields["text"] as? String,"Привет")
+        XCTAssertEqual(frame.fields["getMessages"] as? Bool,true)
+        for size in 0..<bytes.count { XCTAssertThrowsError(try MaxFrame.parse(Data(bytes.prefix(size)))) }
+        XCTAssertThrowsError(try MaxFrame.parse(Data([10,1,0,1,0,19,0,0,0,1,0xc1])))
+    }
+
     func testTrust() {
         let tag = "v0.1.1-beta+2"
         let name = "ProMax-ios-unsigned.ipa"

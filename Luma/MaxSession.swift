@@ -1,0 +1,298 @@
+import SwiftUI
+import Security
+import UserNotifications
+
+struct RemoteChat: Identifiable {
+    let id: Int
+    var title: String
+    var preview: String
+    var time: Int
+    var unread: Int
+    var muted: Bool
+}
+
+struct RemoteMessage: Identifiable {
+    let id: String
+    let time: Int
+    let sender: Int
+    let text: String
+    init?(_ raw: Fields) {
+        guard let id = raw["id"], id is String || id is Int, let time = raw["time"] as? Int else { return nil }
+        self.id = String(describing: id)
+        self.time = time
+        sender = raw["sender"] as? Int ?? 0
+        text = (raw["text"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Вложение или событие"
+    }
+}
+
+private enum SessionKey {
+    static var query: Fields {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "io.github.stillemptynow.promax.max", kSecAttrAccount as String: "active"]
+    }
+    static func get() throws -> String? {
+        var q = query
+        q[kSecReturnData as String] = true
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(q as CFDictionary, &item)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let bytes = item as? Data else { throw WireError.missing }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+    static func set(_ token: String?) throws {
+        guard let token else {
+            let code = SecItemDelete(query as CFDictionary)
+            guard code == errSecSuccess || code == errSecItemNotFound else { throw WireError.missing }
+            return
+        }
+        let values: Fields = [kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly, kSecValueData as String: Data(token.utf8)]
+        let result = SecItemUpdate(query as CFDictionary, values as CFDictionary)
+        if result == errSecItemNotFound {
+            guard SecItemAdd(query.merging(values) { _, rhs in rhs } as CFDictionary, nil) == errSecSuccess else { throw WireError.missing }
+        } else if result != errSecSuccess { throw WireError.missing }
+    }
+}
+
+@MainActor final class MaxSession: ObservableObject {
+    enum Stage { case initial, code, password, syncing, ready, offline }
+    @Published var stage: Stage = .initial
+    @Published var issue: String?
+    @Published var busy = false
+    @Published var chats: [Int: RemoteChat] = [:]
+    @Published var messages: [Int: [RemoteMessage]] = [:]
+    @Published var names: [Int: String] = [:]
+    @Published var incoming = false
+    @Published var exhausted = Set<Int>()
+    @Published var loading = Set<Int>()
+    private(set) var account = 0
+    private var challenge = ""
+    private var socket: URLSessionWebSocketTask?
+    private var sequence = 0
+    private struct Pending {
+        let opcode: Int
+        let result: CheckedContinuation<Fields, Error>
+        let timeout: Task<Void, Never>
+    }
+    private var waiting: [Int: Pending] = [:]
+    private var generation = 0
+    private let network = URLSession(configuration: .ephemeral)
+
+    private func close() {
+        generation += 1
+        socket?.cancel(with: .goingAway, reason: nil)
+        socket = nil
+        for request in waiting.values {
+            request.timeout.cancel()
+            request.result.resume(throwing: WireError.disconnected)
+        }
+        waiting.removeAll()
+        loading.removeAll()
+    }
+
+    private func lost() {
+        close()
+        stage = .offline
+        issue = "Соединение с MAX прервано. Проверьте сеть и повторите вход."
+    }
+
+    private func request(_ op: Int, _ data: Fields? = nil) async throws -> Fields {
+        guard let socket else { throw WireError.disconnected }
+        if sequence >= 65535 { lost(); throw WireError.disconnected }
+        sequence += 1
+        let id = sequence
+        let packet = try MaxFrame.pack(op, id, data)
+        return try await withCheckedThrowingContinuation { continuation in
+            let timer = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(25)) } catch { return }
+                self?.waiting.removeValue(forKey: id)?.result.resume(throwing: WireError.disconnected)
+            }
+            waiting[id] = Pending(opcode: op, result: continuation, timeout: timer)
+            Task {
+                do { try await socket.send(.data(packet)) }
+                catch { if self.socket === socket { self.lost() } }
+            }
+        }
+    }
+
+    private func connect() async throws {
+        close()
+        sequence = 0
+        var req = URLRequest(url: URL(string: "wss://api.oneme.ru/websocket")!)
+        let agent = "ProMax/0.1.0 (iPhone; iOS \(UIDevice.current.systemVersion))"
+        req.setValue("https://web.max.ru", forHTTPHeaderField: "Origin")
+        req.setValue(agent, forHTTPHeaderField: "User-Agent")
+        let task = network.webSocketTask(with: req)
+        socket = task
+        task.maximumMessageSize = MaxFrame.limit + 10
+        task.resume()
+        Task {
+            do {
+                while self.socket === task {
+                    let msg = try await task.receive()
+                    guard self.socket === task, case .data(let data) = msg else { throw WireError.malformed }
+                    let f = try await Task.detached { try MaxFrame.parse(data) }.value
+                    guard self.socket === task else { break }
+                    if f.cmd == 0 {
+                        if f.opcode == 1 { try await task.send(.data(MaxFrame.pack(1,f.sequence,nil,cmd:1))) }
+                        else { self.event(f) }
+                    } else if let pending = self.waiting.removeValue(forKey: f.sequence) {
+                        pending.timeout.cancel()
+                        if pending.opcode != f.opcode || f.cmd != 1 || f.fields["error"] is String {
+                            pending.result.resume(throwing: WireError.rejected)
+                        } else { pending.result.resume(returning: f.fields) }
+                    }
+                }
+            } catch { if self.socket === task { self.lost() } }
+        }
+        let device = UserDefaults.standard.string(forKey:"max.device") ?? UUID().uuidString.lowercased()
+        UserDefaults.standard.set(device,forKey:"max.device")
+        let screen = UIScreen.main
+        let profile: Fields = ["deviceType":"WEB","pushDeviceType":"WEBPUSH","locale":"ru","deviceLocale":"ru","osVersion":"iOS","deviceName":"ProMax iPhone","headerUserAgent":agent,"isPwa":false,"appVersion":"26.9.6","screen":"\(Int(screen.bounds.height))x\(Int(screen.bounds.width)) \(screen.scale)x","timezone":TimeZone.current.identifier]
+        _ = try await request(6,["deviceId":device,"userAgent":profile])
+    }
+
+    func authenticate(_ value: String = "") async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        issue = nil
+        do {
+            switch stage {
+            case .initial, .offline, .ready:
+                let saved = try SessionKey.get()
+                if saved == nil && value.isEmpty { stage = .initial; return }
+                try await connect()
+                if let saved { try await login(saved); return }
+                let phone = value.filter { $0.isASCII && $0.isNumber }
+                guard (7...15).contains(phone.count) else { issue = "Проверьте номер с кодом страны."; return }
+                let result = try await request(17,["phone":"+" + phone,"type":"START_AUTH","language":"ru"])
+                guard let token = result["token"] as? String, !token.isEmpty else { throw WireError.malformed }
+                challenge = token
+                stage = .code
+            case .code, .password:
+                let response = stage == .code
+                    ? try await request(18,["token":challenge,"verifyCode":value,"authTokenType":"CHECK_CODE"])
+                    : try await request(115,["trackId":challenge,"password":value])
+                if let track = (response["passwordChallenge"] as? Fields)?["trackId"] as? String {
+                    challenge = track
+                    stage = .password
+                    return
+                }
+                guard let attrs = response["tokenAttrs"] as? Fields, let loginData = attrs["LOGIN"] as? Fields,
+                      let token = loginData["token"] as? String, !token.isEmpty else { throw WireError.malformed }
+                challenge = ""
+                try await login(token)
+            case .syncing: break
+            }
+        } catch {
+            if stage == .syncing || stage == .ready { stage = .offline }
+            issue = error is WireError && (stage == .code || stage == .password)
+                ? "MAX не подтвердил вход. Проверьте данные или начните заново."
+                : "Не удалось подключиться к MAX или получить данные сессии. Попробуйте ещё раз."
+        }
+    }
+
+    func clear() {
+        guard !busy else { return }
+        close()
+        do { try SessionKey.set(nil) } catch { issue = "Не удалось удалить ключ сессии."; return }
+        challenge = ""
+        chats = [:]; names = [:]; messages = [:]; exhausted = []
+        account = 0; issue = nil; incoming = false; stage = .initial
+    }
+
+    private func login(_ token: String) async throws {
+        stage = .syncing
+        let response = try await request(19, ["token":token,"interactive":true,"presenceSync":-1,"chatsSync":-1,"contactsSync":-1])
+        guard let profile = response["profile"] as? Fields, let me = profile["contact"] as? Fields,
+              let own = me["id"] as? Int, own != 0 else { throw WireError.malformed }
+        try SessionKey.set((response["token"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? token)
+        account = own
+        chats = [:]; names = [:]; messages = [:]; exhausted = []
+        apply(response)
+        var marker = response["chatMarker"] as? Int
+        var seen = Set<Int>()
+        while let cursor = marker, cursor > 0 {
+            guard seen.count < 200, seen.insert(cursor).inserted else { throw WireError.limit }
+            let page = try await request(53,["marker":cursor,"count":50])
+            guard let list = page["chats"] as? [Fields] else { throw WireError.malformed }
+            if list.isEmpty { break }
+            apply(page)
+            marker = page["marker"] as? Int
+        }
+        stage = .ready
+    }
+
+    private func apply(_ data: Fields) {
+        for contact in data["contacts"] as? [Fields] ?? [] {
+            guard let id = contact["id"] as? Int, let labels = contact["names"] as? [Fields],
+                  let name = labels.first(where: { $0["type"] as? String == "ONEME" }) ?? labels.first else { continue }
+            let full = [name["firstName"],name["lastName"]].compactMap { $0 as? String }.joined(separator:" ")
+            names[id] = name["name"] as? String ?? full
+        }
+        for item in data["chats"] as? [Fields] ?? [] {
+            guard let id = item["id"] as? Int else { continue }
+            let other = (item["participants"] as? Fields)?.keys.compactMap { Int($0) }.first { $0 != account }
+            let title = [item["title"] as? String,other.flatMap { names[$0] }].compactMap { $0 }.first { !$0.isEmpty } ?? "Чат \(id)"
+            let last = item["lastMessage"] as? Fields
+            let entry = RemoteChat(id:id,title:title,preview:last?["text"] as? String ?? "",time:last?["time"] as? Int ?? 0,unread:item["newMessages"] as? Int ?? 0,muted:(item["muted"] as? Bool) ?? false)
+            if let current = chats[id], current.time > entry.time { continue }
+            chats[id] = entry
+        }
+    }
+
+    func history(_ id: Int, older: Bool = false) async {
+        guard stage == .ready, loading.insert(id).inserted else { return }
+        let current = generation
+        defer { if generation == current { loading.remove(id) } }
+        let from = (older ? messages[id]?.first?.time : nil) ?? Int(Date().timeIntervalSince1970*1000)+60000
+        do {
+            let page = try await request(49,["chatId":id,"from":from,"backward":50,"forward":0,"getMessages":true])
+            guard generation == current, let rows = page["messages"] as? [Fields] else { throw WireError.malformed }
+            let batch = rows.compactMap(RemoteMessage.init)
+            if batch.count < 50 || (older && !batch.contains { $0.time < from }) { exhausted.insert(id) }
+            merge(batch,id)
+        } catch { if current == generation { issue = "Не удалось загрузить историю." } }
+    }
+
+    private func merge(_ rows: [RemoteMessage], _ id: Int) {
+        var merged = Dictionary(uniqueKeysWithValues: (messages[id] ?? []).map { ($0.id,$0) })
+        for row in rows { merged[row.id] = row }
+        messages[id] = merged.values.sorted { ($0.time,$0.id) < ($1.time,$1.id) }
+        if let latest = messages[id]?.last, var chat = chats[id], latest.time >= chat.time {
+            chat.preview = latest.text; chat.time = latest.time; chats[id] = chat
+        }
+    }
+
+    func send(_ text: String, to id: Int) async -> Bool {
+        guard stage == .ready, chats[id] != nil, !text.isEmpty else { return false }
+        let current = generation
+        do {
+            let body: Fields = ["cid":-Int.random(in:1...Int.max/2),"text":text,"attaches":[Any]()]
+            let result = try await request(64,["chatId":id,"message":body,"notify":true])
+            guard current == generation else { return false }
+            if let row = RemoteMessage(result["message"] as? Fields ?? result) { merge([row],id) }
+            else { await history(id) }
+            return true
+        } catch { issue = "Доставка не подтверждена. Проверьте историю перед повтором."; return false }
+    }
+
+    private func event(_ frame: MaxFrame) {
+        guard stage == .ready || stage == .syncing else { return }
+        let data = frame.fields
+        var alert = false
+        if frame.opcode == 137 { incoming = true; alert = true }
+        if frame.opcode == 135, let chat = data["chat"] as? Fields { apply(["chats":[chat]]) }
+        if frame.opcode == 128, let id = data["chatId"] as? Int, let raw = data["message"] as? Fields, let row = RemoteMessage(raw) {
+            if chats[id] == nil { chats[id] = RemoteChat(id:id,title:"Чат \(id)",preview:"",time:0,unread:0,muted:false) }
+            alert = row.sender != account && chats[id]?.muted == false && messages[id]?.contains(where: { $0.id == row.id }) != true
+            merge([row],id)
+        }
+        if alert && UIApplication.shared.applicationState != .active && UserDefaults.standard.bool(forKey:"max.alerts") {
+            let content = UNMutableNotificationContent()
+            content.title = "ProMax"
+            content.body = frame.opcode == 137 ? "Входящий звонок MAX" : "Новое сообщение MAX"
+            content.sound = .default
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:UUID().uuidString, content:content, trigger:nil))
+        }
+    }
+}
