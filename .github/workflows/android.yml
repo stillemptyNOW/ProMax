@@ -21,7 +21,11 @@ jobs:
           gradle-version: '9.4.1'
       - run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0'
-      - run: gradle -p android testReleaseUnitTest assembleRelease --no-daemon
+      - working-directory: android
+        run: |
+          gradle tasks --all
+          gradle test assembleRelease
+          find build/test-results -name 'TEST-*EnvelopeTest*.xml' | grep .
       - name: Sign universal APK
         env:
           STORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
