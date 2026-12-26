@@ -153,11 +153,26 @@ private struct ConversationHeaderAvatar: View {
     }
 }
 
+private struct NativeForwardRoute {
+    let source: NativeForwardSource
+    let recipientID: Int
+}
+
 struct MaxConversation: View {
     @EnvironmentObject var session: MaxSession
     @Environment(\.proMaxAppearance) private var appearance
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let chat: RemoteChat
+    var initialForward: NativeForwardSource? = nil
+    @State private var forwardSheet: NativeForwardSource?
+    @State private var queuedForwardRoute: NativeForwardRoute?
+    @State private var forwardRoute: NativeForwardRoute?
+    @State private var pendingForward: NativeForwardSource?
+    @State private var loadedInitialForward = false
+    @State private var forwardPreview = false
+    @State private var chooseRecipientAfterPreview = false
+    @State private var forwardToast: String?
+    @State private var forwardFailure: String?
     @State private var text = ""
     @State private var search = ""
     @State private var formatted = false
@@ -181,7 +196,55 @@ struct MaxConversation: View {
     private var rows: [RemoteMessage] { session.messages[chat.id] ?? [] }
     private var bubbleWidth: CGFloat { horizontalSizeClass == .regular ? 390 : 288 }
     private var filtered: [RemoteMessage] { results ?? rows.filter { search.isEmpty || $0.text.localizedCaseInsensitiveContains(search) } }
+
     var body: some View {
+        conversationContent
+            .sheet(isPresented: Binding(get:{ forwardSheet != nil },set:{ if !$0 { forwardSheet = nil } }),
+                   onDismiss: applyForwardRoute) {
+                if let source = forwardSheet { forwardSelection(source).proMaxPresentation() }
+            }
+            .fullScreenCover(isPresented:$forwardPreview,onDismiss:{
+                if chooseRecipientAfterPreview {
+                    chooseRecipientAfterPreview = false
+                    forwardSheet = pendingForward
+                }
+            }) {
+                if let source = pendingForward {
+                    NativeForwardPreview(source:source,changeRecipient:{ chooseRecipientAfterPreview = true },
+                                         cancel:{ pendingForward = nil })
+                }
+            }
+            .navigationDestination(isPresented: Binding(get:{ forwardRoute != nil },
+                set:{ if !$0 { forwardRoute = nil } })) { forwardDestinationView() }
+            .overlay(alignment:.top) { forwardToastView }
+            .task(id:forwardToast) {
+                guard let shown = forwardToast else { return }
+                do { try await Task.sleep(for:.seconds(2)) } catch { return }
+                if forwardToast == shown { forwardToast = nil }
+            }
+            .alert("Пересылка",isPresented:Binding(get:{ forwardFailure != nil },set:{ if !$0 { forwardFailure = nil } })) {
+                Button("Закрыть") { forwardFailure = nil }
+            } message: { Text(forwardFailure ?? "") }
+            .onAppear {
+                if !loadedInitialForward {
+                    loadedInitialForward = true
+                    if let source = initialForward, session.currentForwardScope == source.scope {
+                        pendingForward = source
+                    }
+                }
+            }
+            .onChange(of:session.currentForwardScope) { _,scope in
+                forwardToast = nil
+                forwardFailure = nil
+                chooseRecipientAfterPreview = false
+                if let source = pendingForward, source.scope != scope { pendingForward = nil; forwardPreview = false }
+                if let source = forwardSheet, source.scope != scope { forwardSheet = nil }
+                if let route = queuedForwardRoute, route.source.scope != scope { queuedForwardRoute = nil }
+                if let route = forwardRoute, route.source.scope != scope { forwardRoute = nil }
+            }
+    }
+
+    private var conversationContent: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing:appearance == .oled ? 3 : 7) {
@@ -201,7 +264,7 @@ struct MaxConversation: View {
                         let next = group && index+1 < visible.count && OutlineBubbleGrouping.canJoin(item,visible[index+1])
                         ConversationBubble(item:item,chat:chat.id,reply:$reply,
                                            joinsPrevious:previous,joinsNext:next,directPeer:chat.peer,
-                                           maxBubbleWidth:bubbleWidth).id(item.id)
+                                           maxBubbleWidth:bubbleWidth,onForward:beginForward).id(item.id)
                     }
                 }.padding(.horizontal,10).padding(.vertical,5)
             }
@@ -216,7 +279,17 @@ struct MaxConversation: View {
         }
         .safeAreaInset(edge:.bottom) {
             VStack(spacing:4) {
-                if let reply {
+                if let source = pendingForward {
+                    NativeForwardComposerStrip(source:source,showPreview:{ forwardPreview = true },
+                                               cancel:{ if !sending { pendingForward = nil } })
+                        .padding(.horizontal,12)
+                        .disabled(sending)
+                    if !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                        Text("Черновик сохранится отдельно.").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                if pendingForward == nil {
+                    if let reply {
                     HStack(spacing:8) {
                         Capsule().fill(Color.accentColor).frame(width:2,height:34)
                         VStack(alignment:.leading,spacing:2) {
@@ -243,6 +316,7 @@ struct MaxConversation: View {
                 if sendUnconfirmed {
                     Label("MAX не подтвердил отправку. Проверьте историю.",systemImage:"exclamationmark.circle")
                         .font(.caption2).foregroundStyle(.orange).padding(.horizontal,12)
+                }
                 }
                 composer
             }.accessibilityIdentifier("conversation-composer").proMaxCanvas()
@@ -337,7 +411,7 @@ struct MaxConversation: View {
                 }
             }
         } label: { composerIcon("paperclip", filled:false) }
-        .disabled(sending || recording.busy).accessibilityLabel("Вложения и параметры сообщения")
+        .disabled(sending || recording.busy || pendingForward != nil).accessibilityLabel("Вложения и параметры сообщения")
     }
 
     private var composerFill: Color {
@@ -362,7 +436,7 @@ struct MaxConversation: View {
                 TextField("Сообщение",text:$text,axis:.vertical)
                     .accessibilityIdentifier("composer-input")
                     .lineLimit(1...6).padding(.leading,14).padding(.vertical,10)
-                    .disabled(sending || recording.busy)
+                    .disabled(sending || recording.busy || pendingForward != nil)
                 Menu {
                     ForEach(["😀","😂","❤️","👍","🔥","😢","🎉","👋"],id:\.self) { emoji in
                         Button(emoji) { text += emoji }
@@ -370,15 +444,24 @@ struct MaxConversation: View {
                 } label: {
                     Image(systemName:"face.smiling").font(.system(size:21))
                         .foregroundStyle(.secondary).frame(width:44,height:44)
-                }.disabled(sending || recording.busy).accessibilityLabel("Добавить эмодзи")
+                }.disabled(sending || recording.busy || pendingForward != nil).accessibilityLabel("Добавить эмодзи")
             }.frame(minHeight:44).background(composerFill,in:RoundedRectangle(cornerRadius:23))
                 .overlay(RoundedRectangle(cornerRadius:23).strokeBorder(composerBorder,lineWidth:1))
-            if hasText {
+            if hasText || pendingForward != nil {
                 Button {
-                    if sendUnconfirmed || planning || (protect && rows.isEmpty) { confirm = true } else { submit() }
-                } label: { composerIcon(sending || planning ? "clock" : sendUnconfirmed ? "exclamationmark" : "arrow.up",filled:!sending && !sendUnconfirmed) }
+                    if pendingForward != nil { submitForward() }
+                    else if sendUnconfirmed || planning || (protect && rows.isEmpty) { confirm = true }
+                    else { submit() }
+                } label: {
+                    if pendingForward != nil {
+                        composerIcon(sending ? "clock" : "arrow.up",filled:!sending)
+                    } else {
+                        composerIcon(sending || planning ? "clock" : sendUnconfirmed ? "exclamationmark" : "arrow.up",
+                                     filled:!sending && !sendUnconfirmed)
+                    }
+                }
                 .disabled(sending || recording.busy)
-                .accessibilityLabel(sending ? "Отправляется" : sendUnconfirmed ? "Отправка не подтверждена" : "Отправить в MAX")
+                .accessibilityLabel(sending ? "Отправляется" : pendingForward != nil ? "Переслать в MAX" : sendUnconfirmed ? "Отправка не подтверждена" : "Отправить в MAX")
                 .accessibilityIdentifier("composer-send")
             } else {
                 ComposerModeControl(
@@ -437,6 +520,99 @@ struct MaxConversation: View {
                 Text("Локальный предпросмотр. Отправка медиа пока недоступна.").font(.caption)
                     .foregroundStyle(.secondary)
                 Button("Удалить запись",role:.destructive) { recording.cancel() }
+            }
+        }
+    }
+
+    private func beginForward(_ item: RemoteMessage) {
+        guard !sending, !recording.busy else {
+            forwardFailure = "Сначала завершите текущую отправку или запись."
+            return
+        }
+        guard let source = session.forwardSource(item,in:chat.id) else {
+            forwardFailure = "MAX не подтвердил обычный тип сообщения или текущий чат недоступен."
+            return
+        }
+        forwardSheet = source
+    }
+
+    private func forwardSelection(_ source: NativeForwardSource) -> some View {
+        NativeForwardSheet(source:source,recipients:session.forwardRecipients(),
+            selectSingle:{ recipient in
+                queuedForwardRoute = NativeForwardRoute(source:source,recipientID:recipient.id)
+            },
+            sendMany:{ recipients in
+                await session.sendForward(source,destinations:recipients.map(\.id),confirmed:true)
+            },
+            completed:{ result in
+                guard session.currentForwardScope == source.scope else { return }
+                // Do not leave a second send button armed after any multi-chat
+                // dispatch, particularly if one destination is uncertain.
+                if pendingForward == source { pendingForward = nil }
+                if result.allConfirmed {
+                    forwardToast = "Переслано в \(result.confirmedDestinations.count) чатов"
+                }
+            })
+    }
+
+    private func applyForwardRoute() {
+        guard let route = queuedForwardRoute else { return }
+        queuedForwardRoute = nil
+        guard session.currentForwardScope == route.source.scope,
+              session.chats[route.recipientID] != nil else {
+            forwardFailure = "Сессия или чат изменились. Выберите получателя заново."
+            return
+        }
+        if route.recipientID == chat.id {
+            pendingForward = route.source
+        } else {
+            pendingForward = nil
+            forwardRoute = route
+        }
+    }
+
+    private func forwardDestinationView() -> AnyView {
+        guard let route = forwardRoute, session.currentForwardScope == route.source.scope,
+              let target = session.chats[route.recipientID] else {
+            return AnyView(ContentUnavailableView("Чат недоступен",systemImage:"bubble.left"))
+        }
+        return AnyView(MaxConversation(chat:target,initialForward:route.source))
+    }
+
+    @ViewBuilder private var forwardToastView: some View {
+        if let message = forwardToast {
+            Label(message,systemImage:"checkmark.circle.fill")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal,14).padding(.vertical,10)
+                .background(.regularMaterial,in:Capsule())
+                .padding(.top,10)
+                .accessibilityLabel(Text(message))
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func submitForward() {
+        guard !sending, let source = pendingForward,
+              session.currentForwardScope == source.scope else { return }
+        sending = true
+        Task { @MainActor in
+            let result = await session.sendForward(source,destinations:[chat.id],confirmed:true)
+            sending = false
+            // A forward has its own server operation. Do not send, erase or
+            // alter the recipient's pre-existing draft or reply.
+            pendingForward = nil
+            guard session.currentForwardScope == source.scope else { return }
+            if result.allConfirmed {
+                forwardToast = "Переслано"
+            } else if result.units.contains(where:{ $0.status == .uncertain }) {
+                forwardFailure = "MAX не подтвердил доставку. Проверьте историю чата. Повтор автоматически не выполняется."
+            } else if let failure = result.units.first(where:{ !$0.confirmed }) {
+                switch failure.status {
+                case .notSent(let problem): forwardFailure = problem.explanation
+                case .rejected: forwardFailure = "MAX отклонил пересылку."
+                case .uncertain: forwardFailure = "Доставка не подтверждена."
+                case .confirmed: break
+                }
             }
         }
     }

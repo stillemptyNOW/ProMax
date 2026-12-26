@@ -11,6 +11,7 @@ struct RemoteChat: Identifiable {
     var unread: Int
     var muted: Bool
     var peerReadMark: Int? = nil
+    var suspectsForwardProtection = false
     enum Metadata: Hashable { case title, peer, muted, unread, peerReadMark }
     var knownMetadata: Set<Metadata> = []
     var liveMetadata: Set<Metadata> = []
@@ -23,6 +24,10 @@ struct RemoteMessage: Identifiable {
     var text: String
     let quote: String?
     let quoteSender: Int?
+    let forwardAttribution: NativeForwardAttribution?
+    let forwardRecord: NativeForwardRecord?
+    let forwardProof: NativeForwardProof?
+    let suspectsForwardProtection: Bool
     let editable: Bool
     let fire:Int?
     let spans:[Fields]
@@ -32,19 +37,29 @@ struct RemoteMessage: Identifiable {
         self.id = String(describing: id)
         self.time = time
         fire = (raw["delayedAttributes"] as? Fields)?["timeToFire"] as? Int
-        spans = raw["elements"] as? [Fields] ?? []
         let link = raw["link"] as? Fields
         let quoted = link?["message"] as? Fields
-        quote = quoted?["text"] as? String
-        // Legacy MAX reply documents link.type=REPLY, link.message.sender.
-        // Forwarded/unknown links never imply an author of a reply.
-        if (link?["type"] as? String)?.uppercased() == "REPLY",
+        let linkType = (link?["type"] as? String)?.uppercased()
+        let rawText = (raw["text"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let attribution = NativeForwardAttribution.decode(raw)
+        forwardAttribution = attribution
+        // Decode the original server row, never the displayed/local edited text.
+        // Native plaintext verification for legacy encrypted PHOTO/FILE is not ready.
+        forwardRecord = NativeForwardRecord.decode(raw)
+        forwardProof = NativeForwardProof.decode(raw)
+        suspectsForwardProtection = NativeForwardRecord.suspectedProtection(raw)
+        if attribution != nil, rawText == nil, attribution?.originalText != nil {
+            spans = quoted?["elements"] as? [Fields] ?? []
+        } else { spans = raw["elements"] as? [Fields] ?? [] }
+        quote = linkType == "REPLY" ? quoted?["text"] as? String : nil
+        // Only a genuine REPLY may identify the author of a reply.
+        if linkType == "REPLY",
            let value = quoted?["sender"], !(value is Bool), let author = value as? Int, author > 0 {
             quoteSender = author
         } else { quoteSender = nil }
-        editable = raw["text"] is String && (raw["attaches"] as? [Any] ?? []).isEmpty && (raw["elements"] as? [Any] ?? []).isEmpty
+        editable = linkType != "FORWARD" && raw["text"] is String && (raw["attaches"] as? [Any] ?? []).isEmpty && (raw["elements"] as? [Any] ?? []).isEmpty
         sender = MaxReadReceiptPolicy.integer(raw["sender"]) ?? 0
-        text = (raw["text"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Вложение или событие"
+        text = rawText ?? attribution?.summary ?? "Вложение или событие"
     }
 }
 
@@ -133,6 +148,10 @@ enum SessionKey {
     }
     private var waiting: [Int: Pending] = [:]
     private var generation = 0
+    // Scoped to the account, not to a disposable view or connection generation.
+    // These unresolved references are in memory only, not a durable outbox.
+    private var forwardLedger = NativeForwardLedger()
+    private var forwardDispatchInProgress = false
     private let network = URLSession(configuration: .ephemeral)
 
     private func close() {
@@ -172,7 +191,8 @@ enum SessionKey {
     }
     #endif
 
-    private func request(_ op: Int, _ data: Fields? = nil) async throws -> Fields {
+    private func request(_ op: Int, _ data: Fields? = nil, forwardScope: NativeForwardScope? = nil) async throws -> Fields {
+        if let forwardScope, currentForwardScope != forwardScope { throw WireError.disconnected }
         #if DEBUG
         if let fixture { return try fixture(op,data) }
         #endif
@@ -184,10 +204,23 @@ enum SessionKey {
         return try await withCheckedThrowingContinuation { continuation in
             let timer = Task { [weak self] in
                 do { try await Task.sleep(for: .seconds(25)) } catch { return }
-                self?.waiting.removeValue(forKey: id)?.result.resume(throwing: WireError.disconnected)
+                guard let self, self.socket === socket else { return }
+                self.waiting.removeValue(forKey: id)?.result.resume(throwing: WireError.disconnected)
             }
             waiting[id] = Pending(opcode: op, result: continuation, timeout: timer)
             Task {
+                // A request queued before account replacement must not escape
+                // through a stale socket or clear a new socket's sequence.
+                guard self.socket === socket else { return }
+                if let forwardScope {
+                    guard self.currentForwardScope == forwardScope else {
+                        if let pending = self.waiting.removeValue(forKey: id) {
+                            pending.timeout.cancel()
+                            pending.result.resume(throwing: WireError.disconnected)
+                        }
+                        return
+                    }
+                }
                 do { try await socket.send(.data(packet)) }
                 catch { if self.socket === socket { self.lost() } }
             }
@@ -417,6 +450,8 @@ enum SessionKey {
                 dialogPeer = other
             } else { dialogPeer = nil }
             var entry = RemoteChat(id:id,peer:dialogPeer,title:title ?? "Чат \(id)",preview:last?["text"] as? String ?? "",time:last?["time"] as? Int ?? 0,unread:unread ?? 0,muted:muted ?? false)
+            entry.suspectsForwardProtection = NativeForwardRecord.suspectedProtection(item) ||
+                (last.map { NativeForwardRecord.suspectedProtection($0) } ?? false)
             if title != nil { entry.knownMetadata.insert(.title) }
             if let type, type != "DIALOG" || dialogPeer != nil { entry.knownMetadata.insert(.peer) }
             if let peer = dialogPeer, let mark = MaxReadReceiptPolicy.mark(participants?[String(peer)]) {
@@ -427,6 +462,9 @@ enum SessionKey {
             if unread != nil { entry.knownMetadata.insert(.unread) }
             if live { entry.liveMetadata = entry.knownMetadata }
             if let current = chats[id] {
+                // Known protection never disappears merely because a later
+                // chat-list snapshot omitted the old marker.
+                entry.suspectsForwardProtection = entry.suspectsForwardProtection || current.suspectsForwardProtection
                 let reportedPeer = entry.peer
                 let suppliedMark = entry.knownMetadata.contains(.peerReadMark)
                 // A message timestamp is not a metadata revision. Live updates win even
@@ -494,11 +532,122 @@ enum SessionKey {
 
     private func merge(_ rows: [RemoteMessage], _ id: Int) {
         var merged = Dictionary(uniqueKeysWithValues: (messages[id] ?? []).map { ($0.id,$0) })
-        for row in rows { merged[row.id] = row }
+        for row in rows {
+            merged[row.id] = row
+            if account > 0, let proof = row.forwardProof {
+                forwardLedger.resolve(accountID:account,destination:id,proof:proof)
+            }
+        }
         messages[id] = merged.values.sorted { ($0.time,$0.id) < ($1.time,$1.id) }
         if let latest = messages[id]?.last, var chat = chats[id], latest.time >= chat.time {
             chat.preview = latest.text; chat.time = latest.time; chats[id] = chat
         }
+    }
+
+    var currentForwardScope: NativeForwardScope? {
+        guard stage == .ready, account > 0 else { return nil }
+        return NativeForwardScope(accountID: account, generation: generation)
+    }
+
+    func forwardSource(_ item: RemoteMessage, in chatID: Int) -> NativeForwardSource? {
+        guard let scope = currentForwardScope, let chat = chats[chatID], !hasSuspectedForwardProtection(chatID),
+              let record = item.forwardRecord, Int(item.id) == record.id else { return nil }
+        let author = record.senderID == account ? "Вы" : (names[record.senderID] ?? "Пользователь MAX")
+        return NativeForwardSource(scope: scope, chatID: chatID, title: chat.title,
+                                   author: author, records: [record])
+    }
+
+    func forwardRecipients() -> [NativeForwardRecipient] {
+        guard currentForwardScope != nil else { return [] }
+        return chats.values.filter { $0.id != 0 }.sorted {
+            if $0.time != $1.time { return $0.time > $1.time }
+            return $0.id < $1.id
+        }.map {
+            let preview = hasSuspectedForwardProtection($0.id) ? "Содержимое скрыто" : $0.preview
+            return NativeForwardRecipient(id:$0.id,title:$0.title,preview:preview,isContact:$0.peer != nil)
+        }
+    }
+
+    private func hasSuspectedForwardProtection(_ chatID:Int) -> Bool {
+        guard let chat = chats[chatID] else { return true }
+        if chat.suspectsForwardProtection || NativeForwardRecord.suspectedOpaqueText(chat.preview) { return true }
+        return messages[chatID]?.contains {
+            $0.suspectsForwardProtection || NativeForwardRecord.suspectedOpaqueText($0.text)
+        } == true
+    }
+
+    func sendForward(_ source: NativeForwardSource, destinations: [Int],
+                     confirmed: Bool) async -> NativeForwardReport {
+        guard !forwardDispatchInProgress else {
+            return NativeForwardService.notSent(source,destinations:destinations,problem:.busy)
+        }
+        forwardDispatchInProgress = true
+        defer { forwardDispatchInProgress = false }
+        var needsHistory = Set<Int>()
+        let transport = NativeForwardTransport(
+            currentScope: { [weak self] in self?.currentForwardScope },
+            chatAvailable: { [weak self] id in self?.chats[id] != nil },
+            locallyProtected: { [weak self] chatID in
+                // No active local lock/E2EE runtime is integrated yet. Reject
+                // known/suspected old E2EE indicators already visible locally.
+                // This is not a guarantee an old-client chat is unencrypted;
+                // future E2EE integration must enforce its authoritative state.
+                guard let self, self.currentForwardScope == source.scope else { return true }
+                return self.hasSuspectedForwardProtection(chatID)
+            },
+            request: { [weak self] op, body in
+                guard let self, self.currentForwardScope == source.scope else { throw WireError.disconnected }
+                return try await self.request(op, body, forwardScope: source.scope)
+            },
+            acknowledge: { [weak self] target, raw in
+                guard let self, self.currentForwardScope == source.scope else { return }
+                if let row = RemoteMessage(raw) { self.merge([row], target) }
+                else { needsHistory.insert(target) }
+            },
+            previouslyUncertain: { [weak self] reference in
+                self?.forwardLedger.blocks(reference) ?? true
+            },
+            recordUncertain: { [weak self] attempt in
+                guard let self else { return }
+                self.forwardLedger.mark(attempt)
+                needsHistory.insert(attempt.reference.destination)
+                // A push may have arrived before the request failed. Only a
+                // real server row with the exact reference and cid can settle it.
+                if self.account == attempt.reference.accountID {
+                    for row in self.messages[attempt.reference.destination] ?? [] {
+                        if let proof = row.forwardProof {
+                            self.forwardLedger.resolve(accountID:self.account,destination:attempt.reference.destination,proof:proof)
+                        }
+                    }
+                }
+            }
+        )
+        let report = await NativeForwardService.send(source, destinations: destinations,
+                                                      confirmed: confirmed, transport: transport)
+        // Fetch latest history for real-ID-only ACKs and ambiguous requests,
+        // never infer delivery from matching text or time.
+        for target in needsHistory.sorted() {
+            guard currentForwardScope == source.scope else { break }
+            await history(target)
+        }
+        guard currentForwardScope == source.scope else { return report }
+        let reconciled = report.units.map { unit -> NativeForwardUnitResult in
+            guard unit.status == .uncertain, let cid = unit.cid,
+                  let original = source.records.first(where:{ $0.id == unit.sourceMessage }) else { return unit }
+            let reference = NativeForwardReference(accountID:source.scope.accountID,sourceChat:source.chatID,
+                                                    sourceMessage:unit.sourceMessage,destination:unit.destination)
+            let attempt = NativeForwardPending(reference:reference,cid:cid,
+                                               originalChat:original.attribution?.originalChatID,
+                                               originalMessage:original.attribution?.originalMessageID)
+            let proofs = (messages[unit.destination] ?? []).compactMap(\.forwardProof).filter {
+                attempt.matches(accountID:source.scope.accountID,destination:unit.destination,proof:$0)
+            }
+            guard Set(proofs.map(\.serverID)).count == 1, let proof = proofs.first else { return unit }
+            forwardLedger.resolve(accountID:source.scope.accountID,destination:unit.destination,proof:proof)
+            return NativeForwardUnitResult(destination:unit.destination,sourceMessage:unit.sourceMessage,
+                                           cid:cid,status:.confirmed(serverID:proof.serverID))
+        }
+        return NativeForwardReport(units:reconciled)
     }
 
     func send(_ text: String, to id: Int, reply:RemoteMessage? = nil, formatted:Bool = false, at date:Date? = nil, notify:Bool = true) async -> Bool {

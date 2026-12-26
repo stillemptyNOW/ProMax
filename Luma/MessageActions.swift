@@ -76,6 +76,8 @@ struct ConversationBubble: View {
     var joinsNext = false
     var directPeer: Int? = nil
     var maxBubbleWidth: CGFloat = 288
+    var onForward: ((RemoteMessage) -> Void)? = nil
+    @State private var forwardUnavailable = false
     @State private var draft = ""
     @State private var editing = false
     @State private var local = false
@@ -168,6 +170,13 @@ struct ConversationBubble: View {
             Button("Отмена",role:.cancel) {}
         }
         .alert("Не удалось применить изменение",isPresented:$failure) { Button("Закрыть") {} }
+        .alert("Пересылка недоступна",isPresented:$forwardUnavailable) {
+            Button("Закрыть") {}
+        } message: {
+            Text(overrideText != nil
+                 ? "Верните оригинал сообщения, прежде чем пересылать его от исходного автора."
+                 : "Тип сообщения, защита или медиа не позволяют подтвердить обычную серверную пересылку. Неизвестные данные и шифртекст не пересылаются.")
+        }
     }
 
     @ViewBuilder private var demoMedia: some View {
@@ -184,9 +193,17 @@ struct ConversationBubble: View {
         }
     }
 
+    @ViewBuilder private var forwardedHeader: some View {
+        if let origin = item.forwardAttribution {
+            let name = origin.originalSenderID.flatMap { $0 == session.account ? "Вы" : session.names[$0] }
+            NativeForwardedHeader(attribution:origin,senderName:name,tint:own ? .white : .accentColor)
+        }
+    }
+
     private var standardBubble: some View {
         VStack(alignment:.leading,spacing:4) {
             if !own, let name = session.names[item.sender] { Text(name).font(.caption.bold()).foregroundStyle(.indigo) }
+            forwardedHeader
             if let quote = item.quote {
                 VStack(alignment:.leading,spacing:2) {
                     if let quoteAuthor { Text(quoteAuthor).font(.caption.bold()) }
@@ -219,6 +236,7 @@ struct ConversationBubble: View {
             if !own && directPeer != item.sender && !joinsPrevious, let name = session.names[item.sender] {
                 Text(name).font(.caption.bold()).foregroundStyle(quoteAccent)
             }
+            forwardedHeader
             if let quote = item.quote { quoteBlock(quote) }
             if hasDemoMedia {
                 VStack(alignment:.trailing,spacing:3) {
@@ -333,6 +351,13 @@ struct ConversationBubble: View {
                 Button("Убрать реакцию",role:.destructive) { react(nil) }
             }
             Button("Ответить",systemImage:"arrowshape.turn.up.left") { reply = item }
+            if let onForward {
+                if item.forwardRecord != nil && overrideText == nil {
+                    Button("Переслать",systemImage:"arrowshape.turn.up.right") { onForward(item) }
+                } else {
+                    Button("Почему нельзя переслать?",systemImage:"lock.shield") { forwardUnavailable = true }
+                }
+            }
             if own && item.editable && overrideText == nil {
                 Button("Изменить в MAX",systemImage:"pencil") { local = false; draft = item.text; editing = true }
             }
