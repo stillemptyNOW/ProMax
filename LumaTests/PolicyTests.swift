@@ -29,6 +29,21 @@ final class PolicyTests: XCTestCase {
         XCTAssertThrowsError(try MaxFrame.parse(Data([10,1,0,1,0,19,0,0,0,1,0xc1])))
     }
 
+    func testCallRecords() throws {
+        let call: Fields = ["_type":"CALL","contactIds":[22],"duration":14]
+        let message: Fields = ["id":101,"sender":11,"time":1234567,"attaches":[call]]
+        let raw: Fields = ["message":message]
+        XCTAssertEqual(MaxCall(raw,own:11)?.peer,22)
+        XCTAssertEqual(MaxCall(raw,own:22)?.peer,11)
+        XCTAssertEqual(MaxCall(raw,own:11)?.missed,false)
+        XCTAssertNil(MaxCall([:],own:11))
+    }
+
+    func testCompressedResponse() throws {
+        let bytes = Data([10,1,0,9,0,19,1,0,0,6,0x50,0x81,0xa2,105,100,42])
+        XCTAssertEqual(try MaxFrame.parse(bytes).fields["id"] as? Int,42)
+    }
+
     func testTrust() {
         let tag = "v0.1.1-beta+2"
         let name = "ProMax-ios-unsigned.ipa"

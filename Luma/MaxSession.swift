@@ -4,6 +4,7 @@ import UserNotifications
 
 struct RemoteChat: Identifiable {
     let id: Int
+    var peer: Int? = nil
     var title: String
     var preview: String
     var time: Int
@@ -61,6 +62,11 @@ private enum SessionKey {
     @Published var messages: [Int: [RemoteMessage]] = [:]
     @Published var names: [Int: String] = [:]
     @Published var incoming = false
+    @Published var calls: [MaxCall] = []
+    @Published var callsIssue = false
+    @Published var loadingCalls = false
+    private var activity: Task<Void,Never>?
+    private var retry: Task<Void,Never>?
     @Published var exhausted = Set<Int>()
     @Published var loading = Set<Int>()
     private(set) var account = 0
@@ -77,6 +83,8 @@ private enum SessionKey {
     private let network = URLSession(configuration: .ephemeral)
 
     private func close() {
+        activity?.cancel()
+        retry?.cancel()
         generation += 1
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
@@ -92,6 +100,14 @@ private enum SessionKey {
         close()
         stage = .offline
         issue = "Соединение с MAX прервано. Проверьте сеть и повторите вход."
+        if account != 0 {
+            retry = Task { [weak self] in
+                do { try await Task.sleep(for:.seconds(4)) } catch { return }
+                guard let self, self.stage == .offline, UIApplication.shared.applicationState == .active else { return }
+                self.retry = nil
+                await self.authenticate()
+            }
+        }
     }
 
     private func request(_ op: Int, _ data: Fields? = nil) async throws -> Fields {
@@ -124,6 +140,15 @@ private enum SessionKey {
         socket = task
         task.maximumMessageSize = MaxFrame.limit + 10
         task.resume()
+        activity = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for:.seconds(25)) } catch { return }
+                guard self?.socket === task else { break }
+                task.sendPing { error in
+                    if error != nil { Task { @MainActor in if self?.socket === task { self?.lost() } } }
+                }
+            }
+        }
         Task {
             do {
                 while self.socket === task {
@@ -197,6 +222,8 @@ private enum SessionKey {
         do { try SessionKey.set(nil) } catch { issue = "Не удалось удалить ключ сессии."; return }
         challenge = ""
         chats = [:]; names = [:]; messages = [:]; exhausted = []
+        calls = []; callsIssue = false; loadingCalls = false
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         account = 0; issue = nil; incoming = false; stage = .initial
     }
 
@@ -208,6 +235,12 @@ private enum SessionKey {
         try SessionKey.set((response["token"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? token)
         account = own
         chats = [:]; names = [:]; messages = [:]; exhausted = []
+        calls = []; callsIssue = false; loadingCalls = false
+        if response["contacts"] == nil {
+            let current = generation
+            if let contacts = try? await request(8,["contactsSync":0]) { apply(contacts) }
+            guard current == generation else { throw WireError.disconnected }
+        }
         apply(response)
         var marker = response["chatMarker"] as? Int
         var seen = Set<Int>()
@@ -222,6 +255,23 @@ private enum SessionKey {
         stage = .ready
     }
 
+    func loadCalls() async {
+        guard stage == .ready, !loadingCalls else { return }
+        let current = generation
+        loadingCalls = true
+        callsIssue = false
+        defer { if current == generation { loadingCalls = false } }
+        do {
+            let data = try await request(79,[:])
+            guard current == generation, let rows = data["history"] as? [Fields] else { throw WireError.malformed }
+            calls = rows.compactMap { MaxCall($0, own: account) }
+            let ids = Set(calls.map(\.peer).filter { $0 != 0 && names[$0] == nil })
+            if !ids.isEmpty, let data = try? await request(32, ["contactIds":Array(ids.prefix(100))]), current == generation {
+                apply(data)
+            }
+        } catch { if current == generation { callsIssue = true } }
+    }
+
     private func apply(_ data: Fields) {
         for contact in data["contacts"] as? [Fields] ?? [] {
             guard let id = contact["id"] as? Int, let labels = contact["names"] as? [Fields],
@@ -234,7 +284,7 @@ private enum SessionKey {
             let other = (item["participants"] as? Fields)?.keys.compactMap { Int($0) }.first { $0 != account }
             let title = [item["title"] as? String,other.flatMap { names[$0] }].compactMap { $0 }.first { !$0.isEmpty } ?? "Чат \(id)"
             let last = item["lastMessage"] as? Fields
-            let entry = RemoteChat(id:id,title:title,preview:last?["text"] as? String ?? "",time:last?["time"] as? Int ?? 0,unread:item["newMessages"] as? Int ?? 0,muted:(item["muted"] as? Bool) ?? false)
+            let entry = RemoteChat(id:id,peer:item["type"] as? String == "DIALOG" ? other : nil,title:title,preview:last?["text"] as? String ?? "",time:last?["time"] as? Int ?? 0,unread:item["newMessages"] as? Int ?? 0,muted:(item["muted"] as? Bool) ?? false)
             if let current = chats[id], current.time > entry.time { continue }
             chats[id] = entry
         }
@@ -280,7 +330,8 @@ private enum SessionKey {
         guard stage == .ready || stage == .syncing else { return }
         let data = frame.fields
         var alert = false
-        if frame.opcode == 137 { incoming = true; alert = true }
+        if frame.opcode == 137 && data["conversationId"] is String && data["callerId"] is Int { incoming = true; alert = true }
+        if frame.opcode == 131, let person = data["contact"] as? Fields { apply(["contacts":[person]]) }
         if frame.opcode == 135, let chat = data["chat"] as? Fields { apply(["chats":[chat]]) }
         if frame.opcode == 128, let id = data["chatId"] as? Int, let raw = data["message"] as? Fields, let row = RemoteMessage(raw) {
             if chats[id] == nil { chats[id] = RemoteChat(id:id,title:"Чат \(id)",preview:"",time:0,unread:0,muted:false) }

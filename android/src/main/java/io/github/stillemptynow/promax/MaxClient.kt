@@ -56,7 +56,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     var alerts by mutableStateOf(prefs.getBoolean("alerts",false))
         private set
 
-    fun setAlerts(enabled:Boolean) {
+    fun changeAlerts(enabled:Boolean) {
         prefs.edit().putBoolean("alerts",enabled).apply()
         alerts = enabled
     }
@@ -301,6 +301,6 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         val open = PendingIntent.getActivity(app,0,Intent(app,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(app,"max-events").setSmallIcon(android.R.drawable.sym_action_chat)
             .setContentTitle("ProMax").setContentText(text).setContentIntent(open).setAutoCancel(true).build()
-        try { notifications.notify(id,notification) } catch (_:SecurityException) { setAlerts(false) }
+        try { notifications.notify(id,notification) } catch (_:SecurityException) { changeAlerts(false) }
     }
 }

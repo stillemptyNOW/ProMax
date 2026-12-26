@@ -33,7 +33,7 @@ import java.util.Date
     var lookup by remember { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
     var forget by remember { mutableStateOf(false) }
-    val requestAlerts = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { client.setAlerts(it) }
+    val requestAlerts = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { client.changeAlerts(it) }
     if (client.issue != null || client.incoming) {
         fun dismiss() { if (client.issue != null) client.issue = null else client.incoming = false }
         AlertDialog(onDismissRequest = { dismiss() },title = { Text("ProMax") },
@@ -58,9 +58,9 @@ import java.util.Date
                 DropdownMenuItem(text = { Text("Локальные заметки") },onClick = { menu = false; local() })
                 DropdownMenuItem(text = { Text(if (client.alerts) "Отключить оповещения" else "Оповещения при подключении") },onClick = {
                     menu = false
-                    if (client.alerts) client.setAlerts(false)
+                    if (client.alerts) client.changeAlerts(false)
                     else if (Build.VERSION.SDK_INT >= 33) requestAlerts.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                    else client.setAlerts(true)
+                    else client.changeAlerts(true)
                 })
                 if (client.stage != Stage.PHONE) DropdownMenuItem(text = { Text("Удалить сессию") },enabled = !client.busy,onClick = { menu = false; forget = true })
             }

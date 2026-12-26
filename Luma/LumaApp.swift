@@ -9,8 +9,8 @@ struct ProMaxApp: App {
         WindowGroup {
             TabView {
                 MaxHome().tabItem { Label("Чаты", systemImage: "bubble.left.and.bubble.right.fill") }
-                PeopleView().tabItem { Label("Контакты", systemImage: "person.crop.circle.fill") }
-                CallsView().tabItem { Label("Звонки", systemImage: "phone.fill") }
+                MaxDirectory().tabItem { Label("Контакты", systemImage: "person.crop.circle.fill") }
+                MaxCallLog().tabItem { Label("Звонки", systemImage: "phone.fill") }
                 Preferences().tabItem { Label("Настройки", systemImage: "gearshape.fill") }
             }
             .environmentObject(session)

@@ -106,7 +106,7 @@ struct MaxHome: View {
     }
 }
 
-private struct MaxConversation: View {
+struct MaxConversation: View {
     @EnvironmentObject var session: MaxSession
     let chat: RemoteChat
     @State private var text = ""
@@ -175,5 +175,85 @@ private struct MaxConversation: View {
             if await session.send(text,to:chat.id) { text = "" }
             sending = false
         }
+    }
+}
+
+struct MaxCall: Identifiable {
+    let id: String
+    let time: Int
+    let peer: Int
+    let outgoing: Bool
+    let missed: Bool
+
+    init?(_ raw: Fields, own: Int) {
+        guard let msg = raw["message"] as? Fields, let key = msg["id"], let date = msg["time"] as? Int,
+              let sender = msg["sender"] as? Int, let items = msg["attaches"] as? [Fields],
+              let call = items.first(where: { $0["_type"] as? String == "CALL" }) else { return nil }
+        id = String(describing:key)
+        time = date
+        outgoing = sender == own
+        peer = sender == own ? (call["contactIds"] as? [Int])?.first ?? 0 : sender
+        missed = (call["duration"] as? Int ?? 0) == 0 || ["REJECTED","MISSED","CANCELED"].contains(call["hangupType"] as? String ?? "")
+    }
+}
+
+struct MaxDirectory: View {
+    @EnvironmentObject var session: MaxSession
+    @State private var query = ""
+    @State private var local = false
+    private var matches: [Int] {
+        session.names.keys.filter { id in
+            id != session.account && (query.isEmpty || session.names[id]?.localizedCaseInsensitiveContains(query) == true)
+        }.sorted { (session.names[$0] ?? "").localizedCaseInsensitiveCompare(session.names[$1] ?? "") == .orderedAscending }
+    }
+    var body: some View {
+        NavigationStack {
+            List {
+                Button { local = true } label: { Label("Контакты на устройстве",systemImage:"iphone") }
+                if session.stage == .ready {
+                    Section("MAX") {
+                        ForEach(matches,id:\.self) { id in
+                            let label = session.names[id] ?? String(id)
+                            if let chat = session.chats.values.first(where: { $0.peer == id }) {
+                                NavigationLink { MaxConversation(chat:chat) } label: { Label(label,systemImage:"person.circle.fill") }
+                            } else { Label(label,systemImage:"person.circle") }
+                        }
+                    }
+                } else { Text("Для загрузки контактов войдите в MAX в разделе «Чаты».") }
+            }.navigationTitle("Контакты").searchable(text:$query,prompt:"Имя")
+        }.sheet(isPresented:$local) { PeopleView() }
+    }
+}
+
+struct MaxCallLog: View {
+    @EnvironmentObject var session: MaxSession
+    @State private var local = false
+    var body: some View {
+        NavigationStack {
+            List {
+                Button { local = true } label: { Label("Обычные звонки с iPhone",systemImage:"phone") }
+                Section("История MAX") {
+                    if session.stage != .ready { Text("Войдите в MAX в разделе «Чаты».") }
+                    else if session.loadingCalls { ProgressView() }
+                    else if session.callsIssue { Button("Повторить загрузку") { Task { await session.loadCalls() } } }
+                    else if session.calls.isEmpty { Text("Нет звонков") }
+                    else {
+                        ForEach(session.calls) { call in
+                            HStack {
+                                Image(systemName:call.outgoing ? "phone.arrow.up.right" : "phone.arrow.down.left")
+                                VStack(alignment:.leading) {
+                                    Text(session.names[call.peer] ?? (call.peer == 0 ? "Групповой звонок" : "MAX \(call.peer)"))
+                                    Text(call.missed ? (call.outgoing ? "Отменённый" : "Пропущенный") : (call.outgoing ? "Исходящий" : "Входящий")).font(.caption)
+                                }.foregroundStyle(call.missed ? Color.red : Color.primary)
+                                Spacer()
+                                Text(Date(timeIntervalSince1970:Double(call.time)/1000),style:.relative).font(.caption)
+                            }
+                        }
+                    }
+                }
+            }.navigationTitle("Звонки")
+            .task(id:session.stage) { await session.loadCalls() }
+            .refreshable { await session.loadCalls() }
+        }.sheet(isPresented:$local) { CallsView() }
     }
 }
