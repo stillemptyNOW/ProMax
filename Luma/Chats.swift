@@ -253,6 +253,12 @@ private struct ProMaxThreadView: View {
     @State private var selectingText: ProMaxNote?
     @State private var selection: Set<UUID> = []
     @State private var pendingDeletion: Set<UUID> = []
+    @Environment(\.accessibilityReduceMotion) private var reduceDeletionMotion
+    @Environment(\.scenePhase) private var deletionScene
+    @State private var deletionBatch = ConfirmedDeletionBatch<UUID>()
+    @State private var deletionFrames: [UUID: CGRect] = [:]
+    @State private var deletionViewport = CGSize.zero
+    @State private var deletionDust: DeletionDustBatch?
     @State private var moreReactions = false
     @State private var highlighted: UUID?
     @FocusState private var focused: Bool
@@ -266,6 +272,10 @@ private struct ProMaxThreadView: View {
     @FocusState private var searchFocused: Bool
 
     private var thread: ProMaxThread? { book.threads.first { $0.id == id } }
+    private var deletionSpace: String { "local-deletion-" + id.uuidString }
+    private var deletionVisible: Bool {
+        deletionScene == .active && UIApplication.shared.applicationState == .active
+    }
     private var trimmed: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
@@ -330,19 +340,67 @@ private struct ProMaxThreadView: View {
         .alert("Удалить выбранные записи?", isPresented: Binding(
             get: { !pendingDeletion.isEmpty }, set: { if !$0 { pendingDeletion.removeAll() } }
         ), presenting: pendingDeletion) { ids in
-            Button("Удалить", role: .destructive) {
-                if book.change(id, { item in
-                    item.notes.removeAll { ids.contains($0.id) }
-                    if let pinned = item.pinnedID, ids.contains(pinned) { item.pinnedID = nil }
-                }) {
-                    selection.removeAll()
-                    if let editing, ids.contains(editing) { cancelEdit() }
-                    if let reply, ids.contains(reply) { self.reply = nil }
-                }
-            }
+            Button("Удалить", role: .destructive) { deleteConfirmedNotes(ids) }
             Button("Отмена", role: .cancel) {}
         } message: { ids in
             Text("Количество записей: \(ids.count). Это действие нельзя отменить.")
+        }
+        .task(id: deletionDust?.id) {
+            guard let batch = deletionDust else { return }
+            do { try await Task.sleep(for: .milliseconds(460)) } catch { return }
+            if !Task.isCancelled, deletionDust?.id == batch.id { deletionDust = nil }
+        }
+        .onChange(of: deletionScene) { _, phase in
+            if phase != .active { deletionDust = nil }
+        }
+        .onChange(of: reduceDeletionMotion) { _, reduced in
+            if reduced { deletionDust = nil }
+        }
+        .onChange(of: id) { _, _ in
+            deletionDust = nil
+            deletionFrames = [:]
+            deletionViewport = .zero
+            selection.removeAll()
+            pendingDeletion.removeAll()
+            deletionBatch.cancel()
+        }
+        .onDisappear {
+            deletionDust = nil
+            deletionFrames = [:]
+            deletionViewport = .zero
+            deletionBatch.cancel()
+        }
+    }
+
+    private func deleteConfirmedNotes(_ ids: Set<UUID>) {
+        guard let thread, !ids.isEmpty else { return }
+        let scope = ConfirmedDeletionScope.localNotes(thread: id)
+        let ownNotes = Set(thread.notes.map(\.id))
+        guard let ticket = deletionBatch.confirm(scope: scope, requested: ids, eligibleOwnRows: ownNotes) else {
+            book.problem = "Состав выбранных записей изменился. Выберите их ещё раз."
+            selection.formIntersection(ownNotes)
+            return
+        }
+        let visible = deletionVisible
+        let animation: Animation? = visible ? .easeInOut(duration: reduceDeletionMotion ? 0.18 : DeletionDustBatch.duration) : nil
+        // Capture geometry before publishing the durable deletion, never text or images.
+        let frames = deletionFrames
+        let viewport = CGRect(origin: .zero, size: deletionViewport)
+        withAnimation(animation) {
+            let saved = book.change(id) { item in
+                item.notes.removeAll { ids.contains($0.id) }
+                if let pinned = item.pinnedID, ids.contains(pinned) { item.pinnedID = nil }
+            }
+            guard let result = deletionBatch.finish(ticket, successful: saved ? ids : [],
+                                                    currentScope: scope, visible: visible && deletionVisible),
+                  !result.removed.isEmpty else { return }
+            deletionDust = reduceDeletionMotion ? nil : DeletionDustBatch.make(
+                confirmed: result.animate, frames: frames, viewport: viewport
+            )
+            selection.subtract(result.removed)
+            if let editing, result.removed.contains(editing) { cancelEdit() }
+            if let reply, result.removed.contains(reply) { self.reply = nil }
+            if let highlighted, result.removed.contains(highlighted) { self.highlighted = nil }
         }
     }
 
@@ -356,10 +414,17 @@ private struct ProMaxThreadView: View {
                 Image(systemName:"chevron.left").font(.title2).frame(width:44,height:44).background(.thinMaterial,in: Circle())
             }.accessibilityLabel("Назад")
             Spacer(minLength: 0)
-            Button { focused = false; searching = true } label: {
+            if selection.isEmpty {
+                Button { focused = false; searching = true } label: {
+                    VStack(spacing:1) {
+                        Text(item.title).bold().lineLimit(1)
+                        Text("Локальный чат · Поиск").font(.caption).foregroundStyle(.secondary)
+                    }.padding(.horizontal,16).frame(minHeight:44).chatGlass()
+                }
+            } else {
                 VStack(spacing:1) {
-                    Text(item.title).bold().lineLimit(1)
-                    Text("Локальный чат · Поиск").font(.caption).foregroundStyle(.secondary)
+                    Text("Выбрано: \(selection.count)").bold().lineLimit(1)
+                    Text(item.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }.padding(.horizontal,16).frame(minHeight:44).chatGlass()
             }
             Spacer(minLength: 0)
@@ -398,7 +463,10 @@ private struct ProMaxThreadView: View {
                                 }
                                 Spacer(minLength: 24)
                                 bubble(note, in: item)
+                                    .deletionDustFrame(id: note.id, space: deletionSpace)
                             }
+                            .transition(.asymmetric(insertion: .identity,
+                                removal: reduceDeletionMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .trailing))))
                             .background(highlighted == note.id ? Color.indigo.opacity(0.24) : .clear,
                                         in: RoundedRectangle(cornerRadius: 18))
                             .contentShape(Rectangle())
@@ -418,6 +486,19 @@ private struct ProMaxThreadView: View {
                         Color.clear.frame(height: 1).id("end")
                     }.padding(12)
                 }
+                .coordinateSpace(name: deletionSpace)
+                .overlay {
+                    GeometryReader { geo in
+                        ZStack {
+                            Color.clear.preference(key: DeletionViewportSize.self, value: geo.size)
+                            if let deletionDust, deletionVisible, !reduceDeletionMotion {
+                                DeletionDustOverlay(batch: deletionDust, tint: .indigo)
+                            }
+                        }
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+                .onPreferenceChange(DeletionBubbleFrames.self) { deletionFrames = $0 }
+                .onPreferenceChange(DeletionViewportSize.self) { deletionViewport = $0 }
                 .scrollDismissesKeyboard(.interactively)
                 .defaultScrollAnchor(.bottom)
                 .overlay {
@@ -434,8 +515,12 @@ private struct ProMaxThreadView: View {
                         proxy.scrollTo(target, anchor: .center)
                     }
                 }
-                .onChange(of: item.notes.last?.id) { _, _ in
-                    withAnimation { proxy.scrollTo("end", anchor: .bottom) }
+                .onChange(of: item.notes.last?.id) { previous, latest in
+                    // Follow newly appended messages, not deletion of the last row.
+                    // SwiftUI can collapse the rows in place without a forced jump.
+                    if latest != nil, previous == nil || item.note(previous) != nil {
+                        withAnimation { proxy.scrollTo("end", anchor: .bottom) }
+                    }
                 }
                 .onChange(of: jumpID) { _, _ in
                     if let highlighted {
@@ -560,11 +645,12 @@ private struct ProMaxThreadView: View {
     }
 
     private func showMenu(_ note: ProMaxNote) {
-        guard selection.isEmpty, !searching else { return }
+        // A disappearing row can still exist in a SwiftUI removal transition.
+        guard selection.isEmpty, !searching, let current = thread?.note(note.id) else { return }
         focused = false
         moreReactions = false
         showingReaders = false
-        withAnimation(.easeOut(duration: 0.17)) { menu = note }
+        withAnimation(.easeOut(duration: 0.17)) { menu = current }
     }
 
     private func contextPanel(_ note: ProMaxNote, in item: ProMaxThread) -> some View {
