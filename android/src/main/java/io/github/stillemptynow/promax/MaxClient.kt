@@ -50,6 +50,23 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     var callError by mutableStateOf(false)
     private var recovery:Job? = null
     private val vault = Vault(app, "session")
+    private val resumeBarrier by lazy {
+        SessionResumeBarrier(app.noBackupFilesDir.toPath().resolve("max-session.resume-denied"))
+    }
+    private val logoutGate = SessionLogoutGate(
+        isBlocked = { resumeBarrier.blocked() }, block = { resumeBarrier.block() },
+        unblock = { resumeBarrier.unblock() },
+        read = { JSONObject(vault.read()).opt("token") as? String },
+        writeVerified = {
+            vault.save(fields("token" to it).toString())
+            check(JSONObject(vault.read()).opt("token") == it)
+        },
+        erase = {
+            // Positive receipt: Vault.read() may return "{}" when no base file is visible.
+            vault.save(fields("signedOut" to true).toString())
+            val receipt = JSONObject(vault.read())
+            check(receipt.optBoolean("signedOut",false) && !receipt.has("token"))
+        })
     private val prefs = app.getSharedPreferences("max",0)
     private var challenge = ""
     private val http = OkHttpClient.Builder().connectTimeout(15,TimeUnit.SECONDS)
@@ -222,11 +239,30 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     fun clear() {
         if (busy) return
         close()
-        try { vault.save("{}") } catch (_:Exception) { issue = "Не удалось удалить ключ сессии."; return }
-        changeAlerts(false); openRoom = null; calls = emptyList(); callsBusy = false
-        challenge = ""; self = 0; names = emptyMap(); rooms = emptyMap()
-        history.clear(); exhausted.clear(); notifications.cancelAll()
-        issue = null; incoming = false; stage = Stage.PHONE
+        // Never allow a storage failure to keep the previous account on screen.
+        stage = Stage.PHONE; self = 0; openRoom = null; challenge = ""
+        names = emptyMap(); rooms = emptyMap(); history.clear(); exhausted.clear()
+        calls = emptyList(); callsBusy = false; callError = false; incoming = false; issue = null
+        recovery?.cancel()
+        if (offlineUi != null) return // Isolated fixture: no disk, service or notifications.
+        alerts = false
+        runCatching { changeAlerts(false) }
+        busy = true
+        viewModelScope.launch {
+            try {
+                when (withContext(Dispatchers.IO) { logoutGate.forget() }) {
+                    SessionLogoutGate.Result.ERASED -> Unit
+                    SessionLogoutGate.Result.BLOCKED_NOT_ERASED -> {
+                        stage = Stage.OFFLINE
+                        issue = "Чаты скрыты, автовход отключён. Ключ не удалён. Повтори «Удалить сессию»."
+                    }
+                    SessionLogoutGate.Result.NOT_DURABLE -> {
+                        stage = Stage.OFFLINE
+                        issue = "Чаты скрыты только до перезапуска: не удалось отключить автовход и стереть ключ. Не закрывай приложение, повтори «Удалить сессию»."
+                    }
+                }
+            } finally { busy = false }
+        }
     }
 
     fun authenticate(value:String) {
@@ -237,12 +273,12 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
             try {
                 when (stage) {
                     Stage.PHONE,Stage.OFFLINE,Stage.READY -> {
-                        val saved = withContext(Dispatchers.IO) { JSONObject(vault.read()).optString("token") }
+                        val saved = withContext(Dispatchers.IO) { logoutGate.candidate().orEmpty() }
                         if (saved.isBlank() && value.isBlank()) { stage = Stage.PHONE; return@launch }
                         val phone = value.filter { it in '0'..'9' }
                         if (saved.isBlank() && phone.length !in 7..15) { issue = "Проверьте номер с кодом страны."; return@launch }
                         connect()
-                        if (saved.isNotBlank()) login(saved)
+                        if (saved.isNotBlank()) login(saved, fresh = false)
                         else {
                             challenge = request(17,fields("phone" to "+$phone","type" to "START_AUTH","language" to "ru")).getString("token")
                             check(challenge.isNotEmpty())
@@ -258,7 +294,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
                             stage = Stage.PASSWORD
                         } else {
                             challenge = ""
-                            login(response.getJSONObject("tokenAttrs").getJSONObject("LOGIN").getString("token"))
+                            login(response.getJSONObject("tokenAttrs").getJSONObject("LOGIN").getString("token"), fresh = true)
                         }
                     }
                     Stage.SYNC -> Unit
@@ -270,15 +306,19 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         }
     }
 
-    private suspend fun login(token:String) {
+    private suspend fun login(token:String, fresh:Boolean) {
         stage = Stage.SYNC
         val response = request(19,fields("token" to token,"interactive" to true,"chatsSync" to -1,"contactsSync" to -1,"presenceSync" to -1))
-        self = response.getJSONObject("profile").getJSONObject("contact").getLong("id")
-        check(self != 0L)
+        val verifiedOwner = response.getJSONObject("profile").getJSONObject("contact").getLong("id")
+        check(verifiedOwner > 0L)
         val updated = (response.opt("token") as? String)?.takeIf { it.isNotBlank() } ?: token
         val current = generation
-        withContext(Dispatchers.IO) { vault.save(fields("token" to updated).toString()) }
+        withContext(Dispatchers.IO) { logoutGate.acceptVerified(updated,fresh) }
         check(generation == current)
+        if (self != verifiedOwner) {
+            openRoom = null; calls = emptyList(); callsBusy = false; callError = false; incoming = false
+        }
+        self = verifiedOwner
         names = emptyMap(); rooms = emptyMap(); history.clear(); exhausted.clear()
         if (response.isNull("contacts")) {
             val contacts = runCatching { request(8,fields("contactsSync" to 0)) }.getOrNull()
