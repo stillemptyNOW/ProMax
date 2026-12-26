@@ -124,6 +124,18 @@ enum SessionKey {
     private(set) var account = 0
     private var challenge = ""
     private let provisionalLogin = ProvisionalLogin()
+    @Published private(set) var removalFailure: LocalSessionRemoval.Failure?
+    private var logoutEpoch = 0
+    private let localLogin = LocalSessionRemoval(read: { try SessionKey.get() }, write: { try SessionKey.set($0) })
+    #if DEBUG
+    var fixtureLogin: LocalSessionRemoval?
+    #endif
+    private var credentials: LocalSessionRemoval? {
+        #if DEBUG
+        if fixture != nil { return fixtureLogin }
+        #endif
+        return localLogin
+    }
     private var socket: URLSessionWebSocketTask?
     private var sequence = 0
     private struct Pending {
@@ -288,7 +300,8 @@ enum SessionKey {
     }
 
     func authenticate(_ value: String = "") async {
-        guard !busy else { return }
+        guard !busy, removalFailure == nil || removalFailure == .unavailable else { return }
+        let epoch = logoutEpoch
         busy = true
         defer { busy = false }
         issue = nil
@@ -298,6 +311,7 @@ enum SessionKey {
                 if provisionalLogin.validToken() != nil {
                     stage = .offline
                     try await connect()
+                    guard epoch == logoutEpoch else { return }
                     guard let pending = provisionalLogin.validToken() else {
                         close()
                         stage = .initial
@@ -307,22 +321,20 @@ enum SessionKey {
                     try await login(pending)
                     return
                 }
-                let saved: String?
-                #if DEBUG
-                saved = fixture == nil ? try SessionKey.get() : nil
-                #else
-                saved = try SessionKey.get()
-                #endif
+                let saved = try credentials?.candidate()
+                removalFailure = nil
                 if saved == nil && value.isEmpty {
                     if stage == .offline { close() }
                     stage = .initial
                     return
                 }
                 try await connect()
+                guard epoch == logoutEpoch else { return }
                 if let saved { try await login(saved); return }
                 let phone = value.filter { $0.isASCII && $0.isNumber }
                 guard (7...15).contains(phone.count) else { issue = "Проверьте номер с кодом страны."; return }
                 let result = try await request(17,["phone":"+" + phone,"type":"START_AUTH","language":"ru"])
+                guard epoch == logoutEpoch else { return }
                 guard let token = result["token"] as? String, !token.isEmpty else { throw WireError.malformed }
                 challenge = token
                 stage = .code
@@ -330,6 +342,7 @@ enum SessionKey {
                 let response = stage == .code
                     ? try await request(18,["token":challenge,"verifyCode":value,"authTokenType":"CHECK_CODE"])
                     : try await request(115,["trackId":challenge,"password":value])
+                guard epoch == logoutEpoch else { return }
                 if let track = (response["passwordChallenge"] as? Fields)?["trackId"] as? String {
                     challenge = track
                     stage = .password
@@ -343,6 +356,12 @@ enum SessionKey {
             case .syncing: break
             }
         } catch {
+            guard epoch == logoutEpoch else { return }
+            if let failure = error as? LocalSessionRemoval.Failure {
+                resetLocalState()
+                removalFailure = failure
+                return
+            }
             switch provisionalLogin.failed(with:error) {
             case .retry:
                 close()
@@ -369,30 +388,28 @@ enum SessionKey {
     }
 
     func clear() {
-        guard !busy else { return }
+        resetLocalState()
+        removalFailure = credentials?.forget()
+        #if DEBUG
+        if fixture != nil { return }
+        #endif
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+    }
+
+    private func resetLocalState() {
+        logoutEpoch += 1
         provisionalLogin.clear()
         close()
-        do {
-            #if DEBUG
-            if fixture == nil { try SessionKey.set(nil) }
-            #else
-            try SessionKey.set(nil)
-            #endif
-        } catch { issue = "Не удалось удалить ключ сессии."; return }
         draftLedger.signOut()
         draftOptions.removeAll()
         challenge = ""
         chats = [:]; names = [:]; messages = [:]; exhausted = []
         calls = []; callsIssue = false; loadingCalls = false
-        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         account = 0; issue = nil; callInbox = MaxCallInbox(); stage = .initial
     }
 
-    private func storeLogin(_ token:String) throws {
-        #if DEBUG
-        if fixture != nil { return }
-        #endif
-        try SessionKey.set(token)
+    private static func authReplySucceeded(_ response: Fields) -> Bool {
+        response["error"] == nil || response["error"] is NSNull
     }
 
     private func login(_ token: String) async throws {
@@ -400,9 +417,10 @@ enum SessionKey {
         let current = generation
         let response = try await request(19, ["token":token,"interactive":true,"presenceSync":-1,"chatsSync":-1,"contactsSync":-1])
         guard current == generation else { throw WireError.disconnected }
+        guard Self.authReplySucceeded(response) else { throw WireError.rejected }
         guard let profile = response["profile"] as? Fields, let me = profile["contact"] as? Fields,
-              let own = me["id"] as? Int, own != 0 else { throw WireError.malformed }
-        try storeLogin((response["token"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? token)
+              let own = strictInteger(me["id"]), own > 0 else { throw WireError.malformed }
+        try credentials?.saveVerified((response["token"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? token)
         provisionalLogin.clear()
         if account != own {
             callInbox = MaxCallInbox()
@@ -413,9 +431,17 @@ enum SessionKey {
         chats = [:]; names = [:]; messages = [:]; exhausted = []
         calls = []; callsIssue = false; loadingCalls = false
         if response["contacts"] == nil {
-            let contacts = try? await request(8,["contactsSync":0])
-            guard current == generation else { throw WireError.disconnected }
-            if let contacts { apply(contacts) }
+            // The contacts fallback is optional on transport failure, but an
+            // explicit rejection must not be interpreted as a successful sync.
+            do {
+                let contacts = try await request(8,["contactsSync":0])
+                guard current == generation else { throw WireError.disconnected }
+                guard Self.authReplySucceeded(contacts) else { throw WireError.rejected }
+                apply(contacts)
+            } catch WireError.rejected { throw WireError.rejected }
+            catch {
+                guard current == generation else { throw WireError.disconnected }
+            }
         }
         apply(response)
         var marker = response["chatMarker"] as? Int
@@ -424,6 +450,7 @@ enum SessionKey {
             guard seen.count < 200, seen.insert(cursor).inserted else { throw WireError.limit }
             let page = try await request(53,["marker":cursor,"count":50])
             guard current == generation else { throw WireError.disconnected }
+            guard Self.authReplySucceeded(page) else { throw WireError.rejected }
             guard let list = page["chats"] as? [Fields] else { throw WireError.malformed }
             if list.isEmpty { break }
             apply(page)

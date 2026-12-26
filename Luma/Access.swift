@@ -60,6 +60,15 @@ struct Access: View {
                 }.padding(.bottom,8)
                 if session.busy {
                     ProgressView(session.stage == .syncing ? "Загрузка чатов…" : "Подключение…")
+                } else if let failure = session.removalFailure {
+                    Text(failure.message).multilineTextAlignment(.center)
+                    if failure == .unavailable {
+                        Button("Повторить проверку") { Task { await session.authenticate() } }
+                    } else {
+                        Button("Повторить удаление", role: .destructive) { confirmReset = true }
+                            .accessibilityIdentifier("retry-local-logout")
+                            .confirmLocalSessionRemoval($confirmReset) { input = ""; session.clear() }
+                    }
                 } else if session.stage == .offline {
                     Button("Повторить подключение") { Task { await session.authenticate() } }.buttonStyle(.borderedProminent)
                 } else {
