@@ -252,7 +252,9 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
             val page = request(53,fields("marker" to marker,"count" to 50))
             if (page.getJSONArray("chats").length() == 0) break
             applyPage(page)
-            marker = page.optLong("marker")
+            val next = page.optLong("marker")
+            if (next == marker) break
+            marker = next
         }
         stage = Stage.READY
         if (alerts && !notifications.areNotificationsEnabled()) changeAlerts(false)

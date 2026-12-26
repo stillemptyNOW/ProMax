@@ -27,11 +27,11 @@ struct RemoteMessage: Identifiable {
 }
 
 private enum SessionKey {
-    static var query: Fields {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "io.github.stillemptynow.promax.max", kSecAttrAccount as String: "active"]
+    static func query(_ name: String) -> Fields {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "io.github.stillemptynow.promax.max", kSecAttrAccount as String: name]
     }
-    static func get() throws -> String? {
-        var q = query
+    static func get(_ name: String = "active") throws -> String? {
+        var q = query(name)
         q[kSecReturnData as String] = true
         var item: CFTypeRef?
         let status = SecItemCopyMatching(q as CFDictionary, &item)
@@ -39,7 +39,8 @@ private enum SessionKey {
         guard status == errSecSuccess, let bytes = item as? Data else { throw WireError.missing }
         return String(decoding: bytes, as: UTF8.self)
     }
-    static func set(_ token: String?) throws {
+    static func set(_ token: String?, _ name: String = "active") throws {
+        let query = Self.query(name)
         guard let token else {
             let code = SecItemDelete(query as CFDictionary)
             guard code == errSecSuccess || code == errSecItemNotFound else { throw WireError.missing }
@@ -110,7 +111,14 @@ private enum SessionKey {
         }
     }
 
+    #if DEBUG
+    var fixture: ((Int, Fields?) throws -> Fields)?
+    #endif
+
     private func request(_ op: Int, _ data: Fields? = nil) async throws -> Fields {
+        #if DEBUG
+        if let fixture { return try fixture(op,data) }
+        #endif
         guard let socket else { throw WireError.disconnected }
         if sequence >= 65535 { lost(); throw WireError.disconnected }
         sequence += 1
@@ -131,6 +139,9 @@ private enum SessionKey {
 
     private func connect() async throws {
         close()
+        #if DEBUG
+        if fixture != nil { return }
+        #endif
         sequence = 0
         var req = URLRequest(url: URL(string: "wss://api.oneme.ru/websocket")!)
         let agent = "ProMax/0.1.0 (iPhone; iOS \(UIDevice.current.systemVersion))"
@@ -170,8 +181,9 @@ private enum SessionKey {
         }
         let device = UserDefaults.standard.string(forKey:"max.device") ?? UUID().uuidString.lowercased()
         UserDefaults.standard.set(device,forKey:"max.device")
+        let model = DeviceProfile(rawValue:UserDefaults.standard.string(forKey:"session.profile") ?? "") ?? .standard
         let screen = UIScreen.main
-        let profile: Fields = ["deviceType":"WEB","pushDeviceType":"WEBPUSH","locale":"ru","deviceLocale":"ru","osVersion":"iOS","deviceName":"ProMax iPhone","headerUserAgent":agent,"isPwa":false,"appVersion":"26.9.6","screen":"\(Int(screen.bounds.height))x\(Int(screen.bounds.width)) \(screen.scale)x","timezone":TimeZone.current.identifier]
+        let profile: Fields = ["deviceType":"WEB","pushDeviceType":"WEBPUSH","locale":"ru","deviceLocale":"ru","osVersion":"iOS","deviceName":model == .standard ? "ProMax iPhone" : model.rawValue,"headerUserAgent":agent,"isPwa":false,"appVersion":"26.9.6","screen":model.screen ?? "\(Int(screen.bounds.height))x\(Int(screen.bounds.width)) \(screen.scale)x","timezone":TimeZone.current.identifier]
         _ = try await request(6,["deviceId":device,"userAgent":profile])
     }
 
@@ -183,7 +195,12 @@ private enum SessionKey {
         do {
             switch stage {
             case .initial, .offline, .ready:
-                let saved = try SessionKey.get()
+                let saved: String?
+                #if DEBUG
+                saved = fixture == nil ? try SessionKey.get() : nil
+                #else
+                saved = try SessionKey.get()
+                #endif
                 if saved == nil && value.isEmpty { stage = .initial; return }
                 try await connect()
                 if let saved { try await login(saved); return }
@@ -227,12 +244,19 @@ private enum SessionKey {
         account = 0; issue = nil; incoming = false; stage = .initial
     }
 
+    private func storeLogin(_ token:String) throws {
+        #if DEBUG
+        if fixture != nil { return }
+        #endif
+        try SessionKey.set(token)
+    }
+
     private func login(_ token: String) async throws {
         stage = .syncing
         let response = try await request(19, ["token":token,"interactive":true,"presenceSync":-1,"chatsSync":-1,"contactsSync":-1])
         guard let profile = response["profile"] as? Fields, let me = profile["contact"] as? Fields,
               let own = me["id"] as? Int, own != 0 else { throw WireError.malformed }
-        try SessionKey.set((response["token"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? token)
+        try storeLogin((response["token"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? token)
         account = own
         chats = [:]; names = [:]; messages = [:]; exhausted = []
         calls = []; callsIssue = false; loadingCalls = false
@@ -251,6 +275,7 @@ private enum SessionKey {
             if list.isEmpty { break }
             apply(page)
             marker = page["marker"] as? Int
+            if marker == cursor { break }
         }
         stage = .ready
     }
@@ -345,5 +370,39 @@ private enum SessionKey {
             content.sound = .default
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:UUID().uuidString, content:content, trigger:nil))
         }
+    }
+}
+
+extension MaxSession {
+    private var pushName: String { "push.\(account)" }
+    var hasPush: Bool { (try? SessionKey.get(pushName)) != nil }
+
+    func bindPush(_ binding: PushBinding?) async throws {
+        guard stage == .ready, account != 0 else { throw WireError.disconnected }
+        let name = pushName
+        let current = generation
+        let previous = try SessionKey.get(name)
+        guard let endpoint = binding?.endpoint ?? previous, previous == nil || binding == nil else { throw WireError.missing }
+        _ = try await request(22,["subscribe":binding != nil,"pushToken":endpoint,"secretKey":binding?.secret ?? "","publicKey":binding?.key ?? ""])
+        guard current == generation else { throw WireError.disconnected }
+        try SessionKey.set(binding?.endpoint,name)
+    }
+
+    func conference() async throws -> URL {
+        guard stage == .ready else { throw WireError.disconnected }
+        let current = generation
+        let id = UUID().uuidString.lowercased()
+        let created = try await request(76,["conversationId":id])
+        guard generation == current else { throw WireError.disconnected }
+        var link = created["joinLink"] as? String ?? ""
+        if link.isEmpty {
+            let result = try await request(84,["conversationId":created["conversationId"] as? String ?? id])
+            link = result["joinLink"] as? String ?? ""
+        }
+        guard current == generation,
+              let range = link.range(of:"^(?:https://max[.]ru/)?(?:joincall/)?[a-zA-Z0-9_-]{1,512}$",options:.regularExpression),
+              range == (link.startIndex..<link.endIndex), let token = link.split(separator:"/").last,
+              let url = URL(string:"https://max.ru/joincall/" + String(token)) else { throw WireError.malformed }
+        return url
     }
 }

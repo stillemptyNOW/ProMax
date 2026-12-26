@@ -2,16 +2,30 @@ import SwiftUI
 
 @main
 struct ProMaxApp: App {
+    @Environment(\.scenePhase) private var phase
     @StateObject private var session = MaxSession()
     @AppStorage("appearance") private var appearance = 0
     @State private var updates = Updates()
     var body: some Scene {
         WindowGroup {
-            TabView {
-                MaxHome().tabItem { Label("Чаты", systemImage: "bubble.left.and.bubble.right.fill") }
-                MaxDirectory().tabItem { Label("Контакты", systemImage: "person.crop.circle.fill") }
-                MaxCallLog().tabItem { Label("Звонки", systemImage: "phone.fill") }
-                Preferences().tabItem { Label("Настройки", systemImage: "gearshape.fill") }
+            Group {
+                if session.stage == .ready {
+                    TabView {
+                        MaxHome().tabItem { Label("Чаты", systemImage: "bubble.left.and.bubble.right.fill") }
+                        MaxDirectory().tabItem { Label("Контакты", systemImage: "person.crop.circle.fill") }
+                        MaxCallLog().tabItem { Label("Звонки", systemImage: "phone.fill") }
+                        Preferences().tabItem { Label("Настройки", systemImage: "gearshape.fill") }
+                    }
+                } else {
+                    Access()
+                        .task { if session.stage == .initial { await session.authenticate() } }
+                        .alert("ProMax",isPresented:Binding(get:{ session.issue != nil },set:{ if !$0 { session.issue = nil } })) {
+                            Button("Закрыть") { session.issue = nil }
+                        } message: { Text(session.issue ?? "") }
+                }
+            }
+            .onChange(of:phase) { _, value in
+                if value == .active && session.stage == .offline { Task { await session.authenticate() } }
             }
             .environmentObject(session)
             .task { if UserDefaults.standard.bool(forKey:"autoCheck") { await updates.check() } }
