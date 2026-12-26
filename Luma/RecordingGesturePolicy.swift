@@ -59,9 +59,16 @@ struct RecordingWaveform {
     }
     func bars(count: Int = 80) -> [Double] {
         guard count > 0, count <= 160, !samples.isEmpty else { return [] }
-        let n = min(count, samples.count)
-        return (0..<n).map { i in
-            samples[(i * samples.count / n)..<((i + 1) * samples.count / n)].max() ?? 0
+        let sampleCount: Int = samples.count
+        let barCount: Int = min(count, sampleCount)
+        var peaks: [Double] = []
+        peaks.reserveCapacity(barCount)
+        for i in 0..<barCount {
+            let start: Int = i * sampleCount / barCount
+            let end: Int = (i + 1) * sampleCount / barCount
+            let peak: Double = samples[start..<end].max() ?? 0.0
+            peaks.append(peak)
         }
+        return peaks
     }
 }
