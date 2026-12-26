@@ -43,7 +43,7 @@ private enum class SettingsPage(
     Profile("Мой профиль","Аккаунт MAX","ID дата регистрации",Icons.Default.Person,Color(0xff3d4d70)),
     Confirmations("Подтверждения","Первое сообщение, звонки","защита чаты и звонки безопасность",Icons.Default.Lock,Color(0xff285c96)),
     Notifications("Уведомления","Фоновое соединение, оповещения","звук фон доставка уведомлений",Icons.Default.Notifications,Color(0xff9d4540)),
-    Chats("Чаты","Приветственный стикер","приветствие сообщения",Icons.Default.Email,Color(0xff286b52)),
+    Chats("Чаты","Приветствие и прочтение","приветствие сообщения отметки прочтение приватность",Icons.Default.Email,Color(0xff286b52)),
     Appearance("Оформление","Тема, OLED Black","тёмная темная клавиатура",Icons.Default.Settings,Color(0xff564375)),
     Transfer("Настройки по ссылке","Экспорт и импорт","перенос данных настройки ссылка",Icons.Default.Share,Color(0xff366384)),
     Website("Сайт ProMax","Информация о проекте","проект",Icons.Default.Info,Color(0xff535765));
@@ -128,6 +128,16 @@ internal fun NativeSettingsHome(
                             onApply(NativeSettingsPatch(showGreeting=it)) {}
                         }
                         SettingsFootnote("Приветствие добавляется в черновик, не отправляется автоматически.")
+                        if (client.self > 0) {
+                            var receiptSettingError by remember(client.self) { mutableStateOf(false) }
+                            ProMaxSectionTitle("Приватность")
+                            ProMaxSettingToggle("Не отправлять отметки о прочтении",client.antiRead,
+                                !busy && !client.busy && client.stage == Stage.READY) {
+                                receiptSettingError = !client.changeAntiRead(it)
+                            }
+                            SettingsFootnote("Действует для этого аккаунта в ProMax. Не меняет настройки других клиентов MAX.")
+                            if (receiptSettingError) SettingsFootnote("Настройку не удалось сохранить. Отметки пока отключены; после перезапуска проверьте настройку.")
+                        }
                     }
                     SettingsPage.Appearance -> {
                         ProMaxSectionTitle("Тема")

@@ -48,6 +48,10 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     private var callsLoad by mutableStateOf(CallLoadGate())
     val callsBusy: Boolean get() = callsLoad.busy
     var callError by mutableStateOf(false)
+    private val readMarks = ReadReceiptGate()
+    private val receiptSettingsFailures = mutableSetOf<Long>()
+    var antiRead by mutableStateOf(true)
+        private set
     private var recovery:Job? = null
     private val vault = Vault(app, "session")
     private val resumeBarrier by lazy {
@@ -140,6 +144,8 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     private fun close() {
         generation++
         callsLoad = callsLoad.reset()
+        readMarks.reset()
+        antiRead = true
         socket?.cancel()
         socket = null
         pending.values.forEach { it.second.completeExceptionally(IllegalStateException()) }
@@ -320,6 +326,8 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
             openRoom = null; calls = emptyList(); callsLoad = callsLoad.reset(); callError = false; incoming = false
         }
         self = verifiedOwner
+        antiRead = receiptSettingsFailures.contains(verifiedOwner) ||
+            runCatching { prefs.getBoolean("antiRead.$verifiedOwner", false) }.getOrDefault(true)
         names = emptyMap(); rooms = emptyMap(); history.clear(); exhausted.clear()
         if (response.isNull("contacts")) {
             val contacts = runCatching { request(8,fields("contactsSync" to 0)) }.getOrNull()
@@ -413,6 +421,44 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
                 merge(id,batch)
             } catch (_:Exception) { if (generation == current) issue = "Не удалось загрузить историю." }
             finally { if (generation == current) fetching.remove(id) }
+        }
+    }
+
+    // This local opt-out belongs to the verified account, not to the app-wide
+    // profile or the server's own receipt visibility settings.
+    fun changeAntiRead(suppress: Boolean): Boolean {
+        if (offlineUi != null || stage != Stage.READY || busy || self <= 0L) return false
+        val owner = self
+        if (suppress) antiRead = true
+        val saved = runCatching { prefs.edit().putBoolean("antiRead.$owner", suppress).commit() }.getOrDefault(false)
+        if (saved) {
+            receiptSettingsFailures.remove(owner)
+            antiRead = suppress
+        } else {
+            // Keep receipts disabled on a storage failure, including reconnects.
+            receiptSettingsFailures.add(owner)
+            antiRead = true
+        }
+        return saved
+    }
+
+    suspend fun markVisible(target: ReadReceiptTarget, visible: () -> Boolean) {
+        val current = generation
+        fun permitted(): Boolean {
+            if (offlineUi != null || stage != Stage.READY || busy || antiRead || generation != current ||
+                target.owner != self || openRoom != target.chat || !rooms.containsKey(target.chat)) return false
+            val row = history[target.chat]?.firstOrNull { it.id == target.rowKey } ?: return false
+            return readReceiptTarget(self, target.chat, row.id, row.sender, row.time, row.fire) == target && visible()
+        }
+        try {
+            readMarks.submit(target, current, ::permitted) { read ->
+                val response = request(CHAT_READ_OPCODE, JSONObject(read.wireFields()))
+                response.isNull("error") && current == generation && self == read.owner && stage == Stage.READY
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // No local acknowledgement: another genuine view can retry the mark.
         }
     }
 

@@ -57,6 +57,11 @@ class MainActivity : ComponentActivity() {
     private var privacyAccessibilityTarget: View? = null
     private var previousAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
 
+    // A resumed lifecycle alone is insufficient while our privacy snapshot
+    // cover or another window is in front of this conversation.
+    internal fun canSendVisibleReadReceipt(): Boolean =
+        privacyResumed && privacyCover == null && hasWindowFocus()
+
     override fun onResume() {
         super.onResume()
         privacyResumed = true

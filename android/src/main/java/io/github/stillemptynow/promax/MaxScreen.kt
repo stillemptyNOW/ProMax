@@ -8,6 +8,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -22,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -31,6 +33,7 @@ import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
 import java.text.DateFormat
 import java.util.Date
 
@@ -59,7 +62,7 @@ import java.util.Date
     }
     val room = client.openRoom?.let { client.rooms[it] }
     if (room != null && client.stage == Stage.READY) {
-        Conversation(client,room,protect,greet) { client.openRoom = null }
+        key(client.self,room.id) { Conversation(client,room,protect,greet) { client.openRoom = null } }
         return
     }
     if (client.stage == Stage.READY) Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -161,6 +164,17 @@ import java.util.Date
     }
 }
 
+private fun receiptActivity(start: android.content.Context): MainActivity? {
+    var context = start
+    while (context is android.content.ContextWrapper) {
+        if (context is MainActivity) return context
+        val base = context.baseContext
+        if (context === base) return null
+        context = base
+    }
+    return context as? MainActivity
+}
+
 @Composable private fun ColumnScope.Conversation(client:MaxClient,room:Room,protect:Boolean,greet:Boolean,exit:()->Unit) {
     val scope = rememberCoroutineScope()
     var draft by remember(room.id) { mutableStateOf("") }
@@ -221,6 +235,36 @@ import java.util.Date
     var sending by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
     val rows = client.history[room.id].orEmpty()
+    val listState = rememberLazyListState()
+    val receiptHost = remember(context) { receiptActivity(context) }
+    val receiptRows = rememberUpdatedState(remember(rows) { rows.associateBy { it.id } })
+    val receiptViewAllowed = LocalWindowInfo.current.isWindowFocused && !client.antiRead &&
+        client.stage == Stage.READY && !client.incoming && client.issue == null &&
+        !searching && query.isBlank() && results == null && !running && !sending && !confirm &&
+        !showProfile && queue == null && !options && !emojiMenu && !recording.busy
+    val currentReceiptViewAllowed = rememberUpdatedState(receiptViewAllowed)
+    fun visibleReceiptRows(): List<Line> {
+        val layout = listState.layoutInfo
+        return layout.visibleItemsInfo.mapNotNull { item ->
+            if (!readReceiptVisible(item.offset, item.size, layout.viewportStartOffset, layout.viewportEndOffset))
+                null
+            else (item.key as? String)?.let { receiptRows.value[it] }
+        }
+    }
+    LaunchedEffect(room.id,owner,receiptViewAllowed) {
+        if (!receiptViewAllowed) return@LaunchedEffect
+        snapshotFlow {
+            visibleReceiptRows().mapNotNull { row ->
+                readReceiptTarget(owner,room.id,row.id,row.sender,row.time,row.fire)
+            }.maxWithOrNull(compareBy<ReadReceiptTarget>({ it.mark },{ it.messageId }))
+        }.collect { target ->
+            if (target != null) client.markVisible(target) {
+                currentReceiptViewAllowed.value &&
+                    receiptHost?.canSendVisibleReadReceipt() == true &&
+                    visibleReceiptRows().any { it.id == target.rowKey }
+            }
+        }
+    }
     val bubble = RoundedCornerShape(14.dp)
 
     val clock = remember { java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()) }
@@ -289,7 +333,7 @@ import java.util.Date
                 else -> ProMaxState("История пока недоступна","Попробуйте повторить загрузку.",
                     Modifier.align(Alignment.Center),action="Повторить загрузку",onAction={ client.load(room.id) })
             }
-        } else LazyColumn(Modifier.fillMaxSize(),reverseLayout=true,
+        } else LazyColumn(Modifier.fillMaxSize(),state=listState,reverseLayout=true,
             verticalArrangement=Arrangement.spacedBy(4.dp,Alignment.Bottom),contentPadding=PaddingValues(vertical=4.dp)) {
             if (design != null) item(key="demo-visual-${design.scene}") { design.Content() }
             items(visibleRows.asReversed(),key={it.id}) { row ->
