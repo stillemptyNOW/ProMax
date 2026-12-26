@@ -77,6 +77,13 @@ enum ScreenshotFixture {
     // Fictional, everyday messages; enough history to exercise the intrinsic
     // bubble layout, grouped tails, quote author and both server receipt states.
     private static let rows: [Fields] = [
+        // Extra fictional history fills the viewport, so a genuine
+        // translucent navigation surface can show scrolled content beneath it.
+        ["id":96,"time":time-390000,"sender":2,"text":"Всё в силе на сегодня?"],
+        ["id":97,"time":time-345000,"sender":1,"text":"Да, давай как договорились."],
+        ["id":98,"time":time-300000,"sender":2,"text":"Отлично :)"],
+        ["id":99,"time":time-220000,"sender":2,"text":"Я буду дома."],
+        ["id":100,"time":time-170000,"sender":1,"text":"Напишу, когда поеду."],
         ["id":101,"time":time,"sender":2,"text":"Привет! Ты уже вышел?"],
         ["id":102,"time":time+30000,"sender":1,"text":"Привет :)"],
         ["id":103,"time":time+40000,"sender":1,"text":"Да, еду"],

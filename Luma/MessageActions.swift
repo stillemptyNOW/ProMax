@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // Only adjacent displayed messages from the same sender are grouped. Avoid
 // joining across midnight, a large time gap, or missing sender information.
@@ -66,6 +67,43 @@ private struct OutlineBubbleShape: Shape {
     }
 }
 
+// Rasterize a tiny vector path at the device scale once for each state so
+// the two checks overlap cleanly even when appended inside a wrapped Text.
+// It encodes only the existing server-verified receipt status.
+@MainActor private enum ReceiptCheckGlyph {
+    private static func make(read:Bool) -> UIImage {
+        let size = CGSize(width:read ? 15 : 10,height:10)
+        let format = UIGraphicsImageRendererFormat.default()
+        format.opaque = false
+        return UIGraphicsImageRenderer(size:size,format:format).image { context in
+            let c = context.cgContext
+            c.setStrokeColor(UIColor.white.cgColor)
+            c.setLineWidth(1.35)
+            c.setLineCap(.round)
+            c.setLineJoin(.round)
+            c.move(to:CGPoint(x:1,y:5.7))
+            c.addLine(to:CGPoint(x:3.7,y:8.3))
+            c.addLine(to:CGPoint(x:9.1,y:1.9))
+            if read {
+                c.move(to:CGPoint(x:5.9,y:6.7))
+                c.addLine(to:CGPoint(x:7.6,y:8.3))
+                c.addLine(to:CGPoint(x:13.9,y:1.9))
+            }
+            c.strokePath()
+        }.withRenderingMode(.alwaysTemplate)
+    }
+
+    private static let sentImage = make(read:false)
+    private static let readImage = make(read:true)
+
+    static func text(_ status:MaxReadReceiptPolicy.Status,color:Color) -> Text {
+        let image = status == .read ? readImage : sentImage
+        return Text(Image(uiImage:image).renderingMode(.template))
+            .foregroundColor(color)
+            .baselineOffset(0.3)
+    }
+}
+
 struct ConversationBubble: View {
     @EnvironmentObject var session: MaxSession
     @Environment(\.proMaxAppearance) private var appearance
@@ -102,15 +140,12 @@ struct ConversationBubble: View {
         case nil: return ""
         }
     }
-    private var receiptSymbol: String {
-        switch receipt {
-        case .read: return "✓✓"
-        case .sent: return "✓"
-        case nil: return ""
-        }
-    }
     private var receiptColor: Color {
-        receipt == .read ? quoteAccent : Color.white.opacity(0.65)
+        receipt == .read ? Color.white : Color(white:0.76)
+    }
+    private var quoteTint: Color {
+        guard let sender=item.quoteSender else { return Color(white:0.82) }
+        return sender == session.account ? Color.white.opacity(0.88) : quoteAccent
     }
     private var timeString: String {
         OutlineBubbleGrouping.messageDate(item.time)?.formatted(date:.omitted,time:.shortened) ?? ""
@@ -154,10 +189,13 @@ struct ConversationBubble: View {
                     }.frame(maxWidth:maxBubbleWidth,alignment:own ? .trailing : .leading)
                 } else { standardBubble }
             }.contextMenu { actions }
+                // Identify the actual bubble bounds, not its spacer row.
+                // Keep child receipt and media accessibility elements.
+                .accessibilityElement(children:.contain)
+                .accessibilityIdentifier("message-\(item.id)")
             if !own { Spacer(minLength:oled ? 26 : 38) }
         }
         .padding(.top,oled && !joinsPrevious ? 2 : 0)
-        .accessibilityIdentifier("message-\(item.id)")
         .onAppear { overrideText = try? SessionKey.get(storage) }
         .alert(local ? "Изменить только на iPhone" : "Изменить в MAX",isPresented:$editing) {
             TextField("Текст",text:$draft)
@@ -181,6 +219,9 @@ struct ConversationBubble: View {
     @ViewBuilder private var linkPreview: some View {
         if let link {
             LinkCard(url:link).id(link).foregroundStyle(.primary).disabled(ScreenshotFixture.active)
+                .accessibilityElement(children:.contain)
+                .accessibilityLabel(Text(link.host ?? link.absoluteString))
+                .accessibilityIdentifier("message-link-\(item.id)")
         }
     }
 
@@ -203,8 +244,8 @@ struct ConversationBubble: View {
                 if let date = OutlineBubbleGrouping.messageDate(item.time) {
                     Text(date,style:.time).opacity(own ? 1 : 0.7)
                 }
-                if receipt != nil {
-                    Text(receiptSymbol).font(.caption2.weight(.semibold))
+                if let receipt {
+                    ReceiptCheckGlyph.text(receipt,color:.white)
                         .accessibilityLabel(Text(receiptDescription))
                 }
             }.font(.caption2)
@@ -248,7 +289,7 @@ struct ConversationBubble: View {
         .foregroundStyle(Color.white)
         .background { shape.fill(ProMaxOLEDPalette.canvas) }
         .overlay {
-            shape.stroke(Color.white.opacity(own ? 0.52 : 0.40),lineWidth:0.8)
+            shape.stroke(Color.white.opacity(own ? 0.88 : 0.80),lineWidth:0.55)
                 .allowsHitTesting(false)
         }
         .contentShape(shape)
@@ -256,20 +297,20 @@ struct ConversationBubble: View {
 
     private func quoteBlock(_ quote:String) -> some View {
         VStack(alignment:.leading,spacing:2) {
-            if let quoteAuthor { Text(quoteAuthor).font(.caption.weight(.semibold)).foregroundStyle(quoteAccent) }
-            Text(quote).font(.caption).lineLimit(2).foregroundStyle(Color.white.opacity(0.80))
+            if let quoteAuthor { Text(quoteAuthor).font(.caption.weight(.semibold)).foregroundStyle(quoteTint) }
+            Text(quote).font(.caption).lineLimit(2).foregroundStyle(Color.white.opacity(0.88))
         }
         .padding(.leading,10).padding(.trailing,7).padding(.vertical,4)
-        .background(quoteAccent.opacity(0.07),in:RoundedRectangle(cornerRadius:6))
+        .background(quoteTint.opacity(0.11),in:RoundedRectangle(cornerRadius:6))
         .overlay(alignment:.leading) {
-            Capsule().fill(quoteAccent).frame(width:2).padding(.vertical,3).offset(x:2)
+            Capsule().fill(quoteTint).frame(width:2.5).padding(.vertical,3).offset(x:2)
         }
     }
 
     private var metadataText: Text {
-        let time = Text(timeString).font(.caption2).foregroundColor(Color.white.opacity(0.60))
-        if receipt != nil {
-            return time + Text("\u{00A0}" + receiptSymbol).font(.caption2.weight(.medium)).foregroundColor(receiptColor)
+        let time = Text(timeString).font(.caption2).foregroundColor(Color(white:0.59))
+        if let receipt {
+            return time + Text("\u{00A0}") + ReceiptCheckGlyph.text(receipt,color:receiptColor)
         }
         return time
     }

@@ -16,8 +16,21 @@ struct MaxContactMetadataRows: View {
                 }
                 .foregroundStyle(.primary)
             }.accessibilityLabel("Скопировать ID MAX \(id)")
+                .accessibilityIdentifier("profile-id-copy")
             if let registeredAt {
-                LabeledContent("Дата регистрации", value: registeredAt.formatted(date: .numeric, time: .omitted))
+                let date = registeredAt.formatted(date:.numeric,time:.omitted)
+                HStack(alignment:.firstTextBaseline,spacing:10) {
+                    Text("Дата регистрации")
+                        .fixedSize(horizontal:false,vertical:true)
+                    Spacer(minLength:4)
+                    Text(date).monospacedDigit().foregroundStyle(.secondary)
+                        .fixedSize(horizontal:false,vertical:true)
+                }
+                // Expose the real server date as a labelled, readable value.
+                .accessibilityElement(children:.ignore)
+                .accessibilityLabel(Text("Дата регистрации"))
+                .accessibilityValue(Text(date))
+                .accessibilityIdentifier("profile-registration-date")
             }
         }
     }

@@ -134,6 +134,18 @@ struct RichDemoMediaCard: View {
         }
     }
 
+    private var captureLabel: String {
+        switch kind {
+        case .photo: return "Иллюстрация гор и озера"
+        case .voice: return "Голосовое сообщение"
+        case .sticker: return "Стикер лисы"
+        case .video: return "Видеокружок"
+        case .file: return "Планы_на_неделю.pdf"
+        case .missedCall: return "Пропущенный звонок"
+        case .consent: return "Запрос E2EE"
+        }
+    }
+
     var body: some View {
         Group {
             switch kind {
@@ -150,6 +162,7 @@ struct RichDemoMediaCard: View {
             }
         }
         .accessibilityElement(children:.contain)
+        .accessibilityLabel(Text(captureLabel))
         .accessibilityIdentifier(captureIdentifier)
     }
 
@@ -195,7 +208,7 @@ struct RichDemoMediaCard: View {
                 .foregroundStyle(Color.black).frame(width:36,height:36).background(Color.white,in:Circle())
             VStack(alignment:.leading,spacing:3) {
                 Text("Планы_на_неделю.pdf").font(.subheadline.weight(.semibold))
-                    .lineLimit(1).truncationMode(.middle)
+                    .lineLimit(2).fixedSize(horizontal:false,vertical:true)
                 Text("PDF · 128 КБ").font(.caption2).foregroundStyle(.secondary)
             }
         }.padding(.vertical,3)

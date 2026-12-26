@@ -116,21 +116,49 @@ private struct ContactInitialAvatar: View {
     }
 }
 
+private enum ConversationControlPalette {
+    // OLED remains pure black; controls have their own readable graphite
+    // surface instead of disappearing into the conversation background.
+    static let fill = Color(red:0.15,green:0.15,blue:0.16)
+    static let border = Color(red:0.27,green:0.27,blue:0.29)
+    static let secondaryIcon = Color(white:0.72)
+    static let glassStroke = LinearGradient(
+        colors:[Color.white.opacity(0.28),Color.white.opacity(0.10)],
+        startPoint:.topLeading,endPoint:.bottomTrailing)
+}
+
 private struct ConversationHeaderTitle: View {
     @Environment(\.proMaxAppearance) private var appearance
     let name: String
     var body: some View {
         VStack(spacing:1) {
-            Text(name).font(.subheadline.weight(.semibold))
+            Text(name).font(.headline.weight(.semibold))
+                .foregroundStyle(appearance == .oled ? Color.white : Color.primary)
                 .lineLimit(1).truncationMode(.tail).minimumScaleFactor(0.8)
             #if DEBUG && targetEnvironment(simulator)
             if ScreenshotFixture.active {
-                Text("Тестовая сцена").font(.caption2).foregroundStyle(.secondary)
+                Text("Тестовая сцена").font(.caption2)
+                    .foregroundStyle(appearance == .oled ? Color(white:0.70) : Color.secondary)
             }
             #endif
         }
-        .padding(.horizontal,13).padding(.vertical,4)
-        .background(appearance == .oled ? Color.white.opacity(0.065) : Color.primary.opacity(0.055),in:Capsule())
+        .padding(.horizontal,12).padding(.vertical,3)
+        .frame(minWidth:128,idealWidth:200,maxWidth:216,minHeight:42)
+        .background {
+            if appearance == .oled {
+                ZStack {
+                    Capsule().fill(.ultraThinMaterial)
+                    Capsule().fill(ConversationControlPalette.fill.opacity(0.48))
+                }
+            } else {
+                Capsule().fill(Color.primary.opacity(0.055))
+            }
+        }
+        .overlay {
+            if appearance == .oled {
+                Capsule().strokeBorder(ConversationControlPalette.glassStroke,lineWidth:0.7).allowsHitTesting(false)
+            }
+        }
         .accessibilityElement(children:.combine)
         .accessibilityLabel(Text(name))
         .accessibilityAddTraits(.isHeader)
@@ -139,17 +167,47 @@ private struct ConversationHeaderTitle: View {
 }
 
 private struct ConversationHeaderAvatar: View {
+    @Environment(\.proMaxAppearance) private var appearance
     let name:String
     private var initials:String { ContactDisplayInitials.make(name) }
     var body: some View {
-        // The native toolbar already supplies the surrounding glass button
-        // and hit target. A second stroked circle created the double capsule.
         Group {
             if initials.isEmpty { Image(systemName:"person.fill").font(.subheadline.weight(.medium)) }
             else { Text(initials).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75) }
         }
-        .foregroundStyle(Color.primary)
-        .frame(width:24,height:24)
+        .foregroundStyle(appearance == .oled ? Color.white : Color.primary)
+        .frame(width:appearance == .oled ? 40 : 24,height:appearance == .oled ? 40 : 24)
+        .background {
+            if appearance == .oled {
+                ZStack {
+                    Circle().fill(.ultraThinMaterial)
+                    Circle().fill(ConversationControlPalette.fill.opacity(0.48))
+                }
+            }
+        }
+        .overlay {
+            if appearance == .oled { Circle().strokeBorder(ConversationControlPalette.glassStroke,lineWidth:0.7).allowsHitTesting(false) }
+        }
+        .contentShape(Circle())
+    }
+}
+
+// A neutral outlined sticker/emoji chooser glyph; the menu still contains
+// only the actual supported emoji actions, not a fictional sticker service.
+private struct ComposerEmojiGlyph: Shape {
+    func path(in rect:CGRect) -> Path {
+        let w=rect.width, h=rect.height
+        var p=Path()
+        p.move(to:CGPoint(x:w*0.50,y:h*0.07))
+        p.addCurve(to:CGPoint(x:w*0.92,y:h*0.48),control1:CGPoint(x:w*0.78,y:h*0.07),control2:CGPoint(x:w*0.92,y:h*0.25))
+        p.addQuadCurve(to:CGPoint(x:w*0.80,y:h*0.76),control:CGPoint(x:w*0.92,y:h*0.66))
+        p.addLine(to:CGPoint(x:w*0.55,y:h*0.91))
+        p.addQuadCurve(to:CGPoint(x:w*0.08,y:h*0.50),control:CGPoint(x:w*0.08,y:h*0.94))
+        p.addQuadCurve(to:CGPoint(x:w*0.50,y:h*0.07),control:CGPoint(x:w*0.08,y:h*0.07))
+        p.closeSubpath()
+        p.move(to:CGPoint(x:w*0.55,y:h*0.91))
+        p.addQuadCurve(to:CGPoint(x:w*0.80,y:h*0.76),control:CGPoint(x:w*0.49,y:h*0.65))
+        return p
     }
 }
 
@@ -245,7 +303,8 @@ struct MaxConversation: View {
                         .font(.caption2).foregroundStyle(.orange).padding(.horizontal,12)
                 }
                 composer
-            }.accessibilityIdentifier("conversation-composer").proMaxCanvas()
+            // The layout container must not displace its interactive child IDs.
+            }.proMaxCanvas()
         }
         .onChange(of:search) { _,_ in
             queryID = UUID()
@@ -259,24 +318,27 @@ struct MaxConversation: View {
         // editor role previously shifted the capsule to the leading edge.
         // Keep the system back button and interactive pop gesture.
         .toolbar {
-            ToolbarItem(placement:.principal) {
-                ConversationHeaderTitle(name:chat.title)
-            }
-            ToolbarItem(placement:.topBarTrailing) {
-                if let peer = chat.peer {
-                    let name = session.names[peer] ?? chat.title
-                    NavigationLink { MaxContactProfile(id:peer,knownName:name,showChat:false) } label: {
-                        ConversationHeaderAvatar(name:name)
-                    }
-                    .accessibilityLabel(Text("Профиль пользователя " + name))
-                    .accessibilityIdentifier("conversation-contact-profile")
-                } else {
-                    ConversationHeaderAvatar(name:chat.title).accessibilityHidden(true)
+            if #available(iOS 26.0,*),appearance == .oled {
+                ToolbarItem(placement:.principal) {
+                    ConversationHeaderTitle(name:chat.title)
+                }.sharedBackgroundVisibility(.hidden)
+                ToolbarItem(placement:.topBarTrailing) {
+                    conversationProfileControl
+                }.sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement:.principal) {
+                    ConversationHeaderTitle(name:chat.title)
+                }
+                ToolbarItem(placement:.topBarTrailing) {
+                    conversationProfileControl
                 }
             }
         }
         .searchable(text:$search,prompt:"Поиск по чату · Enter для MAX")
-        .toolbar(.hidden,for:.tabBar).proMaxBars()
+        .toolbar(.hidden,for:.tabBar)
+        // The scroll surface can underlap the real material header. Do not
+        // paint an opaque OLED navigation-bar slab behind its three controls.
+        .toolbarBackground(appearance == .oled ? .hidden : .automatic,for:.navigationBar)
         .sheet(isPresented:$delayedList) { DelayedList(chat:chat.id).proMaxPresentation() }
         .onAppear {
             let key = "draft.\(session.account).\(chat.id)"
@@ -338,20 +400,38 @@ struct MaxConversation: View {
             }
         } label: { composerIcon("paperclip", filled:false) }
         .disabled(sending || recording.busy).accessibilityLabel("Вложения и параметры сообщения")
+        .accessibilityIdentifier("composer-attachments")
+    }
+
+    @ViewBuilder private var conversationProfileControl: some View {
+        if let peer = chat.peer {
+            let name = session.names[peer] ?? chat.title
+            NavigationLink { MaxContactProfile(id:peer,knownName:name,showChat:false) } label: {
+                ConversationHeaderAvatar(name:name)
+            }
+            .accessibilityLabel(Text("Профиль пользователя " + name))
+            .accessibilityIdentifier("conversation-contact-profile")
+        } else {
+            ConversationHeaderAvatar(name:chat.title).accessibilityHidden(true)
+        }
     }
 
     private var composerFill: Color {
-        appearance == .oled ? ProMaxOLEDPalette.elevated : Color(uiColor:.secondarySystemBackground)
+        appearance == .oled ? ConversationControlPalette.fill : Color(uiColor:.secondarySystemBackground)
     }
     private var composerBorder: Color {
-        appearance == .oled ? ProMaxOLEDPalette.controlOutline : Color.secondary.opacity(0.35)
+        appearance == .oled ? ConversationControlPalette.border : Color.secondary.opacity(0.35)
+    }
+
+    private var composerPrompt: Text {
+        Text("Сообщение").foregroundColor(appearance == .oled ? Color(white:0.60) : Color.secondary)
     }
     private func composerIcon(_ symbol:String, filled:Bool) -> some View {
         Image(systemName:symbol).font(.system(size:20,weight:.medium))
-            .foregroundStyle(filled ? Color.white : Color.primary)
+            .foregroundStyle(filled || appearance == .oled ? Color.white : Color.primary)
             .frame(width:44,height:44)
             .background(filled ? Color.accentColor : composerFill,in:Circle())
-            .overlay(Circle().strokeBorder(composerBorder,lineWidth:filled ? 0 : 1))
+            .overlay(Circle().strokeBorder(composerBorder,lineWidth:filled ? 0 : 0.8))
             .contentShape(Circle())
     }
     private var composer: some View {
@@ -359,20 +439,24 @@ struct MaxConversation: View {
         return HStack(alignment:.bottom,spacing:8) {
             options
             HStack(alignment:.bottom,spacing:4) {
-                TextField("Сообщение",text:$text,axis:.vertical)
-                    .accessibilityIdentifier("composer-input")
+                TextField("Сообщение",text:$text,prompt:composerPrompt,axis:.vertical)
                     .lineLimit(1...6).padding(.leading,14).padding(.vertical,10)
                     .disabled(sending || recording.busy)
+                    .accessibilityLabel("Сообщение")
+                    .accessibilityIdentifier("composer-input")
                 Menu {
                     ForEach(["😀","😂","❤️","👍","🔥","😢","🎉","👋"],id:\.self) { emoji in
                         Button(emoji) { text += emoji }
                     }
                 } label: {
-                    Image(systemName:"face.smiling").font(.system(size:21))
-                        .foregroundStyle(.secondary).frame(width:44,height:44)
+                    ComposerEmojiGlyph().stroke(appearance == .oled ? ConversationControlPalette.secondaryIcon : Color.secondary,
+                                                style:StrokeStyle(lineWidth:1.55,lineCap:.round,lineJoin:.round))
+                        .frame(width:21,height:21)
+                        .frame(width:44,height:44)
+                        .contentShape(Rectangle())
                 }.disabled(sending || recording.busy).accessibilityLabel("Добавить эмодзи")
-            }.frame(minHeight:44).background(composerFill,in:RoundedRectangle(cornerRadius:23))
-                .overlay(RoundedRectangle(cornerRadius:23).strokeBorder(composerBorder,lineWidth:1))
+            }.frame(minHeight:46).background(composerFill,in:RoundedRectangle(cornerRadius:23))
+                .overlay(RoundedRectangle(cornerRadius:23).strokeBorder(composerBorder,lineWidth:0.8))
             if hasText {
                 Button {
                     if sendUnconfirmed || planning || (protect && rows.isEmpty) { confirm = true } else { submit() }
