@@ -21,6 +21,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -500,6 +504,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
         val displayed = local ?: item.text
         val rendered = MessageFormat(displayed,if (local == null) item.spans else org.json.JSONArray()).render()
         val timestamp = item.time.takeIf { it in 1L..253_402_300_799_999L }?.let { clock.format(Date(it)) }
+        val delivery = if (own && local == null) client.delivery(chat, item) else null
         val stamp = listOfNotNull("Локально".takeIf { local != null },timestamp).joinToString(" · ")
         val hasAddress = remember(displayed) { android.util.Patterns.WEB_URL.matcher(displayed).find() }
         val inline = outlined && item.quote == null && !hasAddress && reaction.isBlank()
@@ -520,7 +525,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
                     fontSize=12.sp,overflow=TextOverflow.Ellipsis)
             }
             if (inline) {
-                OledTextAndTime(rendered,stamp,allowInline=!displayed.contains('\n'))
+                OledTextAndTime(rendered,stamp,delivery,allowInline=!displayed.contains('\n'))
             } else {
                 Text(rendered,color=Color(0xfff3f3f7),fontSize=15.sp,lineHeight=20.sp)
                 AddressCard(displayed)
@@ -531,13 +536,13 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
                             if (reaction.isNotBlank()) Text(reaction,Modifier.background(ProMaxPalette.oledQuote,RoundedCornerShape(10.dp))
                                 .border(1.dp,ProMaxPalette.oledMessageOutline,RoundedCornerShape(10.dp))
                                 .padding(horizontal=6.dp,vertical=2.dp),fontSize=12.sp)
-                            if (stamp.isNotBlank()) Text(stamp,fontSize=11.sp,color=ProMaxPalette.oledMetadata)
+                            if (stamp.isNotBlank()) MessageStamp(stamp, delivery, ProMaxPalette.oledMetadata)
                         }
                     }
                 } else {
                     val metadata = listOfNotNull(reaction.takeIf { it.isNotBlank() },stamp.takeIf { it.isNotBlank() }).joinToString(" · ")
-                    if (metadata.isNotBlank()) Text(metadata,Modifier.align(Alignment.End),fontSize=11.sp,
-                        color=if (own) Color(0xffe5e5e5) else MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (metadata.isNotBlank()) MessageStamp(metadata, delivery,
+                        if (own) Color(0xffe5e5e5) else MaterialTheme.colorScheme.onSurfaceVariant, Modifier.align(Alignment.End))
                 }
             }
         }
@@ -571,17 +576,41 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
         }) { Text("Сохранить") } },dismissButton={TextButton(onClick={edit=false}) {Text("Отмена")}})
 }
 
+@Composable
+private fun MessageStamp(text: String, delivery: Delivery?, color: Color, modifier: Modifier = Modifier) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(text, fontSize = 11.sp, color = color)
+        if (delivery != null) {
+            val read = delivery == Delivery.READ
+            Canvas(Modifier.size(if (read) 16.dp else 12.dp, 11.dp).semantics {
+                contentDescription = if (read) "Прочитано собеседником" else "Отправлено, подтверждено MAX"
+            }) {
+                fun segment(x: Float, y: Float, endX: Float, endY: Float) {
+                    drawLine(Color.White, Offset(x.dp.toPx(), y.dp.toPx()), Offset(endX.dp.toPx(), endY.dp.toPx()),
+                        strokeWidth = 1.45.dp.toPx(), cap = StrokeCap.Round)
+                }
+                segment(1f, 5.5f, 4f, 8.5f)
+                segment(4f, 8.5f, 10.5f, 2f)
+                if (read) {
+                    segment(7f, 7f, 8.5f, 8.5f)
+                    segment(8.5f, 8.5f, 15f, 2f)
+                }
+            }
+        }
+    }
+}
+
 // Plain OLED messages place their actual time beside a single line only when
 // both measured widths fit. Multiline or narrow layouts fall back to bottom-right.
 @Composable
-private fun OledTextAndTime(text:AnnotatedString,stamp:String,allowInline:Boolean) {
+private fun OledTextAndTime(text:AnnotatedString,stamp:String,delivery:Delivery?,allowInline:Boolean) {
     if (stamp.isBlank()) {
         Text(text,color=Color(0xfff3f3f7),fontSize=15.sp,lineHeight=20.sp)
         return
     }
     Layout(content={
         Text(text,color=Color(0xfff3f3f7),fontSize=15.sp,lineHeight=20.sp)
-        Text(stamp,color=ProMaxPalette.oledMetadata,fontSize=11.sp)
+        MessageStamp(stamp, delivery, ProMaxPalette.oledMetadata)
     }) { measurables,constraints ->
         val loose = constraints.copy(minWidth=0,minHeight=0)
         val message = measurables[0].measure(loose)

@@ -22,7 +22,8 @@ import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 internal data class CallRecord(val peer:Long,val status:String,val time:Long)
-internal data class Line(val id:String,val sender:Long,val time:Long,val text:String,val quote:String?,val editable:Boolean,val spans:JSONArray,val fire:Long)
+internal data class Line(val id:String,val sender:Long,val time:Long,val text:String,val quote:String?,val editable:Boolean,val spans:JSONArray,val fire:Long,
+                         val confirmed:ReceiptScope? = null)
 internal enum class Stage { PHONE, CODE, PASSWORD, SYNC, READY, OFFLINE }
 private fun fields(vararg pairs: Pair<String,Any>) = JSONObject().apply { pairs.forEach { put(it.first,it.second) } }
 private fun JSONArray?.objects() = if (this==null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
@@ -315,11 +316,12 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
 
     private suspend fun login(token:String, fresh:Boolean) {
         stage = Stage.SYNC
+        val current = generation
         val response = request(19,fields("token" to token,"interactive" to true,"chatsSync" to -1,"contactsSync" to -1,"presenceSync" to -1))
-        val verifiedOwner = response.getJSONObject("profile").getJSONObject("contact").getLong("id")
+        check(current == generation)
+        val verifiedOwner = checkNotNull(response.getJSONObject("profile").getJSONObject("contact").wireLong("id"))
         check(verifiedOwner > 0L)
         val updated = (response.opt("token") as? String)?.takeIf { it.isNotBlank() } ?: token
-        val current = generation
         withContext(Dispatchers.IO) { logoutGate.acceptVerified(updated,fresh) }
         check(generation == current)
         if (self != verifiedOwner) {
@@ -340,6 +342,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         while (marker > 0) {
             check(seen.size < 200 && seen.add(marker))
             val page = request(53,fields("marker" to marker,"count" to 50))
+            check(current == generation)
             if (page.getJSONArray("chats").length() == 0) break
             applyPage(page)
             val next = page.optLong("marker")
@@ -384,19 +387,24 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         names = people
         val result = rooms.toMutableMap()
         for (item in page.optJSONArray("chats").objects()) {
-            if (!item.has("id")) continue
-            val id = item.optLong("id")
-            result[id] = mergeRoom(result[id], item, people, self, live)
+            val id = item.wireLong("id") ?: continue
+            result[id] = mergeRoom(result[id], item, people, self, live, generation)
         }
         rooms = result
     }
 
-    private fun line(item:JSONObject):Line? {
+    fun delivery(chat: Long, row: Line): Delivery? {
+        if (stage != Stage.READY || offlineUi != null || row.sender != self || row.fire != 0L) return null
+        val room = rooms[chat] ?: return null
+        return ReceiptScope(self, generation, chat).delivery(row.confirmed, row.time, room.receipt)
+    }
+
+    private fun line(item:JSONObject, confirmed: ReceiptScope? = null):Line? {
         if (item.isNull("id") || item.isNull("time")) return null
         return Line(item.optString("id"),item.optLong("sender"),item.optLong("time"),item.optString("text").ifBlank { "Вложение или событие" },
             item.optJSONObject("link")?.optJSONObject("message")?.optString("text"),
             !item.isNull("text") && (item.optJSONArray("attaches")?.length() ?: 0)==0 && (item.optJSONArray("elements")?.length() ?: 0)==0,
-            item.optJSONArray("elements") ?: JSONArray(),item.optJSONObject("delayedAttributes")?.optLong("timeToFire") ?: 0L)
+            item.optJSONArray("elements") ?: JSONArray(),item.optJSONObject("delayedAttributes")?.optLong("timeToFire") ?: 0L, confirmed)
     }
 
     private fun merge(id:Long, rows:List<Line>) {
@@ -416,7 +424,8 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
                 val from = if (older) history[id]?.firstOrNull()?.time ?: System.currentTimeMillis() else System.currentTimeMillis()+60000
                 val result = request(49,fields("chatId" to id,"from" to from,"backward" to 50,"forward" to 0,"getMessages" to true))
                 if (generation != current) return@launch
-                val batch = result.getJSONArray("messages").objects().mapNotNull { line(it) }
+                val scope = ReceiptScope(self, current, id)
+                val batch = result.getJSONArray("messages").objects().mapNotNull { line(it, scope.confirmed(it, result)) }
                 if (batch.size < 50 || (older && batch.none { it.time < from })) exhausted[id] = true
                 merge(id,batch)
             } catch (_:Exception) { if (generation == current) issue = "Не удалось загрузить историю." }
@@ -490,7 +499,12 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         val current = generation
         val data = request(73,fields("chatId" to id,"query" to term,"count" to 50))
         check(generation == current)
-        return data.getJSONArray("result").objects().mapNotNull { line(it.optJSONObject("message") ?: it) }
+        check(!data.has("error") && (!data.has("chatId") || data.wireLong("chatId") == id))
+        val scope = ReceiptScope(self, current, id)
+        return data.getJSONArray("result").objects().mapNotNull {
+            val row = it.optJSONObject("message") ?: it
+            line(row, scope.confirmed(row, it))
+        }
             .distinctBy { it.id }.sortedBy { it.time }
     }
 
@@ -530,12 +544,19 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
             if (reply != null) body.put("link",fields("type" to "REPLY","chatId" to id,"messageId" to reply.id.toLong()))
             val result = request(64,fields("chatId" to id,"message" to body,"notify" to !quiet))
             if (generation != current) return false
-            val item = line(result.optJSONObject("message") ?: result)
+            val row = result.optJSONObject("message") ?: result
+            val proof = if (fire == null) ReceiptScope(self, current, id).confirmed(row, result, body.getLong("cid")) else null
+            val item = line(row, proof)
             if (fire != null) {
                 if (item?.fire != fire) issue = "MAX принял запрос. Проверьте время в отложенных и историю до повтора."
                 return true
             }
-            if (item != null) merge(id,listOf(item)) else load(id)
+            if (item == null || proof == null) {
+                load(id)
+                issue = "Доставка не подтверждена. Проверьте историю перед повтором."
+                return false
+            }
+            merge(id,listOf(item))
             true
         } catch (_:Exception) { issue = "Отправка не подтверждена. Проверьте историю перед повтором."; false }
     }
@@ -544,12 +565,13 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         if (stage != Stage.READY && stage != Stage.SYNC) return
         val f = frame.fields
         when(frame.op) {
+            130 -> rooms = rooms.withPeerMark(self, generation, frame)
             135 -> f.optJSONObject("chat")?.let { applyPage(fields("chats" to JSONArray().put(it)),live = true) }
             137 -> { incoming = true; notifyUser("Входящий звонок MAX",137) }
             128 -> {
-                if (f.isNull("chatId")) return
-                val id = f.optLong("chatId")
-                val item = line(f.optJSONObject("message") ?: return) ?: return
+                val id = f.wireLong("chatId") ?: return
+                val row = f.optJSONObject("message") ?: return
+                val item = line(row, ReceiptScope(self, generation, id).confirmed(row, f)) ?: return
                 if (item.fire > System.currentTimeMillis()) return
                 if (item.sender != self && rooms[id]?.muted != true && history[id]?.none { it.id == item.id } != false)
                     notifyUser("Новое сообщение MAX",id.hashCode())

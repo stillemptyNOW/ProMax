@@ -4,14 +4,15 @@ import org.json.JSONObject
 
 internal data class Room(
     val id: Long, val title: String, val preview: String, val time: Long, val muted: Boolean,
-    val peer: Long? = null, val hasLiveMute: Boolean = false
+    val peer: Long? = null, val hasLiveMute: Boolean = false,
+    val receipt: PeerReceipt? = null, val liveIdentity: Boolean = false
 )
 
 // NOTIF_CHAT can carry metadata without a last message. Message timestamps
 // order previews, not notification preferences. Preserve known mute state
 // when a partial update or an older paginated snapshot omits it.
 internal fun mergeRoom(
-    previous: Room?, item: JSONObject, people: Map<Long, String>, owner: Long, live: Boolean
+    previous: Room?, item: JSONObject, people: Map<Long, String>, owner: Long, live: Boolean, generation: Int
 ): Room {
     val id = item.optLong("id")
     val current = previous ?: Room(id, "Чат $id", "", 0L, false)
@@ -22,8 +23,12 @@ internal fun mergeRoom(
     val other = item.optJSONObject("participants")?.keys()?.asSequence()
         ?.mapNotNull { it.toLongOrNull() }?.firstOrNull { it != owner }
     val type = item.opt("type") as? String
+    val identity = item.has("type") || item.has("participants")
+    val applyIdentity = freshMetadata && (live || !current.liveIdentity)
+    val receipt = if (applyIdentity) PeerReceipt.snapshot(ReceiptScope(owner, generation, id), item, current.receipt)
+        else current.receipt
     val peer = when {
-        !freshMetadata || type == null -> current.peer
+        !applyIdentity || type == null -> current.peer
         type == "DIALOG" -> other ?: current.peer
         else -> null
     }
@@ -37,6 +42,8 @@ internal fun mergeRoom(
         time = if (freshPreview) time!! else current.time,
         muted = if (acceptMute) mute!! else current.muted,
         peer = peer,
+        receipt = receipt,
+        liveIdentity = current.liveIdentity || (live && identity),
         hasLiveMute = current.hasLiveMute || (live && mute != null)
     )
 }

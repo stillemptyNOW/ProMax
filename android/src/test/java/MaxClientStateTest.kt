@@ -7,7 +7,7 @@ import org.junit.Test
 class MaxClientStateTest {
     private val chat = Room(42, "Алиса", "Привет", 100, false, 8)
     private fun merge(before: Room?, json: String, live: Boolean = true): Room =
-        mergeRoom(before, JSONObject(json), mapOf(8L to "Алиса"), 7L, live)
+        mergeRoom(before, JSONObject(json), mapOf(8L to "Алиса"), 7L, live, 1)
 
     @Test fun liveMuteWithoutMessageTimestampPreservesConversation() {
         val muted = merge(chat, """{"id":42,"muted":true}""")
@@ -40,7 +40,7 @@ class MaxClientStateTest {
     @Test fun initialSnapshotPopulatesRoomAndMute() {
         val room = merge(null, """{"id":42,"muted":true,"type":"DIALOG","participants":{"7":1,"8":2},
               "lastMessage":{"text":"Привет","time":100}}""", false)
-        assertEquals(chat.copy(muted = true), room)
+        assertEquals(chat.copy(muted = true, receipt = PeerReceipt(ReceiptScope(7,1,42),8,2)), room)
     }
 
     @Test fun disconnectReleasesCallsAndOldCompletionCannotCancelNewRequest() {
