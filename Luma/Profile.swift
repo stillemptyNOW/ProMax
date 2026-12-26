@@ -35,6 +35,7 @@ private struct Identity: Codable {
     var last = ""
     var bio = ""
     var phone = ""
+    // Legacy storage key for a device-local signature, never an identity on MAX.
     var handle = ""
     var birthday: Date?
     var photo: Data?
@@ -45,10 +46,58 @@ private struct Identity: Codable {
     }
 }
 
+// Own MAX profile is read-only and contains only authenticated server data.
 struct MyProfile: View {
-    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var session: MaxSession
     @State private var serverMetadata: MaxContactMetadata?
+
+    private var metadata: MaxContactMetadata? {
+        guard session.stage == .ready, serverMetadata?.id == session.account else { return nil }
+        return serverMetadata
+    }
+
+    var body: some View {
+        List {
+            Section("Аккаунт MAX") {
+                if session.stage == .ready && session.account > 0 {
+                    if let name = metadata?.name {
+                        Text(name).font(.title2.bold()).proMaxRow()
+                    }
+                    MaxContactMetadataRows(id:session.account,registeredAt:metadata?.registeredAt)
+                        .proMaxRow()
+                    #if DEBUG && targetEnvironment(simulator)
+                    if ScreenshotFixture.active {
+                        Text("Тестовый аккаунт · синтетические данные")
+                            .font(.footnote).foregroundStyle(.secondary).proMaxRow()
+                    }
+                    #endif
+                } else {
+                    Text("Данные аккаунта недоступны без подключения к MAX.")
+                        .font(.subheadline).foregroundStyle(.secondary).proMaxRow()
+                }
+            }
+            Section {
+                NavigationLink("Локальный профиль iPhone") { LocalProfile() }.proMaxRow()
+                Text("Личные заметки профиля и локальные фотоистории не публикуются в MAX.")
+                    .font(.footnote).foregroundStyle(.secondary).proMaxRow()
+            }
+        }
+        .proMaxList().proMaxBars().navigationTitle("Мой профиль MAX")
+        .task(id: "\(session.account):\(session.stage == .ready)") {
+            serverMetadata = nil
+            let id = session.account
+            guard session.stage == .ready, id > 0 else { return }
+            let result = try? await session.contactMetadata(id)
+            if session.account == id && session.stage == .ready && !Task.isCancelled {
+                serverMetadata = result
+            }
+        }
+    }
+}
+
+// Existing local data and editor remain on this iPhone, independent of MAX.
+private struct LocalProfile: View {
+    @Environment(\.dismiss) private var dismiss
     @State private var info = Identity()
     @State private var draft = Identity()
     @State private var editing = false
@@ -95,7 +144,7 @@ struct MyProfile: View {
                                     editing = false
                                 } catch { self.error = true }
                             } else { draft = info; editing = true }
-                        }.disabled(loading).font(.headline).padding(.horizontal,12).frame(height:44).background(.thinMaterial,in: Capsule())
+                        }.disabled(loading || ScreenshotFixture.active).font(.headline).padding(.horizontal,12).frame(height:44).background(.thinMaterial,in: Capsule())
                     }
                 }
                 if editing { fields } else { preview }
@@ -107,10 +156,9 @@ struct MyProfile: View {
             #if DEBUG && targetEnvironment(simulator)
             if ScreenshotFixture.active {
                 var demo = Identity()
-                demo.first = "Демо"
-                demo.last = "Пользователь"
+                demo.first = "Локальный"
+                demo.last = "Профиль (демо)"
                 demo.bio = "Демонстрационный локальный профиль ProMax."
-                demo.handle = "@promax_demo"
                 info = demo
                 stories = []
                 return
@@ -120,13 +168,6 @@ struct MyProfile: View {
                 if FileManager.default.fileExists(atPath: url.path) { info = try JSONDecoder().decode(Identity.self,from: Data(contentsOf: url)) }
                 stories = try SavedStory.load().items
             } catch { self.error = true }
-        }
-        .task(id: session.account) {
-            serverMetadata = nil
-            let id = session.account
-            guard session.stage == .ready, id > 0 else { return }
-            let result = try? await session.contactMetadata(id)
-            if session.account == id && !Task.isCancelled { serverMetadata = result }
         }
         .task(id: selection) {
             guard let selection else { return }
@@ -162,7 +203,7 @@ struct MyProfile: View {
                 Divider()
                 TextField("Телефон",text: $draft.phone).keyboardType(.phonePad)
                 Divider()
-                TextField("Имя пользователя",text: $draft.handle).textInputAutocapitalization(.never)
+                TextField("Локальная подпись (не MAX)",text: $draft.handle).textInputAutocapitalization(.never)
                 Divider()
                 Toggle("Фиолетовый фон",isOn: $draft.purple)
             }
@@ -173,19 +214,16 @@ struct MyProfile: View {
     private var preview: some View {
         VStack(spacing: 14) {
             Text(info.name).font(.title.bold())
-            Text("Локальный профиль").font(.subheadline).opacity(0.75)
-            if session.stage == .ready && session.account > 0 {
-                MaxContactMetadataRows(id:session.account,registeredAt:serverMetadata?.id == session.account ? serverMetadata?.registeredAt : nil)
-                    .padding().background(.black.opacity(0.75),in: RoundedRectangle(cornerRadius:22))
-            }
+            Text("Локальный профиль iPhone").font(.subheadline).opacity(0.75)
+            Text("Только на этом iPhone, не аккаунт MAX.").font(.footnote).opacity(0.75)
             VStack(alignment: .leading,spacing: 10) {
                 if !info.phone.isEmpty { Label(info.phone,systemImage:"phone") }
-                if !info.handle.isEmpty { Label(info.handle,systemImage:"at") }
+                if !info.handle.isEmpty { LabeledContent("Локальная подпись",value:info.handle) }
                 if !info.bio.isEmpty { Text(info.bio) }
                 if let date = info.birthday { Label(date.formatted(date: .long,time: .omitted),systemImage:"birthday.cake") }
             }.frame(maxWidth:.infinity,alignment:.leading).padding().background(.black.opacity(0.75),in: RoundedRectangle(cornerRadius:22))
             NavigationLink { StoryArchive() } label: {
-                Label("Все истории · \(stories.count)", systemImage:"plus.circle").padding().background(.thinMaterial,in:Capsule())
+                Label("Локальные истории · \(stories.count)", systemImage:"plus.circle").padding().background(.thinMaterial,in:Capsule())
             }
             LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:2),count:3),spacing:2) {
                 ForEach(stories) { story in

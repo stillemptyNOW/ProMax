@@ -14,11 +14,15 @@ internal val LocalProMaxAppearance = staticCompositionLocalOf { NativeAppearance
 internal object ProMaxPalette {
     val accent = Color(0xffb0afff)
     val darkPanel = Color(0xff1d1d21)
-    val darkIncoming = Color(0xff232326)
+    val darkIncoming = Color(0xff202024)
+    val outgoing = Color(0xff3d3f67)
     val black = Color(0xff000000)
     val oledElevated = Color(0xff101010)
     val oledIncoming = Color(0xff1c1c1c)
     val oledOutline = Color(0xff707078)
+    val oledMessageOutline = Color(0xff777780)
+    val oledQuote = Color(0xff101014)
+    val oledMetadata = Color(0xffc7c7ce)
     val selectedDark = Color(0xff363641)
     val selectedOLED = Color(0xff202024)
 

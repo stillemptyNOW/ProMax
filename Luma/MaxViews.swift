@@ -85,8 +85,52 @@ struct MaxHome: View {
 
 }
 
+private struct ConversationHeaderTitle: View {
+    let name: String
+    var body: some View {
+        // Presence is not available in the parsed MAX model. Do not invent a
+        // status line from message dates or local UI activity.
+        Text(name).font(.headline.weight(.semibold))
+            .lineLimit(1).truncationMode(.tail).minimumScaleFactor(0.75)
+            .padding(.horizontal,14).padding(.vertical,7)
+            .chatGlass()
+            .accessibilityLabel(Text(name))
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("conversation-header-title")
+    }
+}
+
+private struct ConversationHeaderAvatar: View {
+    @Environment(\.proMaxAppearance) private var appearance
+    let name: String
+    private var initials: String {
+        name.split(whereSeparator: { $0.isWhitespace }).prefix(2)
+            .map { String($0.prefix(1)) }.joined().uppercased()
+    }
+    var body: some View {
+        // No avatar is parsed by the native contact model yet. Display neutral
+        // initials rather than a synthetic contact photograph or story badge.
+        ZStack {
+            Circle().fill(appearance == .oled ? ProMaxOLEDPalette.elevated : Color(uiColor:.tertiarySystemFill))
+            if appearance == .oled {
+                Circle().strokeBorder(ProMaxOLEDPalette.controlOutline,lineWidth:1)
+            }
+            if initials.isEmpty {
+                Image(systemName:"person.fill").font(.subheadline)
+            } else {
+                Text(initials).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.55)
+            }
+        }
+        .foregroundStyle(Color.primary)
+        .frame(width:36,height:36)
+        .frame(minWidth:44,minHeight:44)
+        .contentShape(Rectangle())
+    }
+}
+
 struct MaxConversation: View {
     @EnvironmentObject var session: MaxSession
+    @Environment(\.proMaxAppearance) private var appearance
     let chat: RemoteChat
     @State private var text = ""
     @State private var search = ""
@@ -110,7 +154,7 @@ struct MaxConversation: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing:7) {
+                LazyVStack(spacing:appearance == .oled ? 4 : 7) {
                     if searching { ProgressView() }
                     else if searchError { Text("Поиск MAX недоступен. Показаны загруженные сообщения.").font(.caption) }
                     else if let results { Text("Результаты MAX · \(results.count) (до 50)").font(.caption) }
@@ -118,8 +162,15 @@ struct MaxConversation: View {
                     else if !session.exhausted.contains(chat.id) {
                         Button("Загрузить ещё") { Task { await session.history(chat.id,older:true) } }
                     }
-                    ForEach(filtered) { item in
-                        ConversationBubble(item:item,chat:chat.id,reply:$reply).id(item.id)
+                    let visible = filtered
+                    let group = appearance == .oled && search.isEmpty && results == nil
+                    ForEach(Array(visible.enumerated()),id:\.element.id) { row in
+                        let index = row.offset
+                        let item = row.element
+                        let previous = group && index > 0 && OutlineBubbleGrouping.canJoin(visible[index-1],item)
+                        let next = group && index+1 < visible.count && OutlineBubbleGrouping.canJoin(item,visible[index+1])
+                        ConversationBubble(item:item,chat:chat.id,reply:$reply,
+                                           joinsPrevious:previous,joinsNext:next,directPeer:chat.peer).id(item.id)
                     }
                 }.padding(.horizontal,12)
             }
@@ -161,12 +212,23 @@ struct MaxConversation: View {
         }
         .onSubmit(of:.search) { searchServer() }
         .navigationTitle(chat.title).navigationBarTitleDisplayMode(.inline)
+        // Keep the system back button and interactive pop gesture. The editor
+        // toolbar role removes redundant back-title text on supported iOS.
+        .toolbarRole(.editor)
         .toolbar {
-            if let peer = chat.peer {
-                ToolbarItem(placement:.topBarTrailing) {
-                    NavigationLink { MaxContactProfile(id:peer,knownName:session.names[peer] ?? chat.title,showChat:false) } label: {
-                        Image(systemName:"person.crop.circle").accessibilityLabel("Профиль пользователя")
+            ToolbarItem(placement:.principal) {
+                ConversationHeaderTitle(name:chat.title)
+            }
+            ToolbarItem(placement:.topBarTrailing) {
+                if let peer = chat.peer {
+                    let name = session.names[peer] ?? chat.title
+                    NavigationLink { MaxContactProfile(id:peer,knownName:name,showChat:false) } label: {
+                        ConversationHeaderAvatar(name:name)
                     }
+                    .accessibilityLabel(Text("Профиль пользователя " + name))
+                    .accessibilityIdentifier("conversation-contact-profile")
+                } else {
+                    ConversationHeaderAvatar(name:chat.title).accessibilityHidden(true)
                 }
             }
         }

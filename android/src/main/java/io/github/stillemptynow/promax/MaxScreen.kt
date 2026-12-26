@@ -17,9 +17,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -55,8 +60,8 @@ import java.util.Date
         Conversation(client,room,protect,greet) { client.openRoom = null }
         return
     }
-    if (client.stage == Stage.READY) Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(if (client.stage==Stage.READY) "Чаты" else "ProMax",Modifier.weight(1f),fontSize = 32.sp,fontWeight = FontWeight.Bold)
+    if (client.stage == Stage.READY) Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
+        ProMaxPageTitle("Чаты",Modifier.weight(1f))
         if (client.stage==Stage.READY) IconButton(enabled = !client.busy,onClick = { client.authenticate("") }) { Icon(Icons.Default.Refresh,"Синхронизация") }
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert,"Меню") }
@@ -74,20 +79,22 @@ import java.util.Date
     }
     if (client.stage != Stage.READY) {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(14.dp),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Image(painterResource(R.drawable.fox),"ProMax",Modifier.size(116.dp))
-            Text("ProMax",fontSize = 34.sp,fontWeight = FontWeight.Bold)
+            Image(painterResource(R.drawable.fox),"ProMax",Modifier.size(80.dp))
+            Text("ProMax",fontSize=28.sp,fontWeight=FontWeight.SemiBold)
             if (client.busy) {
                 CircularProgressIndicator()
                 Text(if (client.stage==Stage.SYNC) "Загрузка чатов…" else "Подключение…")
             } else if (client.stage==Stage.OFFLINE) {
-                TextButton(onClick = { forget = true }) { Text("Удалить сессию") }
-                Button(onClick = { client.authenticate("") }) { Text("Повторить подключение") }
+                Text("Нет подключения",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
+                Text("Проверьте интернет и повторите подключение к MAX.",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Button(onClick={client.authenticate("")},modifier=Modifier.fillMaxWidth()) { Text("Повторить подключение") }
+                TextButton(onClick={forget=true}) { Text("Удалить сессию") }
             } else {
                 val phone = client.stage==Stage.PHONE
                 val pass = client.stage==Stage.PASSWORD
                 Text(if (phone) "Вход в MAX" else if (pass) "Пароль второго фактора" else "Код подтверждения",fontSize = 22.sp,fontWeight = FontWeight.Bold)
                 OutlinedTextField(value,{ value = it },Modifier.fillMaxWidth(),singleLine = true,
-                    shape = CircleShape,placeholder = { Text(if (phone) "+7 000 000-00-00" else if (pass) "Пароль" else "Код") },
+                    shape = RoundedCornerShape(14.dp),placeholder = { Text(if (phone) "+7 000 000-00-00" else if (pass) "Пароль" else "Код") },
                     keyboardOptions = KeyboardOptions(keyboardType = if (phone) KeyboardType.Phone else if (pass) KeyboardType.Password else KeyboardType.NumberPassword),
                     visualTransformation = if (phone) VisualTransformation.None else PasswordVisualTransformation())
                 var warning by remember { mutableStateOf(false) }
@@ -104,7 +111,7 @@ import java.util.Date
                     if (client.model != "Без подмены") Text("Меняются данные профиля сессии. IP остаётся видимым. Возможна дополнительная проверка.",fontSize = 13.sp)
                 }
                 Text(if (phone) "Без двухэтапной проверки вход может завершить другие сеансы MAX." else if (pass) "Никому не сообщайте пароль MAX." else "Проверьте сообщения MAX. Код может прийти туда вместо SMS. Никому его не сообщайте.",
-                    Modifier.fillMaxWidth().background(Color(0xff352a20),RoundedCornerShape(20.dp)).padding(16.dp),color = Color(0xffffd39b))
+                    Modifier.fillMaxWidth().background(Color(0xff352a20),RoundedCornerShape(12.dp)).padding(16.dp),color = Color(0xffffd39b))
                 if (warning) AlertDialog(onDismissRequest = { warning = false },title = { Text("Запросить код?") },
                     text = { Text("Без 2FA другие сеансы MAX могут завершиться.") },
                     confirmButton = { TextButton(onClick = { warning = false; client.authenticate(value); value = "" }) { Text("Запросить код") } },
@@ -115,25 +122,40 @@ import java.util.Date
             }
         }
     } else {
-        OutlinedTextField(lookup,{lookup = it},Modifier.fillMaxWidth(),shape = CircleShape,singleLine = true,placeholder = { Text("Чаты, сообщения или ID") })
+        ProMaxCompactSearch(lookup,{lookup = it},"Чаты, сообщения или ID",Modifier.fillMaxWidth())
         val id = ContactMetadata.parseID(lookup)
         if (id != null) TextButton(onClick = { lookupContact = id }) { Text("Найти пользователя MAX по ID $id") }
         val rooms = client.rooms.values.filter { it.title.contains(lookup,true) || it.preview.contains(lookup,true) || (id != null && it.peer == id) }.sortedByDescending { it.time }
         val roomDesign = client.designPreview?.takeIf { it.scene == OfflineDesignScene.ROOMS }
-        LazyColumn(Modifier.weight(1f)) {
-            if (roomDesign != null) item(key = "demo-archive") { roomDesign.Content() }
-            if (rooms.isEmpty()) item { Text("Чаты не найдены",color = Color.LightGray) }
-            items(rooms,key = { it.id }) { row ->
-                Row(Modifier.fillMaxWidth().clickable { client.openRoom = row.id }.padding(vertical = 10.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.size(52.dp).background(Color(0xff5655d2),CircleShape),contentAlignment = Alignment.Center) { Text(row.title.take(1),fontWeight = FontWeight.Bold) }
-                    Column(Modifier.weight(1f)) {
-                        Text(row.title,fontWeight = FontWeight.Bold,maxLines = 1)
-                        roomDesign?.RoomBadge(row.id)
-                        Text(row.preview,color = Color.LightGray,maxLines = 2,fontSize = 14.sp)
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (rooms.isEmpty() && roomDesign == null) {
+                val searching = lookup.isNotBlank()
+                ProMaxState(
+                    if (client.busy) "Обновляем чаты" else if (searching) "Чаты не найдены" else "Нет чатов",
+                    if (client.busy) "Получаем список из MAX" else if (searching) "Попробуйте другое имя или ID." else "Здесь появятся ваши диалоги MAX.",
+                    Modifier.align(Alignment.Center),loading=client.busy
+                )
+            } else LazyColumn(Modifier.fillMaxSize()) {
+                if (roomDesign != null) item(key = "demo-archive") { roomDesign.Content() }
+                items(rooms,key = { it.id }) { row ->
+                    Row(Modifier.fillMaxWidth().heightIn(min=64.dp).clickable { client.openRoom = row.id }.padding(vertical=8.dp),
+                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                        ProMaxAvatar(row.id,row.title)
+                        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                Text(row.title,Modifier.weight(1f),fontSize=16.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                val time = remember(row.time) { proMaxRoomTime(row.time) }
+                                time?.let { Text(it,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1) }
+                            }
+                            roomDesign?.RoomBadge(row.id)
+                            if (row.preview.isNotBlank()) Text(row.preview,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,fontSize=14.sp,overflow=TextOverflow.Ellipsis)
+                        }
                     }
+                    ProMaxDivider(Modifier.padding(start=56.dp))
                 }
             }
         }
+
     }
 }
 
@@ -186,9 +208,9 @@ import java.util.Date
     var sending by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
     val rows = client.history[room.id].orEmpty()
-    val bubble = RoundedCornerShape(21.dp)
-    val panel = ProMaxPalette.toolbar(LocalProMaxAppearance.current)
-    val clock = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
+    val bubble = RoundedCornerShape(14.dp)
+
+    val clock = remember { java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()) }
     LaunchedEffect(room.id) { client.load(room.id) }
     LaunchedEffect(query) { results = null }
     BackHandler { if (searching) { searching = false; query = "" } else if (!sending) exit() }
@@ -209,15 +231,22 @@ import java.util.Date
     if (showProfile) room.peer?.let { peer ->
         ContactProfileDialog(client,peer,client.names[peer] ?: room.title,{ showProfile = false })
     }
-    Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(10.dp),verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = exit,enabled = !sending,modifier = Modifier.background(panel,CircleShape)) { Icon(Icons.Default.ArrowBack,"Назад") }
-        if (searching) OutlinedTextField(query,{query = it},Modifier.weight(1f),shape = CircleShape,singleLine = true,placeholder = { Text("Поиск по чату") })
+    Row(Modifier.fillMaxWidth().heightIn(min=48.dp),horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically) {
+        IconButton(onClick=exit,enabled=!sending,modifier=Modifier.size(48.dp)) { Icon(Icons.Default.ArrowBack,"Назад",modifier=Modifier.size(22.dp)) }
+        if (searching) ProMaxCompactSearch(query,{query=it},"Поиск по чату",Modifier.weight(1f))
         else {
-            Box(Modifier.weight(1f).background(panel,CircleShape).padding(12.dp),contentAlignment = Alignment.Center) { Text(room.title,maxLines = 1,fontWeight = FontWeight.Bold) }
-            if (room.peer != null) IconButton(onClick = { showProfile = true }) { Icon(Icons.Default.Person,"Профиль пользователя") }
+            ProMaxAvatar(room.id,room.title,36.dp)
+            Text(room.title,Modifier.weight(1f).padding(start=4.dp),fontSize=18.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+            if (room.peer != null) IconButton(onClick={showProfile=true},modifier=Modifier.size(48.dp)) {
+                Icon(Icons.Default.Person,"Открыть пользователя",modifier=Modifier.size(22.dp))
+            }
         }
-        IconButton(onClick = { searching = !searching; query = "" },modifier = Modifier.background(panel,CircleShape)) { Icon(if (searching) Icons.Default.Close else Icons.Default.Search,"Поиск") }
+        IconButton(onClick={ searching = !searching; query = "" },modifier=Modifier.size(48.dp)) {
+            Icon(if (searching) Icons.Default.Close else Icons.Default.Search,if (searching) "Закрыть поиск" else "Поиск",modifier=Modifier.size(22.dp))
+        }
     }
+    ProMaxDivider()
+
     if (searching && query.isNotBlank()) TextButton(enabled = !running,onClick = {
         val term = query
         running = true
@@ -230,28 +259,43 @@ import java.util.Date
             finally { running = false }
         }
     }) { Text(results?.let { "Результаты MAX · " + it.size + " (до 50)" } ?: "Искать на сервере MAX") }
-    Box(Modifier.fillMaxWidth().weight(1f)) {
-        if (LocalProMaxAppearance.current != NativeAppearance.oled) Canvas(Modifier.matchParentSize()) {
-            repeat(140) { i -> drawCircle(Color.White.copy(alpha = 0.4f),(i%4+1)*0.6f,androidx.compose.ui.geometry.Offset(size.width*((i*331)%997)/997f,size.height*((i*i*31)%991)/991f)) }
-        }
+    BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
         val design = client.designPreview?.takeIf { it.scene == OfflineDesignScene.MEDIA || it.scene == OfflineDesignScene.SECURITY }
-        LazyColumn(Modifier.fillMaxSize(),reverseLayout = true,verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (design != null) item(key = "demo-visual-${design.scene}") { design.Content() }
-            items((results ?: rows.filter { it.text.contains(query,true) }).asReversed(),key = { it.id }) { row ->
+        val visibleRows = results ?: rows.filter { it.text.contains(query,true) }
+        val maxBubbleWidth = minOf(maxWidth * 0.84f, 320.dp)
+        if (visibleRows.isEmpty() && design == null) {
+            when {
+                client.fetching[room.id] == true || running -> ProMaxState(
+                    if (running) "Поиск сообщений" else "Загружаем сообщения", "Получаем данные из MAX",
+                    Modifier.align(Alignment.Center),loading=true)
+                query.isNotBlank() -> ProMaxState("Сообщения не найдены","Измените запрос или выполните поиск в MAX.",
+                    Modifier.align(Alignment.Center))
+                client.exhausted[room.id] == true -> ProMaxState("Пока нет сообщений","Начните разговор, когда будете готовы.",
+                    Modifier.align(Alignment.Center),action=if (greet && draft.isEmpty()) "Добавить приветствие" else null,
+                    onAction={ draft = "👋" })
+                else -> ProMaxState("История пока недоступна","Попробуйте повторить загрузку.",
+                    Modifier.align(Alignment.Center),action="Повторить загрузку",onAction={ client.load(room.id) })
+            }
+        } else LazyColumn(Modifier.fillMaxSize(),reverseLayout=true,
+            verticalArrangement=Arrangement.spacedBy(4.dp,Alignment.Bottom),contentPadding=PaddingValues(vertical=4.dp)) {
+            if (design != null) item(key="demo-visual-${design.scene}") { design.Content() }
+            items(visibleRows.asReversed(),key={it.id}) { row ->
                 val own = row.sender == client.self
-                Row(Modifier.fillMaxWidth(),horizontalArrangement = if (own) Arrangement.End else Arrangement.Start) {
-                    LineBubble(client,room.id,row,own,clock) { reply = row }
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=if (own) Arrangement.End else Arrangement.Start) {
+                    LineBubble(client,room.id,row,own,room.peer == null,clock,maxBubbleWidth) { reply = row }
                 }
             }
-            if (client.fetching[room.id] == true) item { CircularProgressIndicator() }
-            else if (results == null && client.exhausted[room.id] != true) item { TextButton(onClick = { client.load(room.id,true) }) { Text("Загрузить ещё") } }
+            if (client.fetching[room.id] == true) item {
+                Box(Modifier.fillMaxWidth().padding(4.dp),contentAlignment=Alignment.Center) { CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp) }
+            } else if (results == null && client.exhausted[room.id] != true) item {
+                Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) { TextButton(onClick={client.load(room.id,true)}) { Text("Загрузить ещё") } }
+            }
         }
-        if (greet && draft.isEmpty() && rows.isEmpty() && client.exhausted[room.id] == true)
-            TextButton(onClick = { draft = "👋" },modifier = Modifier.align(Alignment.Center)) { Text("👋",fontSize = 65.sp) }
     }
+
     reply?.let {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("↩ " + it.text, Modifier.weight(1f),maxLines = 1)
+            Text("↩ " + it.text,Modifier.weight(1f),maxLines=1,fontSize=13.sp,overflow=TextOverflow.Ellipsis)
             IconButton(onClick = { reply = null }) { Icon(Icons.Default.Close,"Отмена ответа") }
         }
     }
@@ -284,8 +328,8 @@ import java.util.Date
                 }
             }
         }
-        TextField(draft,{ draft = it },Modifier.weight(1f),enabled = !sending && restored,shape = bubble,placeholder = { Text("Сообщение") },maxLines = 5,colors=proMaxComposerColors())
-        IconButton(enabled = !sending && draft.isNotBlank(),onClick = { if (fire != null || (protect && rows.isEmpty())) confirm = true else send() }) { Icon(Icons.Default.Send,"Отправить в MAX") }
+        OutlinedTextField(draft,{draft=it},Modifier.weight(1f),enabled=!sending && restored,shape=bubble,placeholder={Text("Сообщение",style=MaterialTheme.typography.bodyMedium)},maxLines=5,textStyle=MaterialTheme.typography.bodyMedium)
+        IconButton(enabled = !sending && draft.isNotBlank(),onClick = { if (fire != null || (protect && rows.isEmpty())) confirm = true else send() }) { Icon(Icons.Default.Send,"Отправить в MAX",modifier=Modifier.size(22.dp),tint=if (!sending && draft.isNotBlank()) ProMaxPalette.accent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha=0.45f)) }
     }
 }
 
@@ -321,7 +365,7 @@ import java.util.Date
 }
 
 @OptIn(ExperimentalFoundationApi::class)
-@Composable private fun LineBubble(client:MaxClient,chat:Long,item:Line,own:Boolean,clock:DateFormat,reply:()->Unit) {
+@Composable private fun LineBubble(client:MaxClient,chat:Long,item:Line,own:Boolean,showSender:Boolean,clock:DateFormat,maxBubbleWidth:Dp,reply:()->Unit) {
     val key = "${client.self}:$chat:${item.id}"
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -345,14 +389,57 @@ import java.util.Date
         }
     }
     Box {
-        Column(Modifier.widthIn(max=300.dp).background(if (own) Color(0xff484ac2) else ProMaxPalette.incoming(LocalProMaxAppearance.current),RoundedCornerShape(21.dp))
-            .combinedClickable(enabled = !busy,onLongClick = { menu = true },onClick = {}).padding(12.dp)) {
-            if (!own) client.names[item.sender]?.let { Text(it,color = Color(0xffb0afff),fontSize = 13.sp) }
-            item.quote?.let { Text("↩ " + it,maxLines=2,color=if (own) Color(0xffe5e5e5) else Color.LightGray,fontSize=13.sp) }
-            Text(MessageFormat(local ?: item.text,if (local == null) item.spans else org.json.JSONArray()).render())
-            AddressCard(local ?: item.text)
-            Text(reaction + (if (local != null) " Локально · " else " ") + clock.format(Date(item.time)),fontSize=11.sp,color=if (own) Color(0xffe5e5e5) else Color.LightGray)
+        val appearance = LocalProMaxAppearance.current
+        val outlined = appearance == NativeAppearance.oled
+        val tail = if (outlined) 4.dp else 6.dp
+        val corners = RoundedCornerShape(topStart=16.dp,topEnd=16.dp,
+            bottomStart=if (own) 16.dp else tail,bottomEnd=if (own) tail else 16.dp)
+        val fill = if (outlined) ProMaxPalette.black else if (own) ProMaxPalette.outgoing else ProMaxPalette.incoming(appearance)
+        val displayed = local ?: item.text
+        val rendered = MessageFormat(displayed,if (local == null) item.spans else org.json.JSONArray()).render()
+        val timestamp = item.time.takeIf { it in 1L..253_402_300_799_999L }?.let { clock.format(Date(it)) }
+        val stamp = listOfNotNull("Локально".takeIf { local != null },timestamp).joinToString(" · ")
+        val hasAddress = remember(displayed) { android.util.Patterns.WEB_URL.matcher(displayed).find() }
+        val inline = outlined && item.quote == null && !hasAddress && reaction.isBlank()
+        Column(Modifier.widthIn(max=maxBubbleWidth).clip(corners).background(fill)
+            .then(if (outlined) Modifier.border(1.dp,ProMaxPalette.oledMessageOutline,corners) else Modifier)
+            .combinedClickable(enabled=!busy,onLongClick={menu=true},onClick={})
+            .padding(horizontal=12.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+            if (!own && showSender) client.names[item.sender]?.let {
+                Text(it,color=ProMaxPalette.accent,fontSize=12.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
+            }
+            item.quote?.let {
+                if (outlined) Row(Modifier.height(IntrinsicSize.Min).background(ProMaxPalette.oledQuote,RoundedCornerShape(8.dp))
+                    .padding(end=6.dp,top=4.dp,bottom=4.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.width(2.dp).fillMaxHeight().background(ProMaxPalette.accent,RoundedCornerShape(1.dp)))
+                    Text("↩ " + it,Modifier.weight(1f,fill=false),maxLines=2,color=ProMaxPalette.oledMetadata,
+                        fontSize=12.sp,overflow=TextOverflow.Ellipsis)
+                } else Text("↩ " + it,maxLines=2,color=if (own) Color(0xffe5e5e5) else Color.LightGray,
+                    fontSize=12.sp,overflow=TextOverflow.Ellipsis)
+            }
+            if (inline) {
+                OledTextAndTime(rendered,stamp,allowInline=!displayed.contains('\n'))
+            } else {
+                Text(rendered,color=Color(0xfff3f3f7),fontSize=15.sp,lineHeight=20.sp)
+                AddressCard(displayed)
+                if (outlined) {
+                    if (reaction.isNotBlank() || stamp.isNotBlank()) {
+                        Row(Modifier.align(Alignment.End),verticalAlignment=Alignment.CenterVertically,
+                            horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                            if (reaction.isNotBlank()) Text(reaction,Modifier.background(ProMaxPalette.oledQuote,RoundedCornerShape(10.dp))
+                                .border(1.dp,ProMaxPalette.oledMessageOutline,RoundedCornerShape(10.dp))
+                                .padding(horizontal=6.dp,vertical=2.dp),fontSize=12.sp)
+                            if (stamp.isNotBlank()) Text(stamp,fontSize=11.sp,color=ProMaxPalette.oledMetadata)
+                        }
+                    }
+                } else {
+                    val metadata = listOfNotNull(reaction.takeIf { it.isNotBlank() },stamp.takeIf { it.isNotBlank() }).joinToString(" · ")
+                    if (metadata.isNotBlank()) Text(metadata,Modifier.align(Alignment.End),fontSize=11.sp,
+                        color=if (own) Color(0xffe5e5e5) else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
+
         DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
             if (item.id.toLongOrNull() != null) {
                 Row {
@@ -380,6 +467,37 @@ import java.util.Date
                 else client.edit(chat,item,draft)
             }
         }) { Text("Сохранить") } },dismissButton={TextButton(onClick={edit=false}) {Text("Отмена")}})
+}
+
+// Plain OLED messages place their actual time beside a single line only when
+// both measured widths fit. Multiline or narrow layouts fall back to bottom-right.
+@Composable
+private fun OledTextAndTime(text:AnnotatedString,stamp:String,allowInline:Boolean) {
+    if (stamp.isBlank()) {
+        Text(text,color=Color(0xfff3f3f7),fontSize=15.sp,lineHeight=20.sp)
+        return
+    }
+    Layout(content={
+        Text(text,color=Color(0xfff3f3f7),fontSize=15.sp,lineHeight=20.sp)
+        Text(stamp,color=ProMaxPalette.oledMetadata,fontSize=11.sp)
+    }) { measurables,constraints ->
+        val loose = constraints.copy(minWidth=0,minHeight=0)
+        val message = measurables[0].measure(loose)
+        val meta = measurables[1].measure(loose)
+        val gap = 8.dp.roundToPx()
+        val between = 2.dp.roundToPx()
+        val sameLine = allowInline && message.height <= 22.sp.roundToPx() &&
+            message.width + gap + meta.width <= constraints.maxWidth
+        val desiredWidth = if (sameLine) message.width+gap+meta.width else maxOf(message.width,meta.width)
+        val desiredHeight = if (sameLine) maxOf(message.height,meta.height) else message.height+between+meta.height
+        val width = desiredWidth.coerceIn(constraints.minWidth,constraints.maxWidth)
+        val height = desiredHeight.coerceIn(constraints.minHeight,constraints.maxHeight)
+        layout(width,height) {
+            message.placeRelative(0,0)
+            meta.placeRelative((width-meta.width).coerceAtLeast(0),
+                if (sameLine) (message.height-meta.height).coerceAtLeast(0) else message.height+between)
+        }
+    }
 }
 
 @Composable private fun AddressCard(text:String) {

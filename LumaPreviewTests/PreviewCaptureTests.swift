@@ -14,6 +14,12 @@ final class PreviewCaptureTests: XCTestCase {
         XCTAssertTrue(element.waitForExistence(timeout: 20), "Expected element: \(element)")
     }
 
+    @MainActor private func waitForConversation(_ name: String,on app: XCUIApplication) {
+        let header = app.descendants(matching:.any).matching(identifier:"conversation-header-title").firstMatch
+        wait(header)
+        XCTAssertEqual(header.label,name)
+    }
+
     @MainActor private func capture(_ name: String) {
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = "Preview-" + name
@@ -48,7 +54,7 @@ final class PreviewCaptureTests: XCTestCase {
         let rich = row(app, "Саша · медиа (демо)")
         wait(rich)
         rich.tap()
-        wait(app.navigationBars["Саша · медиа (демо)"])
+        waitForConversation("Саша · медиа (демо)",on:app)
         revealOlder("E2EE · запрос согласия",on:app)
         capture("10-RichChat-Consent")
         revealOlder("Пропущенный звонок · макет",on:app)
@@ -112,9 +118,15 @@ final class PreviewCaptureTests: XCTestCase {
         wait(alice)
         capture("02-ChatList")
         alice.tap()
-        wait(app.navigationBars["Алиса (демо)"])
-        wait(app.staticTexts["Все сообщения здесь вымышленные."])
+        waitForConversation("Алиса (демо)",on:app)
+        wait(app.staticTexts["Все сообщения здесь вымышленные."].firstMatch)
+        wait(app.staticTexts["До встречи!"].firstMatch)
         capture("03-Conversation")
+        let contact = app.descendants(matching:.any).matching(identifier:"conversation-contact-profile").firstMatch
+        wait(contact)
+        contact.tap()
+        wait(app.navigationBars["Профиль MAX"])
+        wait(app.staticTexts["Дата регистрации"])
     }
 
     @MainActor func testIncomingCall() {
@@ -158,8 +170,17 @@ final class PreviewCaptureTests: XCTestCase {
         wait(app.staticTexts["Снимок: OLED Black (#000000)"])
         capture("08-Settings")
         profile.tap()
+        wait(app.navigationBars["Мой профиль MAX"])
         wait(app.staticTexts["Демо Пользователь"])
-        wait(app.staticTexts["Локальный профиль"])
+        wait(app.staticTexts["Дата регистрации"])
+        XCTAssertFalse(app.staticTexts["Локальная подпись"].exists)
+        XCTAssertFalse(app.staticTexts["Имя пользователя"].exists)
+        let local = row(app,"Локальный профиль iPhone")
+        wait(local)
         capture("09-Profile")
+        local.tap()
+        wait(app.staticTexts["Локальный профиль iPhone"])
+        wait(app.staticTexts["Только на этом iPhone, не аккаунт MAX."])
+        XCTAssertFalse(app.staticTexts["Дата регистрации"].exists)
     }
 }

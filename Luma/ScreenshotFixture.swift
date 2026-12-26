@@ -75,8 +75,10 @@ enum ScreenshotFixture {
         ["id":101,"time":time,"sender":2,"text":"Привет! Это демонстрационный чат."],
         ["id":102,"time":time+60000,"sender":1,"text":"Проверяем новый интерфейс ProMax."],
         ["id":103,"time":time+120000,"sender":2,"text":"Все сообщения здесь вымышленные."],
-        ["id":104,"time":time+180000,"sender":1,"text":"Скриншот сделан на симуляторе iPhone."],
-        ["id":105,"time":time+240000,"sender":2,"text":"Готово!"]
+        ["id":104,"time":time+180000,"sender":1,"text":"Скриншот сделан на симуляторе iPhone.",
+         "link":["message":["text":"Все сообщения здесь вымышленные."] as Fields] as Fields],
+        ["id":105,"time":time+240000,"sender":2,"text":"Готово!"],
+        ["id":106,"time":time+250000,"sender":2,"text":"До встречи!"]
     ]
 
     private static let richRows: [Fields] = [
@@ -103,7 +105,7 @@ enum ScreenshotFixture {
             ]
             let chats: [Fields] = [
                 ["id":41,"type":"DIALOG","participants":["1":true,"2":true] as Fields,
-                 "lastMessage":["text":"Готово!","time":time+240000] as Fields,"newMessages":2],
+                 "lastMessage":["text":"До встречи!","time":time+250000] as Fields,"newMessages":2],
                 ["id":42,"title":"Команда (демо)","type":"CHAT",
                  "lastMessage":["text":"Встреча в пятницу","time":time+60000] as Fields,"newMessages":4,"muted":true],
                 ["id":43,"type":"DIALOG","participants":["1":true,"3":true] as Fields,

@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -45,7 +46,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private val accent = ProMaxPalette.accent
-private val pill = RoundedCornerShape(24.dp)
+private val pill = RoundedCornerShape(14.dp)
 
 class MainActivity : ComponentActivity() {
     private val client get() = (application as ProMaxApplication).session
@@ -246,46 +247,43 @@ class MainActivity : ComponentActivity() {
                     }
                 }) { Text("Создать") } }, dismissButton = { TextButton(onClick = { create = false }) { Text("Отмена") } })
         }
-        Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal=16.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             var local by remember { mutableStateOf(false) }
             if (client.stage != Stage.READY || (tab == 0 && !local)) {
                 MaxScreen(client,root.optBoolean("first",true),root.optBoolean("greet")) { local = true }
             } else if (chat.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    IconButton(onClick = { leave() }, enabled = !busy, modifier = Modifier.background(panel,CircleShape)) { Icon(Icons.Default.Close,"Назад") }
-                    Column(Modifier.weight(1f,false).background(panel,pill).padding(horizontal = 20.dp, vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(chat, fontWeight = FontWeight.Bold,maxLines = 1)
-                        Text("На устройстве",fontSize = 12.sp,color = Color.LightGray)
+                    IconButton(onClick={leave()},enabled=!busy,modifier=Modifier.size(48.dp)) { Icon(Icons.Default.ArrowBack,"Назад",modifier=Modifier.size(22.dp)) }
+                    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
+                        Text(chat,fontSize=18.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        Text("На устройстве",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Image(painterResource(R.drawable.fox),null,Modifier.size(44.dp))
                 }
                 if (entries.length() > 0) Field(query, { query = it }, "Поиск по чату")
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    if (appearance != NativeAppearance.oled) Canvas(Modifier.matchParentSize()) {
-                        repeat(120) { i -> drawCircle(Color.White.copy(alpha = 0.4f), (i%4+1)*0.6f,
-                            androidx.compose.ui.geometry.Offset(size.width*((i*331)%997)/997f,size.height*((i*i*31)%991)/991f)) }
-                    }
+
+
                     if (entries.length() == 0 && root.optBoolean("greet") && draft.isEmpty()) {
-                        TextButton(onClick = { draft = "👋" }, modifier = Modifier.align(Alignment.Center)) { Text("👋",fontSize = 64.sp) }
+                        TextButton(onClick = { draft = "👋" }, modifier = Modifier.align(Alignment.Center)) { Text("Добавить приветствие") }
                     }
-                    LazyColumn(Modifier.fillMaxSize(),reverseLayout = true,horizontalAlignment = Alignment.End,verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LazyColumn(Modifier.fillMaxSize(),reverseLayout = true,horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.spacedBy(4.dp,Alignment.Bottom)) {
                         items((entries.length()-1 downTo 0).filter { entries.getString(it).contains(query,true) }) {
-                            Text(entries.getString(it),Modifier.widthIn(max = 300.dp).background(Color(0xff484ac2),RoundedCornerShape(18.dp,18.dp,4.dp,18.dp)).padding(12.dp))
+                            Text(entries.getString(it),Modifier.widthIn(max = 300.dp).background(ProMaxPalette.outgoing,RoundedCornerShape(16.dp,16.dp,6.dp,16.dp)).padding(horizontal=12.dp,vertical=8.dp))
                         }
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextField(draft,{ draft = it },enabled = !busy,modifier = Modifier.weight(1f),placeholder = { Text("Сообщение") },shape = pill,maxLines = 5,colors=proMaxComposerColors())
+                    OutlinedTextField(draft,{draft=it},enabled=!busy,modifier=Modifier.weight(1f),placeholder={Text("Сообщение",style=MaterialTheme.typography.bodyMedium)},shape=pill,maxLines=5,textStyle=MaterialTheme.typography.bodyMedium)
                     IconButton(enabled = !busy && draft.isNotBlank(),onClick = {
                         if (entries.length() == 0 && root.optBoolean("first",true)) confirm = true else send()
                     }) { Icon(Icons.Default.Send,"Сохранить") }
                 }
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (tab == 0) "Заметки" else tabs[tab], Modifier.weight(1f), fontSize = 30.sp,fontWeight = FontWeight.Bold)
+                    ProMaxPageTitle(if (tab == 0) "Заметки" else tabs[tab],Modifier.weight(1f))
                     if (tab == 0) IconButton(onClick = { create = true }) { Icon(Icons.Default.Add,"Создать чат") }
                 }
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     when(tab) {
                         0 -> {
                             Field(query,{ query = it },"Поиск в записях")
@@ -301,7 +299,7 @@ class MainActivity : ComponentActivity() {
                         }
                         1,2 -> {
                             if (client.stage == Stage.READY && tab == 1) {
-                                Text("Контакты MAX",fontWeight = FontWeight.Bold)
+                                ProMaxSectionTitle("Контакты MAX")
                                 Field(query,{ query = it },"Имя или ID")
                                 val searchedID = ContactMetadata.parseID(query)
                                 if (searchedID != null) TextButton(onClick = { selectedProfile = searchedID }) { Text("Найти пользователя MAX по ID $searchedID") }
@@ -309,27 +307,46 @@ class MainActivity : ComponentActivity() {
                                 val byPeer = client.rooms.values.associateBy { it.peer }
                                 contacts.forEach { (id,name) ->
                                     val room = byPeer[id]
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        TextButton(onClick = { selectedProfile = id },modifier = Modifier.weight(1f)) { Text(name) }
-                                        if (room != null) IconButton(onClick = { client.openRoom = room.id; tab = 0; query = "" }) { Icon(Icons.Default.Email,"Открыть чат") }
+                                    Row(verticalAlignment=Alignment.CenterVertically) {
+                                        Row(Modifier.weight(1f).heightIn(min=56.dp).clickable { selectedProfile=id }.padding(vertical=4.dp),
+                                            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                                            ProMaxAvatar(id,name,40.dp)
+                                            Text(name,fontSize=16.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                        }
+                                        if (room != null) IconButton(onClick={client.openRoom=room.id; tab=0; query=""},modifier=Modifier.size(48.dp)) {
+                                            Icon(Icons.Default.Email,"Открыть чат",modifier=Modifier.size(20.dp),tint=accent)
+                                        }
                                     }
+                                    ProMaxDivider(Modifier.padding(start=52.dp))
                                 }
+
                             }
                             if (client.stage == Stage.READY && tab == 2) {
-                                Text("Звонки MAX",fontWeight = FontWeight.Bold)
+                                ProMaxSectionTitle("Звонки MAX")
                                 Conference(client) { open(it) }
                                 LaunchedEffect(client.self) { client.loadCalls() }
-                                if (client.callsBusy) CircularProgressIndicator()
-                                else if (client.callError) TextButton(onClick = { client.loadCalls() }) { Text("Повторить загрузку") }
-                                else if (client.calls.isEmpty()) Text("Нет звонков")
+                                if (client.callsBusy) ProMaxState("Загружаем звонки","Получаем историю MAX",loading=true)
+                                else if (client.callError) ProMaxState("История звонков недоступна","Попробуйте повторить загрузку.",
+                                    action="Повторить загрузку",onAction={client.loadCalls()})
+                                else if (client.calls.isEmpty()) ProMaxState("Нет звонков","Звонки MAX появятся здесь.")
                                 client.calls.forEach { item ->
-                                    Column(Modifier.fillMaxWidth().background(panel,pill).padding(14.dp)) {
-                                        Text(client.names[item.peer] ?: if (item.peer == 0L) "Групповой звонок" else "MAX " + item.peer,fontWeight = FontWeight.Bold)
-                                        Text(item.status+" · "+java.text.DateFormat.getDateTimeInstance(3,3).format(java.util.Date(item.time)),color = Color.LightGray,fontSize = 13.sp)
+                                    Row(Modifier.fillMaxWidth().heightIn(min=56.dp).padding(vertical=4.dp),
+                                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                                        Icon(Icons.Default.Call,null,modifier=Modifier.size(24.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
+                                            Text(client.names[item.peer] ?: if (item.peer == 0L) "Групповой звонок" else "MAX " + item.peer,
+                                                fontSize=16.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                            val time = item.time.takeIf { it in 1L..253_402_300_799_999L }?.let {
+                                                java.text.DateFormat.getDateTimeInstance(3,3).format(java.util.Date(it))
+                                            }
+                                            Text(listOfNotNull(item.status,time).joinToString(" · "),color=MaterialTheme.colorScheme.onSurfaceVariant,fontSize=13.sp)
+                                        }
                                     }
+                                    ProMaxDivider(Modifier.padding(start=36.dp))
                                 }
+
                             }
-                            Text("Системный телефон",fontWeight = FontWeight.Bold)
+                            ProMaxSectionTitle("Системный телефон")
                             Field(number,{ number = it.filter { ch -> ch in "0123456789+" }.take(16) },"Номер телефона")
                             val valid = number.matches(Regex("[+]?[0-9]{3,15}"))
                             Button(enabled = valid, onClick = { if (root.optBoolean("protect",true)) call = number else open("tel:$number",Intent.ACTION_DIAL) }) { Text("Позвонить") }
@@ -345,28 +362,42 @@ class MainActivity : ComponentActivity() {
                             Text("Звонки через системный телефон. Оператор может взимать плату.",color = Color.LightGray)
                         }
                         else -> {
-                            Image(painterResource(R.drawable.fox),"ProMax",Modifier.size(100.dp).align(Alignment.CenterHorizontally))
-                            Text("ProMax 0.1.0 Beta",fontSize = 22.sp,fontWeight = FontWeight.Bold)
-                            if (client.self > 0) TextButton(onClick = { selectedProfile = client.self }) { Text("Мой профиль MAX · ID ${client.self}") }
-                            for ((key,label) in listOf("greet" to "Приветственный стикер","first" to "Подтверждать первую запись","protect" to "Подтверждать звонки")) {
-                                Row(Modifier.fillMaxWidth().background(panel,pill).padding(horizontal = 16.dp,vertical = 6.dp),verticalAlignment = Alignment.CenterVertically) {
-                                    Text(label,Modifier.weight(1f))
-                                    Switch(root.optBoolean(key,key!="greet"),{ enabled -> save({ it.put(key,enabled) }) }, enabled = !busy)
+                            Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically,
+                                horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                                Image(painterResource(R.drawable.fox),"ProMax",Modifier.size(40.dp))
+                                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
+                                    Text("ProMax 0.1.0 Beta",fontSize=18.sp,fontWeight=FontWeight.SemiBold)
+                                    Text("На этом устройстве",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
-                            Text("Оформление",style=MaterialTheme.typography.titleMedium)
-                            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            if (client.self > 0) TextButton(onClick={selectedProfile=client.self},modifier=Modifier.fillMaxWidth()) {
+                                Icon(Icons.Default.Person,null,modifier=Modifier.size(20.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Мой профиль MAX · ID ${client.self}",Modifier.weight(1f))
+                            }
+                            ProMaxSectionTitle("Чаты и звонки")
+                            Column {
+                                listOf("greet" to "Приветственный стикер","first" to "Подтверждать первое сообщение","protect" to "Подтверждать звонки")
+                                    .forEachIndexed { index,(key,label) ->
+                                        if (index > 0) ProMaxDivider()
+                                        ProMaxSettingToggle(label,root.optBoolean(key,key!="greet"),!busy) { enabled -> save({ it.put(key,enabled) }) }
+                                    }
+                            }
+                            ProMaxSectionTitle("Оформление")
+                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                                 FilterChip(selected=appearance == NativeAppearance.dark,
                                     onClick={ save({ it.put("appearance",NativeAppearance.dark.name) }) },
-                                    label={ Text("Тёмное") },enabled=!busy)
+                                    label={ Text("Тёмное") },enabled=!busy,modifier=Modifier.weight(1f).heightIn(min=48.dp))
                                 FilterChip(selected=appearance == NativeAppearance.oled,
                                     onClick={ save({ it.put("appearance",NativeAppearance.oled.name) }) },
-                                    label={ Text("OLED Black") },enabled=!busy)
+                                    label={ Text("OLED Black") },enabled=!busy,modifier=Modifier.weight(1f).heightIn(min=48.dp))
                             }
                             if (appearance == NativeAppearance.oled) {
-                                Text("Фон приложения #000000. Цвет системной клавиатуры задаётся выбранной клавиатурой и настройками Android.",
+                                Text("Фон приложения #000000. Цвет клавиатуры задаётся выбранной клавиатурой и настройками Android.",
                                     style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                            ProMaxSectionTitle("Перенос и сведения")
+
                             NativeSettingsTransfer(
                                 current = NativeSettingsPatch(
                                     showGreeting = root.optBoolean("greet",false),
@@ -390,20 +421,30 @@ class MainActivity : ComponentActivity() {
                 }
             }
             if (client.stage == Stage.READY && chat.isEmpty() && client.openRoom == null) {
-                Row(Modifier.fillMaxWidth().background(panel,CircleShape).padding(5.dp).selectableGroup()) {
-                    tabs.forEachIndexed { index, label ->
-                        Column(Modifier.weight(1f).heightIn(min=48.dp).background(if (tab==index) ProMaxPalette.selected(appearance) else Color.Transparent,CircleShape).selectable(selected=tab==index,role=Role.Tab,onClick={ tab = index; local = false; query = ""; client.openRoom = null }).padding(vertical = 8.dp),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-                            Icon(symbols[index],null,tint = if (index==tab) accent else Color.White)
-                            Text(label,fontSize = 11.sp,maxLines = 1)
+                Column(Modifier.fillMaxWidth()) {
+                    ProMaxDivider()
+                    Row(Modifier.fillMaxWidth().selectableGroup().padding(top=2.dp,bottom=2.dp)) {
+                        tabs.forEachIndexed { index, label ->
+                            val selected = tab == index
+                            Column(Modifier.weight(1f).heightIn(min=56.dp)
+                                .selectable(selected=selected,role=Role.Tab,onClick={ tab=index; local=false; query=""; client.openRoom=null })
+                                .padding(vertical=4.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+                                Box(Modifier.width(20.dp).height(3.dp).background(if (selected) accent else Color.Transparent,RoundedCornerShape(2.dp)))
+                                Spacer(Modifier.height(4.dp))
+                                Icon(symbols[index],null,modifier=Modifier.size(22.dp),tint=if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(label,fontSize=11.sp,fontWeight=if (selected) FontWeight.Medium else FontWeight.Normal,
+                                    color=if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1)
+                            }
                         }
                     }
                 }
+
             }
         }
         }
     }
 
     @Composable private fun Field(value: String, change: (String) -> Unit, hint: String) {
-        OutlinedTextField(value, change, Modifier.fillMaxWidth(), placeholder = { Text(hint) },shape = pill,singleLine = true)
+        OutlinedTextField(value,change,Modifier.fillMaxWidth(),placeholder={Text(hint,style=MaterialTheme.typography.bodyMedium)},shape=pill,singleLine=true,textStyle=MaterialTheme.typography.bodyMedium)
     }
 }

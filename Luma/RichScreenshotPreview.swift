@@ -144,12 +144,18 @@ struct RichDemoContactHeader: View {
                 Text("С").font(.system(size:48,weight:.semibold,design:.rounded)).foregroundStyle(.white)
             }.accessibilityLabel("Демо аватар, кольцо истории (макет)")
             Text("Аватар и история · макет").font(.caption).foregroundStyle(.orange)
-            VStack(alignment:.leading,spacing:8) {
-                LabeledContent("О себе",value:"Люблю музыку и путешествия (демо)")
-                LabeledContent("Номер",value:"+0 000 000-00-00")
-            }
-            Text("Все данные синтетические. Аватар, история, био и номер — макет.").font(.caption2).foregroundStyle(.secondary)
         }.frame(maxWidth:.infinity)
+    }
+}
+
+struct RichDemoContactDetails: View {
+    var body: some View {
+        VStack(alignment:.leading,spacing:8) {
+            LabeledContent("О себе",value:"Люблю музыку и путешествия (демо)")
+            LabeledContent("Номер",value:"+0 000 000-00-00")
+            Text("Все данные синтетические. Аватар, история, био и номер — макет.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
     }
 }
 

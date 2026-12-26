@@ -1,0 +1,112 @@
+package io.github.stillemptynow.promax
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+// Compact reading-first chrome. Avatar colors distinguish identities visually;
+// they do not represent presence, permissions or any other server state.
+private val avatarTones = listOf(
+    Color(0xff354956), Color(0xff4b405e), Color(0xff364b40),
+    Color(0xff56473b), Color(0xff3c465f), Color(0xff52404e)
+)
+
+@Composable
+internal fun ProMaxAvatar(seed: Long, title: String, size: Dp = 44.dp) {
+    val initials = remember(title) {
+        title.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.take(2)
+            .joinToString("") { String(Character.toChars(it.codePointAt(0))).uppercase(Locale.getDefault()) }
+            .ifBlank { "?" }
+    }
+    val tone = avatarTones[java.lang.Math.floorMod(seed, avatarTones.size.toLong()).toInt()]
+    Box(Modifier.size(size).background(tone,CircleShape).clearAndSetSemantics { },contentAlignment=Alignment.Center) {
+        Text(initials,color=Color(0xfff2f2f5),fontWeight=FontWeight.Medium,
+            fontSize=if (size < 40.dp) 12.sp else 15.sp,maxLines=1,overflow=TextOverflow.Clip)
+    }
+}
+
+@Composable
+internal fun ProMaxPageTitle(title:String, modifier:Modifier=Modifier) {
+    Text(title,modifier,fontSize=24.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+}
+
+@Composable
+internal fun ProMaxCompactSearch(value:String,onChange:(String)->Unit,hint:String,modifier:Modifier=Modifier) {
+    OutlinedTextField(value,onChange,modifier.heightIn(min=48.dp),shape=RoundedCornerShape(14.dp),
+        singleLine=true,textStyle=MaterialTheme.typography.bodyMedium,
+        leadingIcon={ Icon(Icons.Default.Search,null,modifier=Modifier.size(20.dp)) },
+        placeholder={ Text(hint,style=MaterialTheme.typography.bodyMedium,maxLines=1,overflow=TextOverflow.Ellipsis) })
+}
+
+internal fun proMaxRoomTime(timestamp:Long,now:Long=System.currentTimeMillis()):String? {
+    if (timestamp <= 0 || timestamp > 253_402_300_799_999L) return null
+    val current = Calendar.getInstance().apply { timeInMillis=now }
+    val date = Calendar.getInstance().apply { timeInMillis=timestamp }
+    val sameYear = date.get(Calendar.YEAR) == current.get(Calendar.YEAR)
+    val today = sameYear && date.get(Calendar.DAY_OF_YEAR) == current.get(Calendar.DAY_OF_YEAR)
+    val pattern = if (today) "HH:mm" else if (sameYear) "dd.MM" else "dd.MM.yy"
+    return SimpleDateFormat(pattern,Locale.getDefault()).format(Date(timestamp))
+}
+
+@Composable
+internal fun ProMaxState(
+    title:String,
+    message:String,
+    modifier:Modifier=Modifier,
+    loading:Boolean=false,
+    action:String?=null,
+    onAction:()->Unit={}
+) {
+    Column(modifier.fillMaxWidth().padding(horizontal=24.dp,vertical=20.dp),
+        horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        if (loading) CircularProgressIndicator(Modifier.size(24.dp),strokeWidth=2.dp)
+        Text(title,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center)
+        Text(message,style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant,textAlign=TextAlign.Center)
+        if (action != null) TextButton(onClick=onAction) { Text(action) }
+    }
+}
+
+@Composable
+internal fun ProMaxSectionTitle(label:String) {
+    Text(label,Modifier.fillMaxWidth().padding(top=12.dp,bottom=4.dp),
+        style=MaterialTheme.typography.titleSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+internal fun ProMaxSettingToggle(label:String,checked:Boolean,enabled:Boolean,onChange:(Boolean)->Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min=56.dp)
+        .toggleable(value=checked,enabled=enabled,role=Role.Switch,onValueChange=onChange)
+        .padding(horizontal=4.dp,vertical=4.dp),
+        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+        Text(label,Modifier.weight(1f),style=MaterialTheme.typography.bodyLarge)
+        Switch(checked=checked,onCheckedChange=null,enabled=enabled)
+    }
+}
+
+@Composable
+internal fun ProMaxDivider(modifier:Modifier=Modifier) {
+    HorizontalDivider(modifier=modifier,color=if (LocalProMaxAppearance.current == NativeAppearance.oled)
+        Color(0xff27272c) else Color(0xff303036))
+}
