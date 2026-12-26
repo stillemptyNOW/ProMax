@@ -216,19 +216,45 @@ struct MaxConversation: View {
     @Environment(\.proMaxAppearance) private var appearance
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let chat: RemoteChat
-    @State private var text = ""
     @State private var search = ""
-    @State private var formatted = false
-    @State private var quiet = false
-    @State private var planning = false
     @State private var delayedList = false
-    @State private var when = Date().addingTimeInterval(3600)
-    @State private var draftKey = ""
-    @State private var sending = false
-    @State private var sendUnconfirmed = false
+    @State private var draftRoom: NativeDraftSendLedger.Room?
+    @State private var retryConfirmation: NativeDraftSendLedger.Attempt?
+    @State private var releasingWarning = false
+    @State private var visible = false
+
+    private var draftStatus: NativeDraftSendLedger.Status? {
+        draftRoom.flatMap { session.draftLedger.status(in:$0) }
+    }
+    private var canCompose: Bool { draftStatus != nil && session.stage == .ready }
+    private var sending: Bool { draftStatus == .sending }
+    private var sendUnconfirmed: Bool { draftStatus == .unconfirmed }
+    private var text: String {
+        get { draftRoom.flatMap { session.draftLedger.text(in:$0) } ?? "" }
+        nonmutating set { if let draftRoom { session.editDraft(newValue,in:draftRoom) } }
+    }
+    private var textBinding: Binding<String> { Binding(get:{ text },set:{ text = $0 }) }
+    private var replyBinding: Binding<RemoteMessage?> { Binding(get:{ reply },set:{ reply = $0 }) }
+    private var draftSettings: MaxSession.DraftOptions? { draftRoom.flatMap { session.options(in:$0) } }
+    private func setOption<T>(_ key: WritableKeyPath<MaxSession.DraftOptions,T>, _ value: T) {
+        if let draftRoom { session.updateDraftOptions(in:draftRoom) { $0[keyPath:key] = value } }
+    }
+    private func optionBinding<T>(_ key: WritableKeyPath<MaxSession.DraftOptions,T>, fallback: T) -> Binding<T> {
+        Binding(get:{ draftSettings?[keyPath:key] ?? fallback },set:{ setOption(key,$0) })
+    }
+    private var formatted: Bool {
+        get { draftSettings?.formatted ?? false }
+        nonmutating set { setOption(\.formatted,newValue) }
+    }
+    private var quiet: Bool { draftSettings?.quiet ?? false }
+    private var planning: Bool { draftSettings?.planning ?? false }
+    private var when: Date { draftSettings?.when ?? Date() }
+    private var reply: RemoteMessage? {
+        get { draftSettings?.reply }
+        nonmutating set { setOption(\.reply,newValue) }
+    }
     @StateObject private var recording = ComposerRecordingModel()
     @Environment(\.scenePhase) private var scenePhase
-    @State private var reply: RemoteMessage?
     @State private var results: [RemoteMessage]?
     @State private var searching = false
     @State private var searchError = false
@@ -257,7 +283,7 @@ struct MaxConversation: View {
                         let item = row.element
                         let previous = group && index > 0 && OutlineBubbleGrouping.canJoin(visible[index-1],item)
                         let next = group && index+1 < visible.count && OutlineBubbleGrouping.canJoin(item,visible[index+1])
-                        ConversationBubble(item:item,chat:chat.id,reply:$reply,
+                        ConversationBubble(item:item,chat:chat.id,reply:replyBinding,
                                            joinsPrevious:previous,joinsNext:next,directPeer:chat.peer,
                                            maxBubbleWidth:bubbleWidth).id(item.id)
                     }
@@ -285,7 +311,7 @@ struct MaxConversation: View {
                         Spacer(minLength:4)
                         Button { self.reply = nil } label: {
                             Image(systemName:"xmark").frame(width:44,height:44)
-                        }.disabled(sending).accessibilityLabel("Отменить ответ")
+                        }.disabled(!canCompose).accessibilityLabel("Отменить ответ")
                     }.padding(.horizontal,12).padding(.vertical,3).padding(.horizontal,12)
                 }
                 if let url = MessageFormat.link(text) { LinkCard(url:url).id(url).padding(.horizontal,12) }
@@ -295,12 +321,19 @@ struct MaxConversation: View {
                 }
                 if quiet { Label("Без звука",systemImage:"bell.slash").font(.caption) }
                 if planning {
-                    DatePicker("Отправить",selection:$when,in:Date()...,displayedComponents:[.date,.hourAndMinute]).padding(.horizontal)
+                    DatePicker("Отправить",selection:optionBinding(\.when,fallback:when),in:Date()...,displayedComponents:[.date,.hourAndMinute]).padding(.horizontal)
                 }
                 recordingPanel
                 if sendUnconfirmed {
-                    Label("MAX не подтвердил отправку. Проверьте историю.",systemImage:"exclamationmark.circle")
-                        .font(.caption2).foregroundStyle(.orange).padding(.horizontal,12)
+                    VStack(spacing:4) {
+                        Label("MAX не подтвердил отправку. Проверьте историю.",systemImage:"exclamationmark.circle")
+                            .font(.caption2).foregroundStyle(.orange)
+                        Button("Проверил историю") {
+                            retryConfirmation = draftRoom.flatMap { session.draftLedger.unresolved($0) }
+                            releasingWarning = true
+                            confirm = retryConfirmation != nil
+                        }.font(.caption)
+                    }.padding(.horizontal,12)
                 }
                 composer
             // The layout container must not displace its interactive child IDs.
@@ -340,30 +373,33 @@ struct MaxConversation: View {
         // paint an opaque OLED navigation-bar slab behind its three controls.
         .toolbarBackground(appearance == .oled ? .hidden : .automatic,for:.navigationBar)
         .sheet(isPresented:$delayedList) { DelayedList(chat:chat.id).proMaxPresentation() }
-        .onAppear {
-            let key = "draft.\(session.account).\(chat.id)"
-            if draftKey != key {
-                draftKey = key
-                text = (try? SessionKey.get(key)) ?? ""
-            }
-        }
+        .onAppear { visible = true; refreshDraft() }
         .onChange(of:text) { _,value in
-            if !sending { sendUnconfirmed = false }
-            if !draftKey.isEmpty { try? SessionKey.set(value.isEmpty ? nil : value,draftKey) }
             if !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { recording.cancel() }
         }
-        .onDisappear { recording.cancel() }
+        .onDisappear { visible = false; recording.cancel() }
         .onChange(of:scenePhase) { _, phase in if phase != .active { recording.cancel() } }
-        .onChange(of:session.account) { _,_ in recording.cancel() }
-        .onChange(of:session.stage) { _, stage in if stage != .ready { recording.cancel() } }
+        .onChange(of:session.account) { _,_ in recording.cancel(); resetConfirmation() }
+        .onChange(of:session.stage) { _, stage in
+            if stage != .ready { recording.cancel(); resetConfirmation() }
+            else { refreshDraft() }
+        }
         .onChange(of:session.callInbox.current?.id) { _, id in if id != nil { recording.cancel() } }
         .task { await session.history(chat.id) }
-        .alert("Отправить в «\(chat.title)»?",isPresented:$confirm) {
-            Button("Отправить") { submit() }
-            Button("Отмена",role:.cancel) {}
+        .alert(releasingWarning ? "Разрешить следующие отправки?" : "Отправить в «\(chat.title)»?",isPresented:$confirm) {
+            Button(releasingWarning ? "Разрешить" : retryConfirmation != nil ? "Всё равно отправить" : "Отправить") {
+                let attempt = retryConfirmation, release = releasingWarning
+                resetConfirmation()
+                if release {
+                    if let attempt, let draftRoom { session.releaseUnconfirmedDraft(attempt,in:draftRoom) }
+                } else { submit(retrying:attempt) }
+            }
+            Button("Отмена",role:.cancel) { resetConfirmation() }
         } message: {
-            Text((sendUnconfirmed ? "Предыдущая отправка не подтверждена. Проверьте историю перед повтором.\n\n" : "") +
-                 (planning ? when.formatted() + " · " : "") + String(text.prefix(160)))
+            Text(releasingWarning
+                 ? "Предыдущее сообщение могло быть доставлено. Черновик останется; повторная отправка может создать дубль."
+                 : (retryConfirmation != nil ? "Предыдущее сообщение могло быть доставлено. Проверьте историю: при повторе возможен дубль.\n\n" : "") +
+                   (planning ? when.formatted() + " · " : "") + String(text.prefix(160)))
         }
     }
 
@@ -386,11 +422,11 @@ struct MaxConversation: View {
     private var options: some View {
         Menu {
             Button("Вложения пока недоступны",systemImage:"paperclip") {}.disabled(true)
-            Toggle("Без звука",isOn:$quiet)
-            Toggle("Отправить позже",isOn:$planning)
+            Toggle("Без звука",isOn:optionBinding(\.quiet,fallback:false))
+            Toggle("Отправить позже",isOn:optionBinding(\.planning,fallback:false))
             Button("Отложенные сообщения",systemImage:"clock") { delayedList = true }
             Menu("Формат текста",systemImage:"textformat") {
-                Toggle("Разметка",isOn:$formatted)
+                Toggle("Разметка",isOn:optionBinding(\.formatted,fallback:false))
                 ForEach(TextMark.allCases,id:\.self) { mark in
                     Button(mark.title + "  " + mark.marker) {
                         formatted = true
@@ -399,7 +435,7 @@ struct MaxConversation: View {
                 }
             }
         } label: { composerIcon("paperclip", filled:false) }
-        .disabled(sending || recording.busy).accessibilityLabel("Вложения и параметры сообщения")
+        .disabled(!canCompose || recording.busy).accessibilityLabel("Вложения и параметры сообщения")
         .accessibilityIdentifier("composer-attachments")
     }
 
@@ -439,9 +475,9 @@ struct MaxConversation: View {
         return HStack(alignment:.bottom,spacing:8) {
             options
             HStack(alignment:.bottom,spacing:4) {
-                TextField("Сообщение",text:$text,prompt:composerPrompt,axis:.vertical)
+                TextField("Сообщение",text:textBinding,prompt:composerPrompt,axis:.vertical)
                     .lineLimit(1...6).padding(.leading,14).padding(.vertical,10)
-                    .disabled(sending || recording.busy)
+                    .disabled(!canCompose || recording.busy)
                     .accessibilityLabel("Сообщение")
                     .accessibilityIdentifier("composer-input")
                 Menu {
@@ -454,19 +490,23 @@ struct MaxConversation: View {
                         .frame(width:21,height:21)
                         .frame(width:44,height:44)
                         .contentShape(Rectangle())
-                }.disabled(sending || recording.busy).accessibilityLabel("Добавить эмодзи")
+                }.disabled(!canCompose || recording.busy).accessibilityLabel("Добавить эмодзи")
             }.frame(minHeight:46).background(composerFill,in:RoundedRectangle(cornerRadius:23))
                 .overlay(RoundedRectangle(cornerRadius:23).strokeBorder(composerBorder,lineWidth:0.8))
             if hasText {
                 Button {
-                    if sendUnconfirmed || planning || (protect && rows.isEmpty) { confirm = true } else { submit() }
+                    if sendUnconfirmed || planning || (protect && rows.isEmpty) {
+                        retryConfirmation = draftRoom.flatMap { session.draftLedger.unresolved($0) }
+                        releasingWarning = false
+                        confirm = true
+                    } else { submit() }
                 } label: { composerIcon(sending || planning ? "clock" : sendUnconfirmed ? "exclamationmark" : "arrow.up",filled:!sending && !sendUnconfirmed) }
-                .disabled(sending || recording.busy)
+                .disabled(!canCompose || sending || recording.busy)
                 .accessibilityLabel(sending ? "Отправляется" : sendUnconfirmed ? "Отправка не подтверждена" : "Отправить в MAX")
                 .accessibilityIdentifier("composer-send")
             } else {
                 ComposerModeControl(
-                    mode:recording.mode, enabled:!sending,
+                    mode:recording.mode, enabled:canCompose && !sending && !sendUnconfirmed,
                     content:composerIcon(recording.mode == .voice ? "mic" : "video",filled:false),
                     toggle:{ recording.toggleMode() },
                     begin:{ locked in
@@ -525,22 +565,26 @@ struct MaxConversation: View {
         }
     }
 
-    private func submit() {
-        guard !sending else { return }
-        sending = true
-        sendUnconfirmed = false
+    private func resetConfirmation() {
+        confirm = false; retryConfirmation = nil; releasingWarning = false
+    }
+
+    private func refreshDraft() {
+        // A stale navigation destination must never attach to a different owner.
+        if let draftRoom, draftRoom.account != session.account { return }
+        if let room = session.openDraft(chat.id) { draftRoom = room }
+    }
+
+    private func submit(retrying previous: NativeDraftSendLedger.Attempt? = nil) {
+        guard let draftRoom, let submission = session.claimDraft(draftRoom,explicitlyRetrying:previous) else { return }
+        // The text/options and the unique claim are captured *before* creating
+        // a Task. The session, not this view, settles and persists the result.
         Task {
-            let scheduled = planning
-            if await session.send(text,to:chat.id,reply:reply,formatted:formatted,at:scheduled ? when : nil,notify:!quiet) {
-                try? SessionKey.set(nil,draftKey)
-                text = ""; reply = nil; search = ""; formatted = false; quiet = false; planning = false
-                if scheduled && session.issue == nil { delayedList = true }
-            } else {
-                // There is no optimistic pending row in the native wire model.
-                // Keep the actual composer text on failure and never fake ACK.
-                sendUnconfirmed = true
+            let result = await session.sendDraft(submission)
+            if result == .cleared, submission.scheduled, visible,
+               session.draftLedger.status(in:draftRoom) != nil, session.issue == nil {
+                delayedList = true
             }
-            sending = false
         }
     }
 }

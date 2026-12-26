@@ -133,11 +133,34 @@ enum SessionKey {
     }
     private var waiting: [Int: Pending] = [:]
     private var generation = 0
+    @Published private(set) var draftLedger = NativeDraftSendLedger()
+
+    struct DraftOptions {
+        var reply: RemoteMessage?
+        var formatted = false
+        var quiet = false
+        var planning = false
+        var when = Date().addingTimeInterval(3600)
+
+        func same(as other: DraftOptions) -> Bool {
+            formatted == other.formatted && quiet == other.quiet &&
+            planning == other.planning && when == other.when &&
+            reply?.id == other.reply?.id && reply?.sender == other.reply?.sender &&
+            reply?.time == other.reply?.time && reply?.text == other.reply?.text
+        }
+    }
+    struct DraftSubmission {
+        let attempt: NativeDraftSendLedger.Attempt
+        fileprivate let options: DraftOptions
+        var scheduled: Bool { options.planning }
+    }
+    @Published private var draftOptions: [Int: DraftOptions] = [:]
     private let network = URLSession(configuration: .ephemeral)
 
     private func close() {
         activity?.cancel()
         retry?.cancel()
+        draftLedger.disconnected(generation:generation)
         generation += 1
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
@@ -166,6 +189,18 @@ enum SessionKey {
 
     #if DEBUG
     var fixture: ((Int, Fields?) throws -> Fields)?
+    // Only usable while the regular fixture is installed; never routes to MAX.
+    var delayedSendFixture: ((Fields?) async throws -> Fields)?
+    private(set) var fixtureDrafts: [String: String] = [:]
+    func replaceFixtureDraft(_ text: String, account: Int, chat: Int) {
+        guard fixture != nil else { return }
+        fixtureDrafts[draftKey(account:account,chat:chat)] = text
+    }
+    func disconnectFixture() {
+        guard fixture != nil else { return }
+        close()
+        stage = .offline
+    }
     func receiveFixture(_ frame: MaxFrame) {
         guard fixture != nil else { return }
         event(frame)
@@ -174,20 +209,28 @@ enum SessionKey {
 
     private func request(_ op: Int, _ data: Fields? = nil) async throws -> Fields {
         #if DEBUG
-        if let fixture { return try fixture(op,data) }
+        if let fixture {
+            if op == 64, let delayedSendFixture { return try await delayedSendFixture(data) }
+            return try fixture(op,data)
+        }
         #endif
         guard let socket else { throw WireError.disconnected }
         if sequence >= 65535 { lost(); throw WireError.disconnected }
         sequence += 1
-        let id = sequence
+        let id = sequence, requestGeneration = generation
         let packet = try MaxFrame.pack(op, id, data)
         return try await withCheckedThrowingContinuation { continuation in
             let timer = Task { [weak self] in
                 do { try await Task.sleep(for: .seconds(25)) } catch { return }
-                self?.waiting.removeValue(forKey: id)?.result.resume(throwing: WireError.disconnected)
+                guard let self, self.generation == requestGeneration else { return }
+                self.waiting.removeValue(forKey: id)?.result.resume(throwing: WireError.disconnected)
             }
             waiting[id] = Pending(opcode: op, result: continuation, timeout: timer)
             Task {
+                // A queued task cannot transmit after its request timed out or
+                // another account/transport replaced this generation.
+                guard self.generation == requestGeneration, self.socket === socket,
+                      self.waiting[id]?.opcode == op else { return }
                 do { try await socket.send(.data(packet)) }
                 catch { if self.socket === socket { self.lost() } }
             }
@@ -329,7 +372,15 @@ enum SessionKey {
         guard !busy else { return }
         provisionalLogin.clear()
         close()
-        do { try SessionKey.set(nil) } catch { issue = "Не удалось удалить ключ сессии."; return }
+        do {
+            #if DEBUG
+            if fixture == nil { try SessionKey.set(nil) }
+            #else
+            try SessionKey.set(nil)
+            #endif
+        } catch { issue = "Не удалось удалить ключ сессии."; return }
+        draftLedger.signOut()
+        draftOptions.removeAll()
         challenge = ""
         chats = [:]; names = [:]; messages = [:]; exhausted = []
         calls = []; callsIssue = false; loadingCalls = false
@@ -346,19 +397,25 @@ enum SessionKey {
 
     private func login(_ token: String) async throws {
         stage = .syncing
+        let current = generation
         let response = try await request(19, ["token":token,"interactive":true,"presenceSync":-1,"chatsSync":-1,"contactsSync":-1])
+        guard current == generation else { throw WireError.disconnected }
         guard let profile = response["profile"] as? Fields, let me = profile["contact"] as? Fields,
               let own = me["id"] as? Int, own != 0 else { throw WireError.malformed }
         try storeLogin((response["token"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? token)
         provisionalLogin.clear()
-        if account != own { callInbox = MaxCallInbox() }
+        if account != own {
+            callInbox = MaxCallInbox()
+            draftLedger.signOut()
+            draftOptions.removeAll()
+        }
         account = own
         chats = [:]; names = [:]; messages = [:]; exhausted = []
         calls = []; callsIssue = false; loadingCalls = false
         if response["contacts"] == nil {
-            let current = generation
-            if let contacts = try? await request(8,["contactsSync":0]) { apply(contacts) }
+            let contacts = try? await request(8,["contactsSync":0])
             guard current == generation else { throw WireError.disconnected }
+            if let contacts { apply(contacts) }
         }
         apply(response)
         var marker = response["chatMarker"] as? Int
@@ -366,12 +423,15 @@ enum SessionKey {
         while let cursor = marker, cursor > 0 {
             guard seen.count < 200, seen.insert(cursor).inserted else { throw WireError.limit }
             let page = try await request(53,["marker":cursor,"count":50])
+            guard current == generation else { throw WireError.disconnected }
             guard let list = page["chats"] as? [Fields] else { throw WireError.malformed }
             if list.isEmpty { break }
             apply(page)
             marker = page["marker"] as? Int
             if marker == cursor { break }
         }
+        guard current == generation else { throw WireError.disconnected }
+        draftLedger.ready(account:own,generation:current)
         stage = .ready
     }
 
@@ -501,33 +561,218 @@ enum SessionKey {
         }
     }
 
+    // MARK: Account/chat-scoped composer transaction
+    private func draftKey(account: Int, chat: Int) -> String { "draft.\(account).\(chat)" }
+
+    private func readDraft(_ key: String) throws -> String? {
+        #if DEBUG
+        if fixture != nil { return fixtureDrafts[key] }
+        #endif
+        return try SessionKey.get(key)
+    }
+
+    private func writeDraft(_ text: String?, _ key: String) {
+        #if DEBUG
+        if fixture != nil { fixtureDrafts[key] = text; return }
+        #endif
+        do { try SessionKey.set(text,key) }
+        catch { issue = "Не удалось сохранить черновик в Связке ключей." }
+    }
+
+    func openDraft(_ chat: Int) -> NativeDraftSendLedger.Room? {
+        guard stage == .ready, account > 0, chats[chat] != nil else { return nil }
+        if let room = draftLedger.room(chat:chat) { return room }
+        do {
+            let restored = try readDraft(draftKey(account:account,chat:chat)) ?? ""
+            let room = draftLedger.open(chat:chat,restored:restored)
+            if room != nil, draftOptions[chat] == nil { draftOptions[chat] = DraftOptions() }
+            return room
+        } catch { issue = "Не удалось открыть сохранённый черновик."; return nil }
+    }
+
+    func options(in room: NativeDraftSendLedger.Room) -> DraftOptions? {
+        guard draftLedger.text(in:room) != nil else { return nil }
+        return draftOptions[room.chat]
+    }
+
+    func editDraft(_ text: String, in room: NativeDraftSendLedger.Room) {
+        guard draftLedger.text(in:room) != text,
+              draftLedger.edit(text,in:room) else { return }
+        writeDraft(text.isEmpty ? nil : text,draftKey(account:room.account,chat:room.chat))
+    }
+
+    func updateDraftOptions(in room: NativeDraftSendLedger.Room, _ update: (inout DraftOptions) -> Void) {
+        guard let text = draftLedger.text(in:room), let prior = options(in:room) else { return }
+        var options = prior
+        update(&options)
+        guard !options.same(as:prior), draftLedger.edit(text,in:room,metadataChanged:true) else { return }
+        draftOptions[room.chat] = options
+    }
+
+    /// Called only by an explicit confirmation after the duplicate warning.
+    /// No message is sent or cleared: it merely unlocks future submissions.
+    func releaseUnconfirmedDraft(_ attempt: NativeDraftSendLedger.Attempt,
+                                 in room: NativeDraftSendLedger.Room) {
+        guard stage == .ready else { return }
+        if draftLedger.resolve(attempt,in:room,verifiedDelivered:false) == .preserved { issue = nil }
+    }
+
+    /// Only the exact unresolved attempt shown in a user-confirmed warning may
+    /// be released. Merely reopening the view or reconnecting never retries.
+    func claimDraft(_ room: NativeDraftSendLedger.Room,
+                    explicitlyRetrying previous: NativeDraftSendLedger.Attempt? = nil) -> DraftSubmission? {
+        guard stage == .ready, let text = draftLedger.text(in:room),
+              !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+              let settings = options(in:room), validateDraft(settings) else { return nil }
+        if let uncertain = draftLedger.unresolved(room) {
+            guard previous == uncertain else { return nil }
+            _ = draftLedger.resolve(uncertain,in:room,verifiedDelivered:false)
+        } else if previous != nil { return nil }
+        guard let attempt = draftLedger.claim(room) else { return nil }
+        issue = nil
+        return DraftSubmission(attempt:attempt,options:settings)
+    }
+
+    private func strictInteger(_ raw: Any?) -> Int? {
+        guard let raw, type(of:raw) == Int.self else { return nil }
+        return raw as? Int
+    }
+
+    private func positiveMessageID(_ raw: Any?) -> Int? {
+        if let integer = strictInteger(raw), integer > 0 { return integer }
+        guard let text = raw as? String, let integer = Int(text), integer > 0,
+              String(integer) == text else { return nil }
+        return integer
+    }
+
+    private func scheduledMilliseconds(_ date: Date) -> Int? {
+        let millis = date.timeIntervalSince1970 * 1000
+        guard date.timeIntervalSinceNow > 10, millis.isFinite,
+              millis >= 1, millis <= 253_402_300_799_999 else { return nil }
+        return Int(millis)
+    }
+
+    private func validateDraft(_ settings: DraftOptions) -> Bool {
+        if settings.planning && scheduledMilliseconds(settings.when) == nil {
+            issue = "Выберите время в будущем."
+            return false
+        }
+        if let reply = settings.reply, positiveMessageID(reply.id) == nil {
+            issue = "Невозможно ответить на это сообщение."
+            return false
+        }
+        return true
+    }
+
+    @discardableResult
+    func sendDraft(_ submission: DraftSubmission) async -> NativeDraftSendLedger.Result {
+        let attempt = submission.attempt, room = attempt.room, settings = submission.options
+        guard draftLedger.canBeginTransmission(attempt) else { return .ignored }
+        guard stage == .ready, chats[room.chat] != nil, validateDraft(settings) else {
+            draftLedger.cancelBeforeTransmission(attempt)
+            return .ignored
+        }
+        guard draftLedger.beginTransmission(attempt) else { return .ignored }
+        let accepted = await send(attempt.text,to:room.chat,reply:settings.reply,
+                                  formatted:settings.formatted,at:settings.planning ? settings.when : nil,notify:!settings.quiet)
+        if accepted {
+            let result = draftLedger.acknowledged(attempt)
+            if result == .cleared {
+                // There is no await between compare-and-clear and the scoped
+                // disk write. A prior owner/view can never clear a newer draft.
+                draftOptions[room.chat] = DraftOptions()
+                let key = draftKey(account:room.account,chat:room.chat)
+                do {
+                    if let persisted = try readDraft(key), persisted != attempt.text {
+                        // Defensive comparison against an unexpected storage
+                        // writer. Never erase a different persisted draft.
+                        _ = draftLedger.edit(persisted,in:room)
+                        return .preserved
+                    }
+                    writeDraft(nil,key)
+                } catch {
+                    // The server acknowledged the send. Do not retry the
+                    // message or delete a Keychain entry we couldn't compare.
+                    issue = "Сообщение отправлено, но не удалось проверить сохранённый черновик."
+                }
+            }
+            return result
+        }
+        draftLedger.notConfirmed(attempt)
+        return .ignored
+    }
+
+    /// Called only on the already correlated op64 response. MAX replies can
+    /// wrap a message or supply the row directly. Explicit scope/echo fields
+    /// must agree, even when the response otherwise looks like a valid row.
+    private func confirmedSendRow(_ response: Fields, owner: Int, chat: Int, cid: Int,
+                                  expectedTime: Int?) -> Fields? {
+        let row: Fields
+        if let wrapped = response["message"] {
+            guard let message = wrapped as? Fields else { return nil }
+            row = message
+        } else { row = response }
+        for fields in [response,row] {
+            if let error = fields["error"], !(error is NSNull) { return nil }
+            if let value = fields["chatId"], strictInteger(value) != chat { return nil }
+            if let value = fields["cid"], strictInteger(value) != cid { return nil }
+            if let value = fields["sender"], strictInteger(value) != owner { return nil }
+        }
+        if let expectedTime {
+            // Legacy delayed-send receipts can contain only delayedAttributes.
+            // Exact pending request correlation plus exact requested time is
+            // required; if a row identity is present it must be valid too.
+            guard let attributes = row["delayedAttributes"] as? Fields,
+                  strictInteger(attributes["timeToFire"]) == expectedTime else { return nil }
+            if let value = row["id"], positiveMessageID(value) == nil { return nil }
+            return row
+        }
+        guard strictInteger(row["sender"]) == owner, owner > 0,
+              positiveMessageID(row["id"]) != nil,
+              let stamp = strictInteger(row["time"]), MaxReadReceiptPolicy.mark(stamp) != nil,
+              row["delayedAttributes"] == nil || row["delayedAttributes"] is NSNull else { return nil }
+        return row
+    }
+
     func send(_ text: String, to id: Int, reply:RemoteMessage? = nil, formatted:Bool = false, at date:Date? = nil, notify:Bool = true) async -> Bool {
         guard stage == .ready, chats[id] != nil, !text.isEmpty else { return false }
-        let current = generation
+        let current = generation, owner = account
         do {
             let content = MessageFormat(text,enabled:formatted)
-            var body:Fields = ["cid":-Int.random(in:1...Int.max/2),"text":content.text,"elements":content.spans,"attaches":[Any]()]
+            let cid = -Int.random(in:1...Int.max/2)
+            var body:Fields = ["cid":cid,"text":content.text,"elements":content.spans,"attaches":[Any]()]
+            var expectedTime: Int?
             if let date {
-                guard date.timeIntervalSinceNow > 10 else { issue = "Выберите время в будущем."; return false }
-                body["delayedAttributes"] = ["timeToFire":Int(date.timeIntervalSince1970*1000),"notifySender":true] as Fields
+                guard let time = scheduledMilliseconds(date) else { issue = "Выберите время в будущем."; return false }
+                expectedTime = time
+                body["delayedAttributes"] = ["timeToFire":time,"notifySender":true] as Fields
             }
             if let reply {
-                guard let target = Int(reply.id) else { throw WireError.malformed }
+                guard let target = positiveMessageID(reply.id) else { throw WireError.malformed }
                 body["link"] = ["type":"REPLY","chatId":id,"messageId":target] as Fields
             }
             let result = try await request(64,["chatId":id,"message":body,"notify":notify])
-            guard current == generation else { return false }
-            if date != nil {
-                let sent = result["message"] as? Fields ?? result
-                if sent["delayedAttributes"] == nil {
-                    issue = "MAX принял запрос без подтверждения времени. Проверьте отложенные и историю до повтора."
+            guard current == generation, owner == account, stage == .ready else { return false }
+            let confirmed = confirmedSendRow(result,owner:owner,chat:id,cid:cid,expectedTime:expectedTime)
+            if expectedTime != nil {
+                guard confirmed != nil else {
+                    issue = "MAX не подтвердил точное время. Проверьте отложенные и историю до повтора."
+                    return false
                 }
                 return true
             }
-            if let row = RemoteMessage(result["message"] as? Fields ?? result) { merge([row],id) }
-            else { await history(id) }
-            return true
-        } catch { issue = "Доставка не подтверждена. Проверьте историю перед повтором."; return false }
+            if let confirmed, let row = RemoteMessage(confirmed) {
+                merge([row],id)
+                return true
+            }
+            // Refresh history, but matching text is not a receipt for this write.
+            await history(id)
+            if current == generation, owner == account { issue = "MAX не подтвердил сообщение. Проверьте историю перед повтором." }
+            return false
+        } catch {
+            if current == generation, owner == account { issue = "Доставка не подтверждена. Проверьте историю перед повтором." }
+            return false
+        }
     }
 
     private func event(_ frame: MaxFrame) {
