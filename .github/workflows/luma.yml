@@ -2,6 +2,7 @@ name: ProMax iPhone
 on:
   push:
     branches: [main, native/luma]
+    paths: ['Luma/**', 'LumaTests/**', 'project.yml', '.github/workflows/luma.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,8 +15,10 @@ jobs:
       - name: Prepare Xcode
         run: |
           sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | grep -vi beta | sort -V | tail -1)/Contents/Developer"
-          brew install xcodegen
-          xcodegen generate
+          curl -fsSL --retry 3 https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o generator.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  generator.zip" | shasum -a 256 -c -
+          unzip -q generator.zip
+          ./xcodegen/bin/xcodegen generate
       - name: Compile
         run: |
           set -o pipefail

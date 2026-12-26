@@ -9,6 +9,14 @@ final class PolicyTests: XCTestCase {
         XCTAssertEqual(policy.commands(for: .reply("ok")), [.reply("ok")])
     }
 
+    func testStoryRing() {
+        let story = SavedStory()
+        XCTAssertFalse(story.isActive(at: story.added.addingTimeInterval(-1)))
+        XCTAssertTrue(story.isActive(at: story.added))
+        XCTAssertTrue(story.isActive(at: story.added.addingTimeInterval(86399)))
+        XCTAssertFalse(story.isActive(at: story.added.addingTimeInterval(86400)))
+    }
+
     func testTrust() {
         let tag = "v0.1.1-beta+2"
         let name = "ProMax-ios-unsigned.ipa"
