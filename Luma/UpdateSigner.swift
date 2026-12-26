@@ -8,7 +8,7 @@ import ZSign
 
 final class UpdateSigner: NSObject, UIDocumentPickerDelegate {
   static let shared = UpdateSigner()
-  private let queue = DispatchQueue(label: "luma.update.sign", qos: .userInitiated)
+  private let queue = DispatchQueue(label: "promax.update.sign", qos: .userInitiated)
   private var completion: ((String?, String?) -> Void)?
   private var presenter: UIViewController? {
     var top = UIApplication.shared.windows.first(where: { $0.isKeyWindow })?.rootViewController
@@ -29,7 +29,7 @@ final class UpdateSigner: NSObject, UIDocumentPickerDelegate {
 
   private var query: [String: Any] {
     [kSecClass as String: kSecClassGenericPassword,
-     kSecAttrService as String: "io.github.stillemptynow.luma.ipa-signing",
+     kSecAttrService as String: "io.github.stillemptynow.promax.ipa-signing",
      kSecAttrAccount as String: "local-update",
      kSecAttrSynchronizable as String: false]
   }
@@ -80,7 +80,7 @@ final class UpdateSigner: NSObject, UIDocumentPickerDelegate {
           let entitlements = config["Entitlements"] as? [String: Any],
           let appID = entitlements["application-identifier"] as? String,
           appID == "\(prefix).\(bundle)" else {
-      throw Failure("Для обновления нужен профиль той же команды с точным Bundle ID установленного Luma. Профили со звёздочкой не поддерживаются.")
+      throw Failure("Для обновления нужен профиль той же команды с точным Bundle ID установленного ProMax. Профили со звёздочкой не поддерживаются.")
     }
     guard (config["ProvisionsAllDevices"] as? Bool == true) ||
             ((config["ProvisionedDevices"] as? [String])?.isEmpty == false) else {
@@ -217,10 +217,10 @@ final class UpdateSigner: NSObject, UIDocumentPickerDelegate {
           let bundle = Bundle.main.bundleIdentifier,
           let installed = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
           let currentBuild = Int(installed), build > currentBuild else {
-      throw Failure("Файл не является более новой сборкой Luma.")
+      throw Failure("Файл не является более новой сборкой ProMax.")
     }
     let source = URL(fileURLWithPath: path).resolvingSymlinksInPath()
-    guard source.lastPathComponent.hasPrefix("luma-update-"), source.pathExtension == "ipa",
+    guard source.lastPathComponent.hasPrefix("promax-update-"), source.pathExtension == "ipa",
           source.path.hasPrefix(fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].resolvingSymlinksInPath().path + "/"),
           expected.count == 64 else { throw Failure("Недопустимый источник обновления.") }
     let work = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -244,14 +244,14 @@ final class UpdateSigner: NSObject, UIDocumentPickerDelegate {
     let unpacked = work.appendingPathComponent("unpacked", isDirectory: true)
     try fm.unzipItem(at: archiveURL, to: unpacked)
     let payload = unpacked.appendingPathComponent("Payload", isDirectory: true)
-    let app = payload.appendingPathComponent("Luma.app", isDirectory: true)
-    guard try fm.contentsOfDirectory(atPath: payload.path) == ["Luma.app"],
+    let app = payload.appendingPathComponent("ProMax.app", isDirectory: true)
+    guard try fm.contentsOfDirectory(atPath: payload.path) == ["ProMax.app"],
           let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: app.appendingPathComponent("Info.plist")), format: nil) as? [String: Any],
-          info["CFBundleIdentifier"] as? String == "io.github.stillemptynow.luma",
-          info["CFBundleExecutable"] as? String == "Luma",
+          info["CFBundleIdentifier"] as? String == "io.github.stillemptynow.promax",
+          info["CFBundleExecutable"] as? String == "ProMax",
           info["CFBundleShortVersionString"] as? String == version,
           info["CFBundleVersion"] as? String == String(build) else {
-      throw Failure("Содержимое IPA не соответствует версии Luma.")
+      throw Failure("Содержимое IPA не соответствует версии ProMax.")
     }
     let key = work.appendingPathComponent("sign.p12")
     let provision = work.appendingPathComponent("profile.mobileprovision")
@@ -263,7 +263,7 @@ final class UpdateSigner: NSObject, UIDocumentPickerDelegate {
           try Data(contentsOf: app.appendingPathComponent("embedded.mobileprovision")) == credentials.profile else {
       throw Failure("Не удалось подписать IPA. Проверьте сертификат и профиль.")
     }
-    let output = source.deletingLastPathComponent().appendingPathComponent("Luma-\(build)-signed.ipa")
+    let output = source.deletingLastPathComponent().appendingPathComponent("ProMax-\(build)-signed.ipa")
     let temp = work.appendingPathComponent("signed.ipa")
     try fm.zipItem(at: payload, to: temp, shouldKeepParent: true, compressionMethod: .deflate)
     if fm.fileExists(atPath: output.path) { try fm.removeItem(at: output) }

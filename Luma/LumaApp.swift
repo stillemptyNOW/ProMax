@@ -2,7 +2,7 @@ import SwiftUI
 import WebKit
 
 @main
-struct LumaApp: App {
+struct ProMaxApp: App {
     @AppStorage("started") private var started = false
     @AppStorage("appearance") private var appearance = 0
     @AppStorage("desktop") private var desktop = false
@@ -13,11 +13,7 @@ struct LumaApp: App {
             Group {
                 if started {
                     TabView {
-                        ChatsView().safeAreaInset(edge: .top, spacing: 0) {
-                            Button { online = true } label: {
-                                Label("Открыть MAX Web", systemImage: "globe").font(.subheadline.weight(.semibold))
-                            }.buttonStyle(.bordered).buttonBorderShape(.capsule)
-                        }.tabItem { Label("Чаты", systemImage: "bubble.left.and.bubble.right.fill") }
+                        ChatsView(openWeb: { online = true }).tabItem { Label("Чаты", systemImage: "bubble.left.and.bubble.right.fill") }
                         PeopleView().tabItem { Label("Контакты", systemImage: "person.crop.circle.fill") }
                         CallsView().tabItem { Label("Звонки", systemImage: "phone.fill") }
                         Preferences().tabItem { Label("Настройки", systemImage: "gearshape.fill") }
@@ -43,7 +39,7 @@ private struct Welcome: View {
             VStack(spacing: 20) {
                 Image("Mark").resizable().frame(width: 104, height: 104)
                     .clipShape(RoundedRectangle(cornerRadius: 26)).shadow(color: .indigo.opacity(0.23), radius: 25, y: 12)
-                Text("Luma").font(.system(size: 48, weight: .bold, design: .rounded))
+                Text("ProMax").font(.system(size: 48, weight: .bold, design: .rounded))
                 Text("Ваши записи и контакты на iPhone").foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 16) {
                     Label("Профиль браузера", systemImage: "iphone").font(.headline)
@@ -56,7 +52,7 @@ private struct Welcome: View {
                 Button { finish(true) } label: { Text("Перейти к входу в MAX").frame(maxWidth: .infinity) }
                     .buttonStyle(.borderedProminent).controlSize(.large).buttonBorderShape(.capsule)
                 Button("Продолжить локально") { finish(false) }
-                Text("Вход проходит на web.max.ru. История MAX не копируется в локальные чаты Luma.").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                Text("Вход проходит на web.max.ru. История MAX не копируется в локальные чаты ProMax.").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }.padding(.horizontal, 22).padding(.top, 65)
         }.background(Color(uiColor: .systemGroupedBackground))
     }
@@ -99,6 +95,9 @@ private struct Preferences: View {
     @AppStorage("appearance") var appearance = 0
     @AppStorage("desktop") var desktop = false
     @State var search = ""
+    @AppStorage("showGreeting") var greeting = false
+    @AppStorage("confirmFirst") var protect = true
+    @AppStorage("confirmCalls") var calls = true
     @State var clear = false
     func match(_ title: String) -> Bool { search.isEmpty || title.localizedCaseInsensitiveContains(search) }
     func row(_ title: String, _ symbol: String, _ color: Color) -> some View {
@@ -110,12 +109,13 @@ private struct Preferences: View {
     var body: some View {
         NavigationStack {
             List {
-                if search.isEmpty {
+                if match("Мой профиль") {
+                    NavigationLink { MyProfile() } label: { row("Мой профиль", "person.fill", .indigo) }
                     Section {
                         HStack(spacing: 15) {
                             Image("Mark").resizable().frame(width: 62, height: 62).clipShape(RoundedRectangle(cornerRadius: 17))
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("Luma").font(.title2.bold())
+                                Text("ProMax").font(.title2.bold())
                                 Text("0.1.0 Beta · На этом iPhone").font(.subheadline).foregroundStyle(.secondary)
                             }
                         }.padding(.vertical, 6)
@@ -129,6 +129,23 @@ private struct Preferences: View {
                     }
                 }
                 Section {
+                    if match("Чаты стикер звонок сообщение защита") {
+                        NavigationLink {
+                            Form {
+                                Section {
+                                    Toggle("Приветственный стикер", isOn: $greeting)
+                                    Toggle("Подтверждать первое сообщение", isOn: $protect)
+                                    Toggle("Подтверждать звонки", isOn: $calls)
+                                } footer: {
+                                    Text("Для локальных чатов и набора номера в ProMax. Стикер добавляется в черновик. MAX Web работает отдельно.")
+                                }
+                            }.navigationTitle("Чаты и звонки")
+                        } label: { row("Чаты и звонки", "bubble.left.fill", .green) }
+                    }
+                    if match("Сайт проекта ProMax") {
+                        Link(destination: URL(string: "https://proma-x.xyz/")!) { row("Сайт ProMax", "globe", .blue) }
+                    }
+                    if match("Иконка приложения") { NavigationLink { IconPicker() } label: { row("Иконка приложения", "app.fill", .gray) } }
                     if match("Оформление") {
                         Picker(selection: $appearance) {
                             Text("Система").tag(0)
@@ -145,7 +162,7 @@ private struct Preferences: View {
                                 }
                             }
                     }
-                } footer: { Text("Luma не собирает телеметрию. У MAX Web и ElevenLabs свои правила обработки данных.") }
+                } footer: { Text("ProMax не собирает телеметрию. У MAX Web и ElevenLabs свои правила обработки данных.") }
             }.navigationTitle("Настройки").navigationBarTitleDisplayMode(.inline)
              .searchable(text: $search, prompt: "Поиск в настройках")
         }

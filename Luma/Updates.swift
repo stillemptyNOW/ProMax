@@ -26,7 +26,7 @@ struct Release: Decodable {
         guard !draft, parsed != nil else { return nil }
         return assets.first { file in
             let url = file.browser_download_url
-            return file.name == "Luma-ios-unsigned.ipa" && file.size > 0 && file.size < 300_000_000 &&
+            return file.name == "ProMax-ios-unsigned.ipa" && file.size > 0 && file.size < 300_000_000 &&
                 file.digest?.range(of: #"^sha256:[a-f0-9]{64}$"#, options: .regularExpression) != nil &&
                 url.scheme == "https" && url.host == "github.com" && url.user == nil &&
                 url.password == nil && url.port == nil && url.query == nil && url.fragment == nil &&
@@ -68,7 +68,7 @@ struct Release: Decodable {
             let (file, response) = try await URLSession.shared.download(from: item.browser_download_url)
             guard (response as? HTTPURLResponse)?.statusCode == 200,
                   try file.resourceValues(forKeys: [.fileSizeKey]).fileSize == item.size else { throw URLError(.badServerResponse) }
-            let destination = URL.cachesDirectory.appending(path: "luma-update-\(UUID()).ipa")
+            let destination = URL.cachesDirectory.appending(path: "promax-update-\(UUID()).ipa")
             try FileManager.default.moveItem(at: file, to: destination)
             defer { try? FileManager.default.removeItem(at: destination) }
             note = "Проверяем и подписываем IPA…"
@@ -109,7 +109,7 @@ struct UpdateScreen: View {
     var body: some View {
         @Bindable var updates = updates
         Form {
-            Section("Luma 0.1.0 Beta") {
+            Section("ProMax 0.1.0 Beta") {
                 Toggle("Проверять при запуске", isOn: $autoCheck)
                 Button("Проверить обновления") { Task { await updates.check() } }
                 if !updates.note.isEmpty { Text(updates.note).foregroundStyle(.secondary) }

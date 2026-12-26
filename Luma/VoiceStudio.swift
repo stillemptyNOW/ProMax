@@ -238,7 +238,7 @@ struct VoiceStudio: View {
             let granted = await AVAudioApplication.requestRecordPermission()
             guard !Task.isCancelled else { return }
             guard granted else {
-                issue = "Разрешите Luma доступ к микрофону в настройках iOS."
+                issue = "Разрешите ProMax доступ к микрофону в настройках iOS."
                 return
             }
             let file = URL.temporaryDirectory.appendingPathComponent("\(UUID()).m4a")
@@ -308,7 +308,7 @@ struct VoiceStudio: View {
                 guard let audio = try? AVAudioPlayer(data: data), audio.duration > 0 else {
                     throw StudioError.audio
                 }
-                let file = URL.temporaryDirectory.appendingPathComponent("Luma-\(UUID()).mp3")
+                let file = URL.temporaryDirectory.appendingPathComponent("ProMax-\(UUID()).mp3")
                 try data.write(to: file, options: [.atomic, .completeFileProtection])
                 stopPlaying()
                 if let output { try? FileManager.default.removeItem(at: output) }
@@ -376,7 +376,7 @@ private final class StudioAPI: NSObject, URLSessionTaskDelegate {
 private enum StudioKey {
     private static var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "Luma.VoiceStudio",
+         kSecAttrService as String: "ProMax.VoiceStudio",
          kSecAttrAccount as String: "ElevenLabs"]
     }
 

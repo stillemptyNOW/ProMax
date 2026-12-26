@@ -1,5 +1,5 @@
 import XCTest
-@testable import Luma
+@testable import ProMax
 
 final class PolicyTests: XCTestCase {
     func testSeparateActions() {
@@ -11,7 +11,7 @@ final class PolicyTests: XCTestCase {
 
     func testTrust() {
         let tag = "v0.1.1-beta+2"
-        let name = "Luma-ios-unsigned.ipa"
+        let name = "ProMax-ios-unsigned.ipa"
         func release(_ host: String, digest: String?) -> Release {
             let url = URL(string: "https://\(host)/stillemptyNOW/ProMax/releases/download/v0.1.1-beta%2B2/\(name)")!
             return Release(tag_name: tag, assets: [ReleaseFile(name: name, digest: digest, browser_download_url: url, size: 23)], draft: false)

@@ -1,14 +1,14 @@
 import SwiftUI
 import UIKit
 
-private struct LumaReadReceipt: Codable, Identifiable {
+private struct ProMaxReadReceipt: Codable, Identifiable {
     let id: String
     let name: String
     let avatar: Data?
     let readAt: Date
 }
 
-private struct LumaNote: Codable, Identifiable {
+private struct ProMaxNote: Codable, Identifiable {
     var id = UUID()
     var created = Date()
     var text: String
@@ -17,28 +17,30 @@ private struct LumaNote: Codable, Identifiable {
     var reaction: String?
     var forwarded = false
     var sourceTitle: String?
-    var receipts: [LumaReadReceipt]?
+    var receipts: [ProMaxReadReceipt]?
 }
 
-private struct LumaThread: Codable, Identifiable {
+private struct ProMaxThread: Codable, Identifiable {
     var id = UUID()
     var title: String
     var modified = Date()
-    var notes: [LumaNote] = []
+    var notes: [ProMaxNote] = []
     var pinnedID: UUID?
     var favorites: Bool?
+    var started: Bool?
+    var isNew: Bool { started != true && notes.isEmpty && favorites != true }
 
-    func note(_ id: UUID?) -> LumaNote? {
+    func note(_ id: UUID?) -> ProMaxNote? {
         notes.first { $0.id == id }
     }
 }
 
 @MainActor
-private final class LumaNotebook: ObservableObject {
-    @Published private(set) var threads: [LumaThread] = []
+private final class ProMaxNotebook: ObservableObject {
+    @Published private(set) var threads: [ProMaxThread] = []
     @Published var problem: String?
     private var loaded = false
-    private let file = URL.applicationSupportDirectory.appending(path: "LumaChats.json")
+    private let file = URL.applicationSupportDirectory.appending(path: "ProMaxChats.json")
 
     init() {
         do {
@@ -46,7 +48,7 @@ private final class LumaNotebook: ObservableObject {
                 at: file.deletingLastPathComponent(), withIntermediateDirectories: true
             )
             if FileManager.default.fileExists(atPath: file.path) {
-                threads = try JSONDecoder().decode([LumaThread].self, from: Data(contentsOf: file))
+                threads = try JSONDecoder().decode([ProMaxThread].self, from: Data(contentsOf: file))
             }
             loaded = true
         } catch {
@@ -55,7 +57,7 @@ private final class LumaNotebook: ObservableObject {
     }
 
     @discardableResult
-    func save(_ updated: [LumaThread]) -> Bool {
+    func save(_ updated: [ProMaxThread]) -> Bool {
         guard loaded else {
             problem = "Хранилище недоступно. Попробуйте перезапустить приложение."
             return false
@@ -72,43 +74,46 @@ private final class LumaNotebook: ObservableObject {
     }
 
     @discardableResult
-    func change(_ id: UUID, _ action: (inout LumaThread) -> Void) -> Bool {
+    func change(_ id: UUID, _ action: (inout ProMaxThread) -> Void) -> Bool {
         guard let index = threads.firstIndex(where: { $0.id == id }) else { return false }
         var updated = threads
         var item = updated.remove(at: index)
+        if !item.notes.isEmpty { item.started = true }
         action(&item)
+        if !item.notes.isEmpty { item.started = true }
         item.modified = Date()
         updated.insert(item, at: 0)
         return save(updated)
     }
 
     func bookmark(_ text: String) {
-        let note = LumaNote(text: text)
+        let note = ProMaxNote(text: text)
         if let favorite = threads.first(where: { $0.favorites == true }) {
             change(favorite.id) { $0.notes.append(note) }
         } else {
-            save([LumaThread(title: "Избранное", notes: [note], favorites: true)] + threads)
+            save([ProMaxThread(title: "Избранное", notes: [note], favorites: true)] + threads)
         }
     }
 }
 
 struct ChatsView: View {
-    @StateObject private var book = LumaNotebook()
+    let openWeb: () -> Void
+    @StateObject private var book = ProMaxNotebook()
     @State private var path: [UUID] = []
     @State private var query = ""
     @State private var creating = false
     @State private var title = ""
-    @State private var deleting: LumaThread?
+    @State private var deleting: ProMaxThread?
     @State private var target: UUID?
 
     private var search: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    private func match(_ thread: LumaThread) -> LumaNote? {
+    private func match(_ thread: ProMaxThread) -> ProMaxNote? {
         guard !search.isEmpty else { return nil }
         return thread.notes.last { $0.text.localizedCaseInsensitiveContains(search) }
     }
 
-    private var results: [LumaThread] {
+    private var results: [ProMaxThread] {
         book.threads.filter {
             search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || match($0) != nil
         }
@@ -157,6 +162,7 @@ struct ChatsView: View {
             .navigationTitle("Чаты")
             .searchable(text: $query, prompt: "Чаты и заметки")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Button("MAX Web", action: openWeb) }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { creating = true } label: {
                         Label("Создать чат", systemImage: "square.and.pencil")
@@ -164,13 +170,13 @@ struct ChatsView: View {
                 }
             }
             .navigationDestination(for: UUID.self) { id in
-                LumaThreadView(book: book, id: id, target: target)
+                ProMaxThreadView(book: book, id: id, target: target)
             }
             .alert("Новый чат", isPresented: $creating) {
                 TextField("Название", text: $title)
                 Button("Отмена", role: .cancel) { title = "" }
                 Button("Создать") {
-                    let item = LumaThread(title: title.trimmingCharacters(in: .whitespacesAndNewlines))
+                    let item = ProMaxThread(title: title.trimmingCharacters(in: .whitespacesAndNewlines))
                     if book.save([item] + book.threads) {
                         query = ""
                         title = ""
@@ -201,7 +207,7 @@ struct ChatsView: View {
         } message: { Text(book.problem ?? "") }
     }
 
-    private func threadRow(_ item: LumaThread, preview: LumaNote?) -> some View {
+    private func threadRow(_ item: ProMaxThread, preview: ProMaxNote?) -> some View {
         HStack(spacing: 12) {
             Group {
                 if item.favorites == true { Image(systemName: "bookmark.fill") }
@@ -227,20 +233,26 @@ struct ChatsView: View {
     }
 }
 
-private struct LumaThreadView: View {
-    @ObservedObject var book: LumaNotebook
+private struct ProMaxThreadView: View {
+    @ObservedObject var book: ProMaxNotebook
     let id: UUID
     let target: UUID?
+    @AppStorage("showGreeting") private var greeting = false
+    @AppStorage("confirmFirst") private var protect = true
+    @Environment(\.dismiss) private var dismiss
+    @State private var ask = false
+    @State private var destinationID: UUID?
+    @State private var studio = false
     @State private var draft = ""
     @State private var savedDraft = ""
     @State private var reply: UUID?
     @State private var editing: UUID?
-    @State private var menu: LumaNote?
-    @State private var forwarding: LumaNote?
+    @State private var menu: ProMaxNote?
+    @State private var forwarding: ProMaxNote?
     @State private var withoutAuthor = false
     @State private var showingReaders = false
     @Environment(\.colorScheme) private var colorScheme
-    @State private var selectingText: LumaNote?
+    @State private var selectingText: ProMaxNote?
     @State private var selection: Set<UUID> = []
     @State private var pendingDeletion: Set<UUID> = []
     @State private var moreReactions = false
@@ -255,13 +267,19 @@ private struct LumaThreadView: View {
     @State private var jumpID = UUID()
     @FocusState private var searchFocused: Bool
 
-    private var thread: LumaThread? { book.threads.first { $0.id == id } }
+    private var thread: ProMaxThread? { book.threads.first { $0.id == id } }
     private var trimmed: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [.indigo.opacity(0.13), .cyan.opacity(0.05), .purple.opacity(0.13)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea()
+            Canvas { ctx, size in
+                for i in 1...150 {
+                    let x = CGFloat((i * 331) % 997) / 997 * size.width
+                    let y = CGFloat((i * i * 31) % 991) / 991 * size.height
+                    let r = CGFloat(i % 4 + 1) * 0.45
+                    ctx.fill(Path(ellipseIn: CGRect(x:x,y:y,width:r,height:r)), with: .color(.white.opacity(Double(i % 7 + 1) / 11)))
+                }
+            }.background(.black).ignoresSafeArea().allowsHitTesting(false)
             if let thread {
                 timeline(thread)
                     .accessibilityHidden(menu != nil)
@@ -272,30 +290,17 @@ private struct LumaThreadView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
-        .toolbar(menu == nil && !searching ? .visible : .hidden, for: .navigationBar)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                VStack(spacing: 1) {
-                    Text(thread?.title ?? "").font(.headline).lineLimit(1)
-                    Text("Локальные заметки").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            if !selection.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Готово") { selection.removeAll() }
-                }
-            } else {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        focused = false
-                        searching = true
-                    } label: { Label("Поиск по чату", systemImage: "magnifyingglass") }
-                }
-            }
-        }
+        .toolbar(.hidden, for: .navigationBar)
+        .environment(\.colorScheme, .dark)
+        .tint(.white)
+        .sheet(isPresented: $studio) { NavigationStack { VoiceStudio() } }
+        .alert("Сохранить первое сообщение в чате «\(thread?.title ?? "")»?", isPresented: $ask) {
+            Button("Сохранить") { submit() }
+            Button("Отмена", role: .cancel) {}
+        } message: { Text(String(trimmed.prefix(160))) }
         .sheet(item: $selectingText) { note in
             NavigationStack {
-                LumaTextSelection(value: note.text).padding()
+                ProMaxTextSelection(value: note.text).padding()
                     .navigationTitle("Выбрать текст")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
@@ -308,14 +313,16 @@ private struct LumaThreadView: View {
             NavigationStack {
                 List(book.threads) { destination in
                     Button {
-                        if book.change(destination.id, {
-                            $0.notes.append(LumaNote(text: note.text, forwarded: !withoutAuthor,
-                                sourceTitle: withoutAuthor ? nil : thread?.title))
-                        }) { forwarding = nil }
+                        if protect && destination.isNew { destinationID = destination.id }
+                        else { forward(note, to: destination.id) }
                     } label: {
                         Label(destination.title, systemImage: "bubble.left")
                     }
                 }
+                .alert("Переслать в новый чат?", isPresented: Binding(get: { destinationID != nil },set: { if !$0 { destinationID = nil } }), presenting: destinationID) { id in
+                    Button("Переслать") { forward(note, to: id) }
+                    Button("Отмена",role:.cancel) {}
+                } message: { id in Text(book.threads.first(where: { $0.id == id })?.title ?? "") }
                 .navigationTitle("Переслать в локальный чат")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Отмена") { forwarding = nil } }
@@ -341,12 +348,41 @@ private struct LumaThreadView: View {
         }
     }
 
-    private func timeline(_ item: LumaThread) -> some View {
+    private func forward(_ note: ProMaxNote, to dest: UUID) {
+        if book.change(dest, { $0.notes.append(ProMaxNote(text: note.text, forwarded: !withoutAuthor, sourceTitle: withoutAuthor ? nil : thread?.title)) }) { forwarding = nil }
+    }
+
+    private func header(_ item: ProMaxThread) -> some View {
+        HStack {
+            Button { dismiss() } label: {
+                Image(systemName:"chevron.left").font(.title2).frame(width:44,height:44).background(.thinMaterial,in: Circle())
+            }.accessibilityLabel("Назад")
+            Spacer(minLength: 0)
+            Button { focused = false; searching = true } label: {
+                VStack(spacing:1) {
+                    Text(item.title).bold().lineLimit(1)
+                    Text("Локальный чат · Поиск").font(.caption).foregroundStyle(.secondary)
+                }.padding(.horizontal,16).frame(minHeight:44).background(.thinMaterial,in: Capsule())
+            }
+            Spacer(minLength: 0)
+            if selection.isEmpty {
+                Menu {
+                    Button("Поиск по чату") { focused = false; searching = true }
+                    Button("Скопировать название") { UIPasteboard.general.string = item.title }
+                } label: {
+                    Text(String(item.title.prefix(1)).uppercased()).bold().frame(width:44,height:44).background(.indigo.gradient,in:Circle())
+                }.accessibilityLabel("Действия чата")
+            } else { Button("Готово") { selection.removeAll() } }
+        }.buttonStyle(.plain).padding(.horizontal,14).padding(.vertical,6)
+    }
+
+    private func timeline(_ item: ProMaxThread) -> some View {
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
                 if searching {
                     searchBar
-                } else if let pin = item.note(item.pinnedID) {
+                } else { header(item) }
+                if !searching, let pin = item.note(item.pinnedID) {
                     Button {
                         withAnimation { proxy.scrollTo(pin.id, anchor: .center) }
                     } label: {
@@ -387,9 +423,11 @@ private struct LumaThreadView: View {
                 .scrollDismissesKeyboard(.interactively)
                 .defaultScrollAnchor(.bottom)
                 .overlay {
-                    if item.notes.isEmpty {
-                        ContentUnavailableView("Первая заметка", systemImage: "square.and.pencil",
-                                               description: Text("Введите текст ниже, чтобы сохранить его в этом чате."))
+                    if greeting && item.isNew && !searching && draft.isEmpty {
+                        Button { draft = "👋"; focused = true } label: {
+                            VStack { Text("👋").font(.system(size:72)); Text("Добавить в черновик").font(.caption) }
+                                .padding().background(.thinMaterial,in:RoundedRectangle(cornerRadius:24))
+                        }
                     }
                 }
                 .onAppear {
@@ -423,7 +461,7 @@ private struct LumaThreadView: View {
         }
     }
 
-    private func bubble(_ note: LumaNote, in item: LumaThread) -> some View {
+    private func bubble(_ note: ProMaxNote, in item: ProMaxThread) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             if note.forwarded {
                 Label(note.sourceTitle.map { "Из чата «\($0)»" } ?? "Переслано",
@@ -455,7 +493,7 @@ private struct LumaThreadView: View {
                     )))
     }
 
-    private func composer(_ item: LumaThread) -> some View {
+    private func composer(_ item: ProMaxThread) -> some View {
         VStack(spacing: 8) {
             if let source = item.note(editing ?? reply) {
                 HStack {
@@ -469,19 +507,25 @@ private struct LumaThreadView: View {
                 }
             }
             HStack(alignment: .bottom, spacing: 9) {
-                TextField("Заметка", text: $draft, axis: .vertical)
+                TextField("Сообщение", text: $draft, axis: .vertical)
                     .focused($focused).lineLimit(1...6)
                     .padding(.horizontal, 14).padding(.vertical, 9)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
-                Button(action: submit) {
+                    .frame(minHeight:44).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 22))
+                if trimmed.isEmpty && editing == nil {
+                    Button { studio = true } label: { Image(systemName:"mic").font(.title2).frame(width:44,height:44).background(.thinMaterial,in:Circle()) }.accessibilityLabel("Голосовая студия")
+                } else {
+                Button {
+                    if protect && item.isNew && editing == nil { ask = true } else { submit() }
+                } label: {
                     Image(systemName: editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill")
                         .font(.system(size: 36))
                 }
                 .disabled(trimmed.isEmpty)
                 .accessibilityLabel("Сохранить")
+                }
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 8).background(.bar)
+        .padding(.horizontal, 12).padding(.vertical, 8)
     }
 
     private func cancelEdit() {
@@ -501,7 +545,7 @@ private struct LumaThreadView: View {
                 note.text = trimmed
                 note.original = original == note.text ? nil : original
             }) { cancelEdit() }
-        } else if book.change(id, { $0.notes.append(LumaNote(text: trimmed, replyID: reply)) }) {
+        } else if book.change(id, { $0.notes.append(ProMaxNote(text: trimmed, replyID: reply)) }) {
             draft = ""
             reply = nil
             highlighted = nil
@@ -509,7 +553,7 @@ private struct LumaThreadView: View {
     }
 
     @discardableResult
-    private func changeNote(_ noteID: UUID, _ action: (inout LumaNote) -> Void) -> Bool {
+    private func changeNote(_ noteID: UUID, _ action: (inout ProMaxNote) -> Void) -> Bool {
         book.change(id) { item in
             if let index = item.notes.firstIndex(where: { $0.id == noteID }) {
                 action(&item.notes[index])
@@ -517,7 +561,7 @@ private struct LumaThreadView: View {
         }
     }
 
-    private func showMenu(_ note: LumaNote) {
+    private func showMenu(_ note: ProMaxNote) {
         guard selection.isEmpty, !searching else { return }
         focused = false
         moreReactions = false
@@ -525,7 +569,7 @@ private struct LumaThreadView: View {
         withAnimation(.easeOut(duration: 0.17)) { menu = note }
     }
 
-    private func contextPanel(_ note: LumaNote, in item: LumaThread) -> some View {
+    private func contextPanel(_ note: ProMaxNote, in item: ProMaxThread) -> some View {
         ZStack {
             Rectangle().fill(.regularMaterial).ignoresSafeArea()
             ScrollView {
@@ -562,7 +606,7 @@ private struct LumaThreadView: View {
         .accessibilityAction(.escape) { menu = nil }
     }
 
-    private func noteActions(_ note: LumaNote, in item: LumaThread) -> some View {
+    private func noteActions(_ note: ProMaxNote, in item: ProMaxThread) -> some View {
         VStack(spacing: 0) {
             if let receipts = note.receipts, !receipts.isEmpty {
                 Button { showingReaders = true } label: {
@@ -625,7 +669,7 @@ private struct LumaThreadView: View {
         .clipShape(RoundedRectangle(cornerRadius: 23))
     }
 
-    private func readerAvatar(_ receipt: LumaReadReceipt) -> some View {
+    private func readerAvatar(_ receipt: ProMaxReadReceipt) -> some View {
         Group {
             if let data = receipt.avatar, let avatar = UIImage(data: data) {
                 Image(uiImage: avatar).resizable().scaledToFill()
@@ -635,7 +679,7 @@ private struct LumaThreadView: View {
         }.frame(width: 30, height: 30).background(.indigo).clipShape(Circle())
     }
 
-    private func readersPanel(_ receipts: [LumaReadReceipt]) -> some View {
+    private func readersPanel(_ receipts: [ProMaxReadReceipt]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Button { showingReaders = false } label: {
                 Label("Назад", systemImage: "arrow.left")
@@ -657,7 +701,7 @@ private struct LumaThreadView: View {
         .overlay(RoundedRectangle(cornerRadius: 24).stroke(.primary.opacity(0.13)))
     }
 
-    private func reactionButtons(_ values: [String], _ note: LumaNote) -> some View {
+    private func reactionButtons(_ values: [String], _ note: ProMaxNote) -> some View {
         ForEach(values, id: \.self) { emoji in
             Button {
                 changeNote(note.id) { $0.reaction = $0.reaction == emoji ? nil : emoji }
@@ -691,7 +735,7 @@ private struct LumaThreadView: View {
     }
 }
 
-private struct LumaTextSelection: UIViewRepresentable {
+private struct ProMaxTextSelection: UIViewRepresentable {
     let value: String
 
     func makeUIView(context: Context) -> UITextView {
@@ -708,10 +752,10 @@ private struct LumaTextSelection: UIViewRepresentable {
     func updateUIView(_ uiView: UITextView, context: Context) {}
 }
 
-private extension LumaThreadView {
+private extension ProMaxThreadView {
     var searchTerm: String { phrase.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    var matches: [LumaNote] {
+    var matches: [ProMaxNote] {
         let term = searchTerm
         return (thread?.notes ?? []).reversed().filter { note in
             if let filterDate, !Calendar.current.isDate(note.created, inSameDayAs: filterDate) {
@@ -721,7 +765,7 @@ private extension LumaThreadView {
         }
     }
 
-    func jump(to note: LumaNote?) {
+    func jump(to note: ProMaxNote?) {
         highlighted = note?.id
         jumpID = UUID()
     }
@@ -780,7 +824,7 @@ private extension LumaThreadView {
         .onChange(of: filterDate) { _, _ in updateMatches() }
     }
 
-    func resultCount(_ notes: [LumaNote]) -> String {
+    func resultCount(_ notes: [ProMaxNote]) -> String {
         if let index = notes.firstIndex(where: { $0.id == highlighted }) {
             return "\(index + 1) из \(notes.count)"
         }

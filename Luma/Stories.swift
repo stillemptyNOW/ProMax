@@ -17,9 +17,10 @@ struct StoryPolicy {
     }
 }
 
-private struct SavedStory: Codable, Identifiable {
+struct SavedStory: Codable, Identifiable {
     var id = UUID()
     var added = Date()
+    func isActive(at time: Date) -> Bool { (0..<86400).contains(time.timeIntervalSince(added)) }
     var liked = false
     var notes: [String] = []
 
@@ -136,7 +137,7 @@ struct StoryArchive: View {
                 if selecting {
                     Button(role: .destructive) { confirming = true } label: { Label("Удалить", systemImage: "trash") }
                         .disabled(selected.isEmpty)
-                        .confirmationDialog("Удалить выбранные истории из Luma?", isPresented: $confirming,
+                        .confirmationDialog("Удалить выбранные истории из ProMax?", isPresented: $confirming,
                                             titleVisibility: .visible) {
                             Button("Удалить из архива", role: .destructive) { deleteSelected() }
                         }
@@ -236,7 +237,7 @@ struct StoryArchive: View {
     }
 }
 
-private struct StoryReader: View {
+struct StoryReader: View {
     @State var story: SavedStory
     let changed: (SavedStory) -> Void
     @State private var text = ""

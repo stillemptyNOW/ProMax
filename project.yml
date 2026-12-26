@@ -1,4 +1,4 @@
-name: Luma
+name: ProMax
 options:
   deploymentTarget:
     iOS: '17.0'
@@ -16,7 +16,7 @@ packages:
     url: https://github.com/weichsel/ZIPFoundation.git
     revision: e7048f0569f0ba37df26f8357f560b9d25e9a284
 targets:
-  Luma:
+  ProMax:
     type: application
     platform: iOS
     sources: [Luma]
@@ -25,30 +25,31 @@ targets:
       - package: ZIPFoundation
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: io.github.stillemptynow.luma
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.stillemptynow.promax
         TARGETED_DEVICE_FAMILY: '1'
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: Luma
+        INFOPLIST_KEY_CFBundleDisplayName: ProMax
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: Запись голоса в голосовой студии Luma.
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Запись голоса в голосовой студии ProMax.
         INFOPLIST_KEY_NSContactsUsageDescription: Добавление выбранного контакта на этом устройстве.
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Добавление выбранных фотографий в архив.
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "Winter Love Magic"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-  LumaTests:
+  ProMaxTests:
     type: bundle.unit-test
     platform: iOS
     sources: [LumaTests]
     dependencies:
-      - target: Luma
+      - target: ProMax
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: io.github.stillemptynow.luma.tests
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.stillemptynow.promax.tests
         GENERATE_INFOPLIST_FILE: YES
 schemes:
-  Luma:
+  ProMax:
     build:
       targets:
-        Luma: all
+        ProMax: all
     test:
-      targets: [LumaTests]
+      targets: [ProMaxTests]
