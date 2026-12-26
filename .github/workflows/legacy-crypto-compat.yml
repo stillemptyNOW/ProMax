@@ -1,0 +1,49 @@
+name: ProMax legacy crypto compatibility (synthetic only)
+on:
+  push:
+    branches: ['dot/cloud-integration-20261227']
+    paths: ['Packages/ProMaxLegacyCrypto/**', '.github/workflows/legacy-crypto-compat.yml']
+permissions:
+  contents: read
+jobs:
+  compatibility:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+      - name: Verify pinned vendor and historical public vectors
+        shell: bash
+        run: |
+          set -euo pipefail
+          swift --version
+          package="$GITHUB_WORKSPACE/Packages/ProMaxLegacyCrypto"
+          scratch=$(mktemp -d "$RUNNER_TEMP/promax-crypto.XXXXXX")
+          (
+            cd "$package/Vendor"
+            sha256sum -c ../VENDOR-SHA256SUMS
+            sha256sum -c <<'PINS'
+          57eb914fc88136119bd41655cccb8c250048bf54d470540625186f8ab16f64be  third_party/monocypher/monocypher.c
+          c494da712122da7ff679fdcf318a5317e84972b6c950fe9d896212947797facd  third_party/monocypher/monocypher.h
+          5f8360e4c06ddcc584bdb4b210c6af824c4bb301e6a9a521869b6d90795ca4b3  third_party/monocypher/LICENCE.md
+          ef7178fcc49698cbdf02b598362c875a821c7e2162fd82beab475f46639fd80b  tests/vectors/v3.json
+          PINS
+          )
+          # The standalone compatibility package has no remote dependencies,
+          # native app linkage or live account/key storage access.
+          swift package --package-path "$package" dump-package | python3 -c 'import json,sys; assert json.load(sys.stdin)["dependencies"] == []'
+          make -C "$package/Vendor" BUILD="$scratch/c" test "$scratch/c/gen_vectors"
+          "$scratch/c/gen_vectors" > "$scratch/generated-v3.json"
+          cmp "$package/Vendor/tests/vectors/v3.json" "$scratch/generated-v3.json"
+          sha256sum "$scratch/generated-v3.json"
+      - name: Execute offline Swift compatibility tests in Debug and Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$GITHUB_WORKSPACE/Packages/ProMaxLegacyCrypto"
+          scratch=$(mktemp -d "$RUNNER_TEMP/promax-swift.XXXXXX")
+          swift test --package-path "$package" --scratch-path "$scratch" -c debug
+          swift test --package-path "$package" --scratch-path "$scratch" -c release
