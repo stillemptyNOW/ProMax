@@ -51,7 +51,7 @@ jobs:
           xcrun simctl ui "$PHONE" appearance dark
           xcrun simctl install "$PHONE" build/Build/Products/Debug-iphonesimulator/ProMax.app
           xcrun simctl terminate "$PHONE" io.github.stillemptynow.promax || true
-          xcrun simctl launch "$PHONE" io.github.stillemptynow.promax --promax-preview login
+          xcrun simctl launch "$PHONE" io.github.stillemptynow.promax --promax-preview login --promax-preview-theme oled
           sleep 5
           xcrun simctl io "$PHONE" screenshot Login.png
       - uses: actions/upload-artifact@v4
@@ -66,7 +66,7 @@ jobs:
           xcrun simctl boot "$PHONE" || true
           xcrun simctl bootstatus "$PHONE" -b
           xcrun simctl ui "$PHONE" appearance dark
-          echo "PROMAX_PREVIEW_APPEARANCE=dark" >> "$GITHUB_ENV"
+          echo "PROMAX_PREVIEW_APPEARANCE=oled" >> "$GITHUB_ENV"
           xcrun simctl status_bar "$PHONE" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100 || true
           xcodebuild -project ProMax.xcodeproj -scheme ProMax -configuration Debug -destination "platform=iOS Simulator,id=$PHONE" -derivedDataPath build -parallel-testing-enabled NO -only-testing:ProMaxPreviewTests -resultBundlePath PreviewResults.xcresult test
       - name: Export verified interface screenshots
@@ -82,7 +82,11 @@ jobs:
           output = Path("Native-iOS-Preview")
           output.mkdir()
           expected = ["01-Login", "02-ChatList", "03-Conversation", "04-IncomingCall",
-                      "05-OfflineError", "06-Offline", "07-Contacts", "08-Settings", "09-Profile"]
+                      "05-OfflineError", "06-Offline", "07-Contacts", "08-Settings", "09-Profile",
+                      "10-RichChat-Consent", "11-RichChat-MissedCall", "12-RichChat-Link",
+                      "13-RichChat-File", "14-RichChat-Video", "15-RichChat-Sticker",
+                      "16-RichChat-Voice", "17-RichChat-Photo", "18-ArchiveMock",
+                      "19-ContactProfile", "20-CallHistory"]
           def entries(value):
               if isinstance(value, dict):
                   if "exportedFileName" in value and "suggestedHumanReadableName" in value:
@@ -110,7 +114,13 @@ jobs:
                          for d in group if d["udid"] == phone), {"udid": phone})
           provenance = {"commit": os.environ["GITHUB_SHA"], "run_id": os.environ["GITHUB_RUN_ID"],
                         "fixture_data": True, "device": device,
-                        "appearance": os.environ["PROMAX_PREVIEW_APPEARANCE"],
+                        "visual_mockups": ["10-RichChat-Consent", "11-RichChat-MissedCall",
+                                           "13-RichChat-File", "14-RichChat-Video", "15-RichChat-Sticker",
+                                           "16-RichChat-Voice", "17-RichChat-Photo", "18-ArchiveMock",
+                                           "19-ContactProfile"],
+                        "appearance_requested": os.environ["PROMAX_PREVIEW_APPEARANCE"],
+                        "appearance": "oled" if "08-Settings" in captured else "unverified",
+                        "appearance_verified": "08-Settings" in captured,
                         "xcode": subprocess.check_output(["xcodebuild", "-version"], text=True).strip(),
                         "captured": sorted(captured), "missing": [x for x in expected if x not in captured]}
           (output / "provenance.json").write_text(json.dumps(provenance, indent=2))

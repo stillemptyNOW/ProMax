@@ -100,6 +100,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     }
 
     private val offlineUi = (app as? OfflineUiSnapshotSource)?.uiSnapshot
+    val designPreview: OfflineUiDesignPreview? = if (offlineUi != null) (app as? OfflineUiSnapshotSource)?.designPreview else null
 
     init {
         val snapshot = offlineUi
@@ -393,7 +394,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
 
     suspend fun contactMetadata(id: Long): ContactMetadata? {
         check(stage == Stage.READY && self > 0 && id > 0)
-        if (offlineUi != null) return names[id]?.let { ContactMetadata(id,it,null) }
+        if (offlineUi != null) return offlineUi.contacts[id] ?: names[id]?.let { ContactMetadata(id,it,null) }
         val owner = self
         val current = generation
         val response = request(32, fields("contactIds" to JSONArray().put(id)))

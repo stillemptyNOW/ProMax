@@ -6,6 +6,7 @@ package io.github.stillemptynow.promax
  */
 internal interface OfflineUiSnapshotSource {
     val uiSnapshot: OfflineUiSnapshot
+    val designPreview: OfflineUiDesignPreview? get() = null
 }
 
 internal data class OfflineUiSnapshot(
@@ -16,5 +17,6 @@ internal data class OfflineUiSnapshot(
     val history: Map<Long, List<Line>> = emptyMap(),
     val openRoom: Long? = null,
     val incoming: Boolean = false,
-    val calls: List<CallRecord> = emptyList()
+    val calls: List<CallRecord> = emptyList(),
+    val contacts: Map<Long, ContactMetadata> = emptyMap()
 )

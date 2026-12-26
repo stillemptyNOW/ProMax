@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ConversationBubble: View {
     @EnvironmentObject var session: MaxSession
+    @Environment(\.proMaxAppearance) private var appearance
     let item: RemoteMessage
     let chat: Int
     @Binding var reply: RemoteMessage?
@@ -23,8 +24,15 @@ struct ConversationBubble: View {
                 if let quote = item.quote {
                     Text(quote).lineLimit(2).font(.caption).padding(7).background(.primary.opacity(0.1),in:RoundedRectangle(cornerRadius:9))
                 }
+                #if DEBUG && targetEnvironment(simulator)
+                if let media = RichScreenshotDemo.media(chat:chat,id:item.id) {
+                    RichDemoMediaCard(kind:media)
+                }
+                #endif
                 Text(MessageFormat.render(value,overrideText == nil ? item.spans : []))
-                if let url = MessageFormat.link(value) { LinkCard(url:url).id(url).foregroundStyle(.primary) }
+                if let url = MessageFormat.link(value) {
+                    LinkCard(url:url).id(url).foregroundStyle(.primary).disabled(ScreenshotFixture.active)
+                }
                 HStack(spacing:5) {
                     if update { ProgressView().controlSize(.small) }
                     if let reaction { Text(reaction) }
@@ -32,7 +40,7 @@ struct ConversationBubble: View {
                     Text(Date(timeIntervalSince1970:Double(item.time)/1000),style:.time).opacity(own ? 1 : 0.7)
                 }.font(.caption2)
             }.padding(12)
-                .background(own ? Color.indigo : Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:19))
+                .background(own ? Color.indigo : (appearance == .oled ? ProMaxOLEDPalette.incoming : Color(uiColor:.secondarySystemBackground)),in:RoundedRectangle(cornerRadius:19))
                 .foregroundStyle(own ? Color.white : Color.primary)
                 .contextMenu { actions }
             if !own { Spacer(minLength:38) }

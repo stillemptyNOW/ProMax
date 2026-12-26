@@ -17,7 +17,7 @@ struct NativeSettingsTransferView: View {
     @State private var status: String?
 
     private var currentTheme: NativeAppearance {
-        switch appearance { case 1: return .light; case 2: return .dark; default: return .system }
+        NativeAppearance(storageValue:appearance)
     }
     private var current: NativeSettingsPatch {
         NativeSettingsPatch(showGreeting:greeting, confirmFirst:confirmFirst,
@@ -61,7 +61,7 @@ struct NativeSettingsTransferView: View {
                 }
                 Button("Проверить ссылку",systemImage:"checkmark.shield") {
                     do {
-                        preview = try NativeSettingsLink.preview(input,supportsAppearance:true)
+                        preview = try NativeSettingsLink.preview(input,supportedAppearances:Set(NativeAppearance.allCases))
                         previewBaseline = current
                         status = nil
                     } catch {
@@ -86,7 +86,7 @@ struct NativeSettingsTransferView: View {
             }
             if let status { Section { Text(status).foregroundStyle(.secondary) } }
         }
-        .navigationTitle("Настройки по ссылке")
+        .proMaxList().proMaxBars().navigationTitle("Настройки по ссылке")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of:current) { _,_ in
             exported = ""
@@ -108,9 +108,8 @@ struct NativeSettingsTransferView: View {
         }.accessibilityElement(children:.combine)
     }
     private func state(_ value:Bool) -> String { value ? "Включено" : "Выключено" }
-    private func theme(_ value:NativeAppearance) -> String {
-        switch value { case .system: return "Системное"; case .light: return "Светлое"; case .dark: return "Тёмное" }
-    }
+    private func theme(_ value:NativeAppearance) -> String { value.title }
+
     private func invalidatePreview() {
         preview = nil
         previewBaseline = nil
@@ -129,7 +128,7 @@ struct NativeSettingsTransferView: View {
         if let value = patch.confirmFirst { confirmFirst = value }
         if let value = patch.confirmCalls { confirmCalls = value }
         if let value = patch.appearance {
-            switch value { case .system: appearance = 0; case .light: appearance = 1; case .dark: appearance = 2 }
+            appearance = value.storageValue
         }
         input = ""
         status = "Настройки применены."

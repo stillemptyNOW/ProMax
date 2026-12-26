@@ -46,6 +46,29 @@ final class PortableTransferTests: XCTestCase {
         XCTAssertThrowsError(try NativeSettingsLink.preview(String(repeating:"a",count:NativeSettingsLink.maxLength+1),supportsAppearance:true))
     }
 
+    func testOLEDLinkVersionAndPlatformCapabilities() throws {
+        XCTAssertEqual(NativeAppearance(storageValue:3),.oled)
+        XCTAssertEqual(NativeAppearance.oled.storageValue,3)
+        XCTAssertEqual(NativeAppearance(storageValue:99),.system)
+        let patch = NativeSettingsPatch(showGreeting:true,appearance:.oled)
+        let encoded = try NativeSettingsLink.encode(patch)
+        XCTAssertTrue(encoded.contains("#native2."))
+        XCTAssertEqual(try NativeSettingsLink.preview(encoded,supportedAppearances:[.dark,.oled]).patch,patch)
+        let skipped = try NativeSettingsLink.preview(encoded,supportedAppearances:[.dark])
+        XCTAssertEqual(skipped.patch,NativeSettingsPatch(showGreeting:true))
+        XCTAssertEqual(skipped.skipped,["appearance"])
+        let dark = try NativeSettingsLink.encode(NativeSettingsPatch(appearance:.dark))
+        XCTAssertTrue(dark.contains("#native1."))
+        XCTAssertEqual(try NativeSettingsLink.preview(dark,supportedAppearances:[.dark,.oled]).patch.appearance,.dark)
+        XCTAssertThrowsError(try NativeSettingsLink.preview(link(#"{"format":"ProMaxNativeSettings","version":1,"settings":{"appearance":"oled"}}"#),supportsAppearance:true))
+        XCTAssertThrowsError(try NativeSettingsLink.preview(link(#"{"format":"ProMaxNativeSettings","version":1,"settings":{"appearance":"oled"}}"#,prefix:"native2."),supportsAppearance:true))
+        XCTAssertThrowsError(try NativeSettingsLink.preview(link(#"{"format":"ProMaxNativeSettings","version":2,"settings":{"appearance":"dark"}}"#,prefix:"native2."),supportsAppearance:true))
+        XCTAssertThrowsError(try NativeSettingsLink.preview(NativeSettingsLink.encode(NativeSettingsPatch(appearance:.oled)),supportedAppearances:[.dark]))
+        let oldOLED = link(#"{"format":"ProMax","version":1,"settings":{"app_theme_mode":"dark","app_amoled":true}}"#,prefix:"v1.")
+        XCTAssertEqual(try NativeSettingsLink.preview(oldOLED,supportedAppearances:[.oled]).patch.appearance,.oled)
+        XCTAssertThrowsError(try NativeSettingsLink.preview(link(#"{"format":"ProMax","version":1,"settings":{"app_theme_mode":"system","app_amoled":true}}"#,prefix:"v1."),supportsAppearance:true))
+    }
+
     private func row(_ id: String = "10", account: String = "42", text: String = "test note") -> DeletedArchiveRecord {
         DeletedArchiveRecord(accountId:account,chatId:"-5",messageId:id,senderId:"100",time:"1730000000000",text:text)
     }

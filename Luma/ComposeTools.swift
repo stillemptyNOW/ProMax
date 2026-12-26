@@ -109,7 +109,7 @@ struct LinkCard:View {
                 }
                 Spacer()
                 Button("Скрыть предпросмотр",systemImage:"xmark.circle.fill") { hidden = true }.labelStyle(.iconOnly)
-            }.padding(12).background(.thinMaterial,in:RoundedRectangle(cornerRadius:18))
+            }.padding(12).proMaxCard(radius:18)
                 .onDisappear { provider?.cancel() }
         }
     }
@@ -136,7 +136,7 @@ struct DelayedList:View {
                         Text(item.text)
                     }
                 }
-            }.navigationTitle("Отложенные").navigationBarTitleDisplayMode(.inline)
+            }.proMaxList().proMaxBars().navigationTitle("Отложенные").navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Закрыть") { dismiss() } }
                 .task { await load() }.refreshable { await load() }
         }

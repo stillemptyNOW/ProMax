@@ -53,9 +53,9 @@ internal fun NativeSettingsTransfer(
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             Text("Экспорт",style=MaterialTheme.typography.titleMedium)
-            Text("В ссылку входят только приветствие и подтверждения отправки и звонков. Она создаётся локально, без аккаунтов, сообщений, паролей и ключей.")
+            Text("В ссылку входят только приветствие, подтверждения отправки и звонков, а также оформление. Она создаётся локально, без аккаунтов, сообщений, паролей и ключей.")
             Button(onClick={
-                runCatching { NativeSettingsLink.encode(current.copy(appearance=null)) }
+                runCatching { NativeSettingsLink.encode(current) }
                     .onSuccess { exported=it; status=null }
                     .onFailure { status="Не удалось создать ссылку." }
             },enabled=!busy) { Text("Создать ссылку") }
@@ -90,7 +90,7 @@ internal fun NativeSettingsTransfer(
                 } else { invalidatePreview(); status="В буфере нет допустимой ссылки." }
             },enabled=!busy) { Text("Вставить из буфера") }
             Button(onClick={
-                runCatching { NativeSettingsLink.preview(input,supportsAppearance=false) }
+                runCatching { NativeSettingsLink.preview(input,supportedAppearances=NativeAppearance.androidSupported) }
                     .onSuccess { preview=it; previewBaseline=current; status=null }
                     .onFailure { invalidatePreview(); status="Ссылка недействительна или не поддерживается. Короткие серверные и полные старые ссылки Flutter не загружаются." }
             },enabled=!busy && input.isNotBlank()) { Text("Проверить ссылку") }
@@ -101,7 +101,8 @@ internal fun NativeSettingsTransfer(
                 review.patch.showGreeting?.let { SettingChange("Приветствие",current.showGreeting,it) }
                 review.patch.confirmFirst?.let { SettingChange("Подтверждать первое сообщение",current.confirmFirst,it) }
                 review.patch.confirmCalls?.let { SettingChange("Подтверждать звонки",current.confirmCalls,it) }
-                if ("appearance" in review.skipped) Text("Оформление не изменится: Android пока поддерживает только тёмную тему.")
+                review.patch.appearance?.let { AppearanceChange(current.appearance,it) }
+                if ("appearance" in review.skipped) Text("Оформление не изменится: Android поддерживает тёмный и OLED-режимы.")
                 Button(onClick={ if (previewBaseline == current) confirm=true },enabled=!busy) { Text("Применить настройки") }
             }
             status?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
@@ -134,6 +135,14 @@ private fun SettingChange(label:String,before:Boolean?,after:Boolean) {
     Column {
         Text(label,style=MaterialTheme.typography.bodyMedium)
         Text(settingValue(before)+" → "+settingValue(after),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun AppearanceChange(before:NativeAppearance?,after:NativeAppearance) {
+    Column {
+        Text("Оформление",style=MaterialTheme.typography.bodyMedium)
+        Text((before?.androidTitle() ?: "Не задано")+" → "+after.androidTitle(),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

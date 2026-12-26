@@ -27,6 +27,7 @@ enum DeviceProfile: String, CaseIterable {
 struct Access: View {
     @EnvironmentObject var session: MaxSession
     @Environment(\.colorScheme) var scheme
+    @Environment(\.proMaxAppearance) private var appearance
     @AppStorage("session.profile") private var model = DeviceProfile.standard
     @State private var input = ""
     @State private var confirm = false
@@ -110,7 +111,10 @@ struct Access: View {
                 }
             }.frame(maxWidth:440).padding(.horizontal,22).padding(.bottom,24).frame(maxWidth:.infinity)
         }.scrollDismissesKeyboard(.interactively)
-        .background(RadialGradient(colors:[.indigo.opacity(0.19),Color(uiColor:.systemBackground)],center:.top,startRadius:5,endRadius:470).ignoresSafeArea())
+        .background {
+            if appearance == .oled { ProMaxOLEDPalette.canvas.ignoresSafeArea() }
+            else { RadialGradient(colors:[.indigo.opacity(0.19),Color(uiColor:.systemBackground)],center:.top,startRadius:5,endRadius:470).ignoresSafeArea() }
+        }
         .confirmationDialog("Без 2FA другие сеансы MAX могут завершиться. Запросить код?",isPresented:$confirm,titleVisibility:.visible) {
             Button("Запросить код") { send() }
             Button("Отмена",role:.cancel) {}

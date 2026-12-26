@@ -5,7 +5,7 @@ final class PreviewCaptureTests: XCTestCase {
 
     @MainActor private func launch(_ scenario: String) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["--promax-preview", scenario, "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        app.launchArguments = ["--promax-preview", scenario, "--promax-preview-theme", "oled", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
         app.launch()
         return app
     }
@@ -25,6 +25,78 @@ final class PreviewCaptureTests: XCTestCase {
         let button = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
         if button.waitForExistence(timeout: 5) { return button }
         return app.staticTexts[name].firstMatch
+    }
+
+    @MainActor private func revealOlder(_ title: String, on app: XCUIApplication) {
+        let target = app.staticTexts[title].firstMatch
+        let scroll = app.scrollViews.firstMatch
+        wait(scroll)
+        for _ in 0..<5 {
+            if target.exists && target.isHittable { return }
+            scroll.swipeDown()
+        }
+        // If a gesture overshot the intended card, move back towards newer rows.
+        for _ in 0..<5 {
+            if target.exists && target.isHittable { return }
+            scroll.swipeUp()
+        }
+        XCTAssertTrue(target.exists && target.isHittable, "Card not visible: \(title)")
+    }
+
+    @MainActor func testRichMediaConversation() {
+        let app = launch("chats")
+        let rich = row(app, "Саша · медиа (демо)")
+        wait(rich)
+        rich.tap()
+        wait(app.navigationBars["Саша · медиа (демо)"])
+        revealOlder("E2EE · запрос согласия",on:app)
+        capture("10-RichChat-Consent")
+        revealOlder("Пропущенный звонок · макет",on:app)
+        capture("11-RichChat-MissedCall")
+        revealOlder("example.invalid",on:app)
+        capture("12-RichChat-Link")
+        revealOlder("Файл · макет",on:app)
+        capture("13-RichChat-File")
+        revealOlder("Видео · макет",on:app)
+        capture("14-RichChat-Video")
+        revealOlder("Стикер · макет",on:app)
+        capture("15-RichChat-Sticker")
+        revealOlder("Голосовое · макет",on:app)
+        capture("16-RichChat-Voice")
+        revealOlder("Фото · макет",on:app)
+        capture("17-RichChat-Photo")
+    }
+
+    @MainActor func testArchiveMock() {
+        let app = launch("chats")
+        let archive = row(app,"Архив чатов · макет")
+        wait(archive)
+        archive.tap()
+        wait(app.navigationBars["Архив чатов"])
+        wait(app.staticTexts["Старые проекты"])
+        capture("18-ArchiveMock")
+    }
+
+    @MainActor func testRichContactProfile() {
+        let app = launch("chats")
+        let tab = app.tabBars.buttons["Контакты"]
+        wait(tab)
+        tab.tap()
+        let person = row(app,"Саша (демо)")
+        wait(person)
+        person.tap()
+        wait(app.staticTexts["Аватар и история · макет"])
+        wait(app.staticTexts["Дата регистрации"])
+        capture("19-ContactProfile")
+    }
+
+    @MainActor func testCallHistory() {
+        let app = launch("chats")
+        let tab = app.tabBars.buttons["Звонки"]
+        wait(tab)
+        tab.tap()
+        wait(app.staticTexts["Пропущенный"])
+        capture("20-CallHistory")
     }
 
     @MainActor func testLogin() {
@@ -83,6 +155,7 @@ final class PreviewCaptureTests: XCTestCase {
         wait(app.navigationBars["Настройки"])
         let profile = row(app, "Мой профиль")
         wait(profile)
+        wait(app.staticTexts["Снимок: OLED Black (#000000)"])
         capture("08-Settings")
         profile.tap()
         wait(app.staticTexts["Демо Пользователь"])

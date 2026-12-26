@@ -172,6 +172,7 @@ struct ProMaxApp: App {
     @StateObject private var session = ScreenshotFixture.makeSession()
     @AppStorage("appearance") private var appearance = 0
     @State private var updates = Updates()
+    private var effectiveAppearance: NativeAppearance { ScreenshotFixture.appearanceOverride ?? NativeAppearance(storageValue:appearance) }
     var body: some Scene {
         WindowGroup {
             Group {
@@ -226,13 +227,16 @@ struct ProMaxApp: App {
             .environment(updates)
             .tint(.indigo)
             .environment(\.locale, Locale(identifier:"ru_RU"))
-            .preferredColorScheme(appearance == 0 ? nil : appearance == 1 ? .light : .dark)
+            .proMaxCanvas()
+            .environment(\.proMaxAppearance,effectiveAppearance)
+            .preferredColorScheme(effectiveAppearance.colorScheme)
         }
     }
 }
 
 private struct Preferences: View {
     @Environment(Updates.self) var updates
+    @Environment(\.proMaxAppearance) private var effectiveAppearance
     @AppStorage("appearance") var appearance = 0
     @State var search = ""
     @AppStorage("showGreeting") var greeting = false
@@ -249,15 +253,20 @@ private struct Preferences: View {
         NavigationStack {
             List {
                 if match("Мой профиль") {
-                    NavigationLink { MyProfile() } label: { row("Мой профиль", "person.fill", .indigo) }
+                    NavigationLink { MyProfile() } label: { row("Мой профиль", "person.fill", .indigo) }.proMaxRow()
                     Section {
                         HStack(spacing: 15) {
                             Image("Mark").resizable().frame(width: 62, height: 62).clipShape(RoundedRectangle(cornerRadius: 17))
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("ProMax").font(.title2.bold())
                                 Text("0.1.0 Beta · На этом iPhone").font(.subheadline).foregroundStyle(.secondary)
+                                #if DEBUG && targetEnvironment(simulator)
+                                if ScreenshotFixture.active {
+                                    Text("Снимок: " + effectiveAppearance.title).font(.caption).foregroundStyle(.secondary)
+                                }
+                                #endif
                             }
-                        }.padding(.vertical, 6)
+                        }.padding(.vertical, 6).proMaxRow()
                     }
                 }
                 Section {
@@ -278,7 +287,7 @@ private struct Preferences: View {
                                 } footer: {
                                     Text("Приветствие добавляется в черновик. Подтверждение звонков относится к набору номера.")
                                 }
-                            }.navigationTitle("Чаты и звонки")
+                            }.proMaxList().proMaxBars().navigationTitle("Чаты и звонки")
                         } label: { row("Чаты и звонки", "bubble.left.fill", .green) }
                     }
                     if match("Сайт проекта ProMax") {
@@ -288,15 +297,20 @@ private struct Preferences: View {
                         NavigationLink { NativeSettingsTransferView() } label: { row("Настройки по ссылке", "link", .indigo) }
                     }
                     if match("Иконка приложения") { NavigationLink { IconPicker() } label: { row("Иконка приложения", "app.fill", .gray) } }
-                    if match("Оформление") {
-                        Picker(selection: $appearance) {
+                    if match("Оформление OLED Black клавиатура") {
+                        Picker(selection: Binding(get:{ effectiveAppearance.storageValue },set:{ if ScreenshotFixture.appearanceOverride == nil { appearance=$0 } })) {
                             Text("Система").tag(0)
                             Text("Светлая").tag(1)
                             Text("Тёмная").tag(2)
-                        } label: { row("Оформление", "paintbrush.fill", .pink) }
+                            Text(NativeAppearance.oled.title).tag(3)
+                        } label: { row("Оформление", "paintbrush.fill", .pink) }.disabled(ScreenshotFixture.appearanceOverride != nil).proMaxRow()
+                        if effectiveAppearance == .oled {
+                            Text("ProMax использует тёмный стиль интерфейса. Цвет клавиатуры задаёт iOS или выбранная клавиатура.")
+                                .font(.caption).foregroundStyle(.secondary).proMaxRow()
+                        }
                     }
                 } footer: { Text("ProMax не собирает телеметрию. У MAX и ElevenLabs свои правила обработки данных.") }
-            }.navigationTitle("Настройки").navigationBarTitleDisplayMode(.inline)
+            }.proMaxList().proMaxBars(tabBar:true).navigationTitle("Настройки").navigationBarTitleDisplayMode(.inline)
              .searchable(text: $search, prompt: "Поиск в настройках")
         }
     }

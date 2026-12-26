@@ -46,6 +46,32 @@ class PortableTransferTest {
         assertThrows(Exception::class.java) { NativeSettingsLink.preview("a".repeat(NativeSettingsLink.MAX_LENGTH+1),true) }
     }
 
+    @Test fun oledLinkVersionAndPlatformCapabilities() {
+        assertEquals(NativeAppearance.oled,NativeAppearance.restoreAndroid("oled"))
+        assertEquals(NativeAppearance.dark,NativeAppearance.restoreAndroid("light"))
+        assertEquals(NativeAppearance.dark,NativeAppearance.restoreAndroid(null))
+        val patch = NativeSettingsPatch(showGreeting=true,appearance=NativeAppearance.oled)
+        val encoded = NativeSettingsLink.encode(patch)
+        assertTrue(encoded.contains("#native2."))
+        assertEquals(patch,NativeSettingsLink.preview(encoded,NativeAppearance.androidSupported).patch)
+        val skipped = NativeSettingsLink.preview(encoded,setOf(NativeAppearance.dark))
+        assertEquals(NativeSettingsPatch(showGreeting=true),skipped.patch)
+        assertEquals(listOf("appearance"),skipped.skipped)
+        val dark = NativeSettingsLink.encode(NativeSettingsPatch(appearance=NativeAppearance.dark))
+        assertTrue(dark.contains("#native1."))
+        assertEquals(NativeAppearance.dark,NativeSettingsLink.preview(dark,NativeAppearance.androidSupported).patch.appearance)
+        assertThrows(Exception::class.java) { NativeSettingsLink.preview(link("""{"format":"ProMaxNativeSettings","version":1,"settings":{"appearance":"oled"}}"""),true) }
+        assertThrows(Exception::class.java) { NativeSettingsLink.preview(link("""{"format":"ProMaxNativeSettings","version":1,"settings":{"appearance":"oled"}}""","native2."),true) }
+        assertThrows(Exception::class.java) { NativeSettingsLink.preview(link("""{"format":"ProMaxNativeSettings","version":2,"settings":{"appearance":"dark"}}""","native2."),true) }
+        assertThrows(Exception::class.java) { NativeSettingsLink.preview(NativeSettingsLink.encode(NativeSettingsPatch(appearance=NativeAppearance.oled)),setOf(NativeAppearance.dark)) }
+        val oldOLED = link("""{"format":"ProMax","version":1,"settings":{"app_theme_mode":"dark","app_amoled":true}}""","v1.")
+        assertEquals(NativeAppearance.oled,NativeSettingsLink.preview(oldOLED,NativeAppearance.androidSupported).patch.appearance)
+        val unsupported = link("""{"format":"ProMaxNativeSettings","version":1,"settings":{"appearance":"light","confirmFirst":false}}""")
+        val review = NativeSettingsLink.preview(unsupported,NativeAppearance.androidSupported)
+        assertEquals(listOf("appearance"),review.skipped)
+        assertEquals(NativeSettingsPatch(confirmFirst=false),review.patch)
+    }
+
     private fun row(id:String="10",account:String="42",text:String="test note") =
         DeletedArchiveRecord(account,"-5",id,"100","1730000000000",text)
 

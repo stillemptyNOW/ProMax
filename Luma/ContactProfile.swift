@@ -44,6 +44,11 @@ struct MaxContactProfile: View {
         List {
             if hasProfile {
                 Section {
+                    #if DEBUG && targetEnvironment(simulator)
+                    if ScreenshotFixture.active && id == RichScreenshotDemo.contactID {
+                        RichDemoContactHeader()
+                    }
+                    #endif
                     Text(name ?? "MAX \(id)").font(.title2.bold())
                     MaxContactMetadataRows(id: id, registeredAt: found?.registeredAt)
                 }
@@ -55,7 +60,7 @@ struct MaxContactProfile: View {
             else if failed { Text("Не удалось получить данные MAX.").foregroundStyle(.secondary) }
             else if !hasProfile { ContentUnavailableView("Пользователь не найден", systemImage: "person.crop.circle.badge.questionmark") }
         }
-        .navigationTitle("Профиль MAX")
+        .proMaxList().proMaxBars().navigationTitle("Профиль MAX")
         .task(id: session.account) {
             found = nil
             loading = true

@@ -80,6 +80,7 @@ internal data class ContactMetadata(val id: Long, val name: String?, val registr
         title = { Text(if (hasProfile) found?.name ?: knownName ?: "MAX $id" else "Профиль MAX") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                client.designPreview?.takeIf { it.scene == OfflineDesignScene.PROFILE }?.Content()
                 if (hasProfile) {
                     TextButton(onClick = {
                         context.getSystemService(ClipboardManager::class.java)

@@ -14,6 +14,7 @@ import android.widget.TextView
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -43,8 +44,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-private val panel = Color(0xff1d1d21)
-private val accent = Color(0xffb0afff)
+private val accent = ProMaxPalette.accent
 private val pill = RoundedCornerShape(24.dp)
 
 class MainActivity : ComponentActivity() {
@@ -161,9 +161,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(state)
         // Disable task-switcher snapshots without disabling foreground screenshots.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(false)
-        enableEdgeToEdge()
+        enableEdgeToEdge(statusBarStyle=SystemBarStyle.dark(AndroidColor.TRANSPARENT),navigationBarStyle=SystemBarStyle.dark(AndroidColor.BLACK))
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(primary = accent, background = Color.Black, surface = panel)) {
+            ProMaxTheme(NativeAppearance.dark) {
                 Surface(Modifier.fillMaxSize(), color = Color.Black) { Home() }
             }
         }
@@ -188,6 +188,9 @@ class MainActivity : ComponentActivity() {
             confirmButton = { TextButton(onClick = { error = false }) { Text("Закрыть") } })
         val data = raw ?: return
         val root = remember(data) { JSONObject(data) }
+        val appearance = NativeAppearance.restoreAndroid(root.optString("appearance","dark"))
+        ProMaxTheme(appearance) {
+        val panel = ProMaxPalette.panel(appearance)
         fun save(change: (JSONObject) -> Unit, done: () -> Unit = {}) {
             if (busy) return
             busy = true
@@ -258,7 +261,7 @@ class MainActivity : ComponentActivity() {
                 }
                 if (entries.length() > 0) Field(query, { query = it }, "Поиск по чату")
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    Canvas(Modifier.matchParentSize()) {
+                    if (appearance != NativeAppearance.oled) Canvas(Modifier.matchParentSize()) {
                         repeat(120) { i -> drawCircle(Color.White.copy(alpha = 0.4f), (i%4+1)*0.6f,
                             androidx.compose.ui.geometry.Offset(size.width*((i*331)%997)/997f,size.height*((i*i*31)%991)/991f)) }
                     }
@@ -272,7 +275,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextField(draft,{ draft = it },enabled = !busy,modifier = Modifier.weight(1f),placeholder = { Text("Сообщение") },shape = pill,maxLines = 5)
+                    TextField(draft,{ draft = it },enabled = !busy,modifier = Modifier.weight(1f),placeholder = { Text("Сообщение") },shape = pill,maxLines = 5,colors=proMaxComposerColors())
                     IconButton(enabled = !busy && draft.isNotBlank(),onClick = {
                         if (entries.length() == 0 && root.optBoolean("first",true)) confirm = true else send()
                     }) { Icon(Icons.Default.Send,"Сохранить") }
@@ -351,11 +354,25 @@ class MainActivity : ComponentActivity() {
                                     Switch(root.optBoolean(key,key!="greet"),{ enabled -> save({ it.put(key,enabled) }) }, enabled = !busy)
                                 }
                             }
+                            Text("Оформление",style=MaterialTheme.typography.titleMedium)
+                            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                FilterChip(selected=appearance == NativeAppearance.dark,
+                                    onClick={ save({ it.put("appearance",NativeAppearance.dark.name) }) },
+                                    label={ Text("Тёмное") },enabled=!busy)
+                                FilterChip(selected=appearance == NativeAppearance.oled,
+                                    onClick={ save({ it.put("appearance",NativeAppearance.oled.name) }) },
+                                    label={ Text("OLED Black") },enabled=!busy)
+                            }
+                            if (appearance == NativeAppearance.oled) {
+                                Text("Фон приложения #000000. Цвет системной клавиатуры задаётся выбранной клавиатурой и настройками Android.",
+                                    style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                             NativeSettingsTransfer(
                                 current = NativeSettingsPatch(
                                     showGreeting = root.optBoolean("greet",false),
                                     confirmFirst = root.optBoolean("first",true),
-                                    confirmCalls = root.optBoolean("protect",true)
+                                    confirmCalls = root.optBoolean("protect",true),
+                                    appearance = appearance
                                 ),
                                 busy = busy,
                                 onApply = { patch, done ->
@@ -363,6 +380,7 @@ class MainActivity : ComponentActivity() {
                                         patch.showGreeting?.let { values.put("greet",it) }
                                         patch.confirmFirst?.let { values.put("first",it) }
                                         patch.confirmCalls?.let { values.put("protect",it) }
+                                        patch.appearance?.takeIf { it in NativeAppearance.androidSupported }?.let { values.put("appearance",it.name) }
                                     }, done)
                                 }
                             )
@@ -374,13 +392,14 @@ class MainActivity : ComponentActivity() {
             if (client.stage == Stage.READY && chat.isEmpty() && client.openRoom == null) {
                 Row(Modifier.fillMaxWidth().background(panel,CircleShape).padding(5.dp).selectableGroup()) {
                     tabs.forEachIndexed { index, label ->
-                        Column(Modifier.weight(1f).heightIn(min=48.dp).background(if (tab==index) Color(0xff363641) else Color.Transparent,CircleShape).selectable(selected=tab==index,role=Role.Tab,onClick={ tab = index; local = false; query = ""; client.openRoom = null }).padding(vertical = 8.dp),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+                        Column(Modifier.weight(1f).heightIn(min=48.dp).background(if (tab==index) ProMaxPalette.selected(appearance) else Color.Transparent,CircleShape).selectable(selected=tab==index,role=Role.Tab,onClick={ tab = index; local = false; query = ""; client.openRoom = null }).padding(vertical = 8.dp),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
                             Icon(symbols[index],null,tint = if (index==tab) accent else Color.White)
                             Text(label,fontSize = 11.sp,maxLines = 1)
                         }
                     }
                 }
             }
+        }
         }
     }
 

@@ -22,8 +22,14 @@ SCENES = [
     ("contacts", "Контакты MAX", "Контакты"),
     ("calls", "Звонки MAX", "Звонки"),
     ("settings", "ProMax 0.1.0 Beta", "Настройки"),
+    ("profile", "Дата регистрации:", "Контакты"),
+    ("self-profile", "Дата регистрации:", "Настройки"),
     ("incoming", "Входящий звонок. Для ответа откройте приложение MAX.", None),
     ("offline", "Повторить подключение", None),
+    ("demo-rooms", "Архив · ДЕМО UI", None),
+    ("demo-media", "ДЕМО UI · Макеты вложений", None),
+    ("demo-security", "ДЕМО UI · Шифрование не активно", None),
+    ("demo-profile", "ДЕМО UI · Аватар и история", "Контакты"),
 ]
 
 
@@ -84,6 +90,31 @@ def capture():
         if tab:
             node("Демо-диалог", allow_merged=True)
             tap(tab)
+        if scene in ("profile", "demo-profile"):
+            node("Контакты MAX", allow_merged=True)
+            tap("Мира Демо")
+            node("ID MAX: 902", allow_merged=True)
+            node("Дата регистрации:", allow_merged=True)
+            if scene == "demo-profile":
+                node("Био · ДЕМО UI", allow_merged=True)
+                node("Номер · ДЕМО UI", allow_merged=True)
+        elif scene == "self-profile":
+            node("ProMax 0.1.0 Beta", allow_merged=True)
+            tap("Мой профиль MAX · ID 901")
+            node("ID MAX: 901", allow_merged=True)
+        elif scene == "conversation":
+            node("↩ Посмотрим макет вместе?", allow_merged=True)
+            node("example.com", allow_merged=True)
+        elif scene == "settings":
+            node("Фон приложения #000000.", allow_merged=True)
+        elif scene == "demo-media":
+            for label in ("Фото · ДЕМО", "Видео · ДЕМО", "Стикер · ДЕМО", "Файл · ДЕМО", "Голосовое · ДЕМО"):
+                node(label, allow_merged=True)
+        elif scene == "demo-security":
+            node("Пропущенный звонок · ДЕМО UI", allow_merged=True)
+        elif scene == "demo-rooms":
+            node("Группа · ДЕМО", allow_merged=True)
+            node("Канал · ДЕМО", allow_merged=True)
         node(marker, allow_merged=True)  # Match semantic text in the actual app, not a fixed sleep.
         png = adb("exec-out","screencap","-p",raw=True)
         if png[:8] != b"\x89PNG\r\n\x1a\n" or png[12:16] != b"IHDR":
@@ -97,11 +128,13 @@ def capture():
         hashes.add(digest)
         filename = f"{scene}.png"
         (OUT / filename).write_bytes(png)
-        records.append(dict(scene=scene, filename=filename, sha256=digest, width=w, height=h))
+        kind = "nonfunctional_design_preview" if scene.startswith("demo-") else "native_render"
+        records.append(dict(scene=scene, filename=filename, sha256=digest, width=w, height=h, kind=kind))
         print(f"Captured {scene}: {w}x{h}", flush=True)
     manifest = dict(commit=os.environ.get("GITHUB_SHA"), source="Android Emulator / adb screencap",
                     package=PKG, data="synthetic / no network permission",
-                    appearance="dark", system_night_mode=night_mode,
+                    appearance="oled", theme_source="screenshots-only persisted OLED Black preference; settings #000000 marker",
+                    system_night_mode=night_mode,
                     api=adb("shell","getprop","ro.build.version.sdk"),
                     model=adb("shell","getprop","ro.product.model"), images=records)
     (OUT / "manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding="utf-8")

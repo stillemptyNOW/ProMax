@@ -1,15 +1,7 @@
 import SwiftUI
 import UserNotifications
 
-extension View {
-    @ViewBuilder func chatGlass() -> some View {
-        if #available(iOS 26, *) {
-            self.glassEffect(.regular, in: .capsule)
-        } else {
-            self.background(.thinMaterial, in: Capsule())
-        }
-    }
-}
+
 
 struct MaxHome: View {
     @EnvironmentObject var session: MaxSession
@@ -29,6 +21,12 @@ struct MaxHome: View {
             Group {
                 if session.stage == .ready {
                     List {
+                        #if DEBUG && targetEnvironment(simulator)
+                        if ScreenshotFixture.active && search.isEmpty {
+                            NavigationLink { RichDemoArchive() } label: { Label("Архив чатов · макет",systemImage:"archivebox") }
+                                .proMaxRow()
+                        }
+                        #endif
                         if let id = MaxContactMetadata.parseID(search) {
                             Button("Найти пользователя MAX по ID \(id)") { lookupContact = ContactLookupID(id:id) }
                         }
@@ -38,14 +36,19 @@ struct MaxHome: View {
                                 Text(String(chat.title.prefix(1))).font(.title2.bold()).frame(width:52,height:52).background(.indigo.gradient,in:Circle()).foregroundStyle(.white)
                                 VStack(alignment:.leading,spacing:4) {
                                     Text(chat.title).font(.headline).lineLimit(1)
+                                    #if DEBUG && targetEnvironment(simulator)
+                                    if ScreenshotFixture.active, let kind = RichScreenshotDemo.kind(chat.id) {
+                                        Text(kind).font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                    #endif
                                     Text(chat.preview).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                                 }
                                 Spacer()
                                 if chat.unread > 0 { Text("\(chat.unread)").font(.caption.bold()).padding(6).background(.indigo,in:Capsule()).foregroundStyle(.white) }
                             }
+                        }.proMaxRow()
                         }
-                        }
-                    }.listStyle(.plain)
+                    }.listStyle(.plain).proMaxList().proMaxBars(tabBar:true)
                     .overlay { if list.isEmpty && MaxContactMetadata.parseID(search) == nil { ContentUnavailableView("Чаты не найдены",systemImage:"magnifyingglass") } }
                     .searchable(text:$search,prompt:"Чаты, сообщения или ID")
                     .onSubmit(of:.search) {
@@ -72,9 +75,9 @@ struct MaxHome: View {
             }
             .confirmLocalSessionRemoval($signOut) { session.clear(); search = "" }
         }
-        .sheet(item:$lookupContact) { MaxContactLookupSheet(id:$0.id) }
-        .sheet(isPresented:$push) { PushSetup() }
-        .sheet(isPresented:$notes) { ChatsView() }
+        .sheet(item:$lookupContact) { MaxContactLookupSheet(id:$0.id).proMaxPresentation() }
+        .sheet(isPresented:$push) { PushSetup().proMaxPresentation() }
+        .sheet(isPresented:$notes) { ChatsView().proMaxPresentation() }
         .alert("ProMax",isPresented:Binding(get:{ session.issue != nil },set:{ if !$0 { session.issue = nil } })) {
             Button("Закрыть") { session.issue = nil }
         } message: { Text(session.issue ?? "") }
@@ -120,7 +123,7 @@ struct MaxConversation: View {
                     }
                 }.padding(.horizontal,12)
             }
-            .defaultScrollAnchor(.bottom)
+            .proMaxCanvas().defaultScrollAnchor(.bottom)
             .overlay {
                 if greeting && rows.isEmpty && session.exhausted.contains(chat.id) && text.isEmpty {
                     Button("👋") { text = "👋" }.font(.system(size:72))
@@ -148,7 +151,7 @@ struct MaxConversation: View {
                     DatePicker("Отправить",selection:$when,in:Date()...,displayedComponents:[.date,.hourAndMinute]).padding(.horizontal)
                 }
                 composer
-            }
+            }.proMaxCanvas()
         }
         .onChange(of:search) { _,_ in
             queryID = UUID()
@@ -168,8 +171,8 @@ struct MaxConversation: View {
             }
         }
         .searchable(text:$search,prompt:"Поиск по чату · Enter для MAX")
-        .toolbar(.hidden,for:.tabBar)
-        .sheet(isPresented:$delayedList) { DelayedList(chat:chat.id) }
+        .toolbar(.hidden,for:.tabBar).proMaxBars()
+        .sheet(isPresented:$delayedList) { DelayedList(chat:chat.id).proMaxPresentation() }
         .onAppear {
             let key = "draft.\(session.account).\(chat.id)"
             if draftKey != key {
@@ -289,16 +292,16 @@ struct MaxDirectory: View {
                         }
                         ForEach(matches,id:\.self) { id in
                             let label = session.names[id] ?? String(id)
-                            NavigationLink { MaxContactProfile(id:id,knownName:label) } label: { Label(label,systemImage:"person.circle.fill") }
+                            NavigationLink { MaxContactProfile(id:id,knownName:label) } label: { Label(label,systemImage:"person.circle.fill") }.proMaxRow()
                         }
                     }
                 } else { Text("Для загрузки контактов войдите в MAX в разделе «Чаты».") }
-            }.navigationTitle("Контакты").searchable(text:$query,prompt:"Имя или ID")
+            }.proMaxList().proMaxBars(tabBar:true).navigationTitle("Контакты").searchable(text:$query,prompt:"Имя или ID")
             .onSubmit(of:.search) {
                 if session.stage == .ready, let id = MaxContactMetadata.parseID(query) { lookupContact = ContactLookupID(id:id) }
             }
-        }.sheet(isPresented:$local) { PeopleView() }
-         .sheet(item:$lookupContact) { MaxContactLookupSheet(id:$0.id) }
+        }.sheet(isPresented:$local) { PeopleView().proMaxPresentation() }
+         .sheet(item:$lookupContact) { MaxContactLookupSheet(id:$0.id).proMaxPresentation() }
     }
 }
 
@@ -329,9 +332,9 @@ struct MaxCallLog: View {
                         }
                     }
                 }
-            }.navigationTitle("Звонки")
+            }.proMaxList().proMaxBars(tabBar:true).navigationTitle("Звонки")
             .task(id:session.stage) { await session.loadCalls() }
             .refreshable { await session.loadCalls() }
-        }.sheet(isPresented:$local) { CallsView() }
+        }.sheet(isPresented:$local) { CallsView().proMaxPresentation() }
     }
 }

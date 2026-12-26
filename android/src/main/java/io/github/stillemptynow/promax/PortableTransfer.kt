@@ -6,7 +6,14 @@ import java.nio.ByteBuffer
 import java.util.Base64
 
 // Pure codecs only: no URL fetching, preference mutation or history writes.
-internal enum class NativeAppearance { system, light, dark }
+internal enum class NativeAppearance {
+    system, light, dark, oled;
+
+    companion object {
+        val androidSupported = setOf(dark,oled)
+        fun restoreAndroid(raw: String?): NativeAppearance = if (raw == "oled") oled else dark
+    }
+}
 
 internal data class NativeSettingsPatch(
     val showGreeting: Boolean? = null,
@@ -127,35 +134,56 @@ internal object NativeSettingsLink {
     fun encode(settings: NativeSettingsPatch): String {
         val fields = settings.fields()
         require(fields.length() != 0)
-        val bytes = TransferJson.encode(JSONObject().put("format","ProMaxNativeSettings").put("version",1).put("settings",fields), MAX_LENGTH)
-        return (prefixes.first() + "native1." + base64url(bytes)).also { require(it.toByteArray().size <= MAX_LENGTH) }
+        val version = if (settings.appearance == NativeAppearance.oled) 2 else 1
+        val bytes = TransferJson.encode(JSONObject().put("format","ProMaxNativeSettings").put("version",version).put("settings",fields), MAX_LENGTH)
+        return (prefixes.first() + "native" + version + "." + base64url(bytes)).also { require(it.toByteArray().size <= MAX_LENGTH) }
     }
 
-    fun preview(link: String, supportsAppearance: Boolean): NativeSettingsPreview {
+    fun preview(link: String, supportsAppearance: Boolean): NativeSettingsPreview =
+        preview(link, if (supportsAppearance) NativeAppearance.entries.toSet() else emptySet())
+
+    fun preview(link: String, supportedAppearances: Set<NativeAppearance>): NativeSettingsPreview {
         require(link.toByteArray().size <= MAX_LENGTH)
         val trimmed = link.trim()
         val prefix = prefixes.firstOrNull { trimmed.startsWith(it) } ?: throw IllegalArgumentException("Unsupported settings link")
         val fragment = trimmed.removePrefix(prefix)
-        val modern = fragment.startsWith("native1.")
-        require(modern || fragment.startsWith("v1.")) { "Unsupported settings link version" }
-        val encoded = fragment.drop(if (modern) 8 else 3)
+        val nativeVersion = when {
+            fragment.startsWith("native1.") -> 1
+            fragment.startsWith("native2.") -> 2
+            else -> 0
+        }
+        require(nativeVersion != 0 || fragment.startsWith("v1.")) { "Unsupported settings link version" }
+        val encoded = fragment.drop(if (nativeVersion != 0) 8 else 3)
         require(allowedBase64.matches(encoded))
         val data = Base64.getUrlDecoder().decode(encoded)
         require(base64url(data) == encoded)
         val document = TransferJson.objectFrom(data, MAX_LENGTH)
-        require(document.keys().asSequence().toSet() == setOf("format","version","settings") && TransferJson.isVersionOne(document.opt("version")))
+        val expected = if (nativeVersion == 2) 2 else 1
+        val version = document.opt("version")
+        require(document.keys().asSequence().toSet() == setOf("format","version","settings") &&
+            version is Number && version.toDouble() == expected.toDouble())
         val settings = document.optJSONObject("settings") ?: throw IllegalArgumentException("Invalid settings")
         require(settings.length() > 0)
 
-        // Old portable v1 links: only map the supported theme setting; reject
-        // unsupported keys. There is intentionally no short-link lookup.
-        if (!modern) {
-            require(document.opt("format") == "ProMax" && settings.keys().asSequence().toSet() == setOf("app_theme_mode") && supportsAppearance) { "Unsupported legacy settings" }
+        // Old portable v1 links: map only the exact, known theme subset.
+        if (nativeVersion == 0) {
+            val keys = settings.keys().asSequence().toSet()
+            require(document.opt("format") == "ProMax" &&
+                (keys == setOf("app_theme_mode") || keys == setOf("app_theme_mode","app_amoled"))) { "Unsupported legacy settings" }
             val raw = settings.opt("app_theme_mode") as? String ?: throw IllegalArgumentException("Invalid theme")
-            return NativeSettingsPreview(NativeSettingsPatch(appearance=NativeAppearance.valueOf(raw)),emptyList())
+            var appearance = NativeAppearance.valueOf(raw)
+            require(appearance != NativeAppearance.oled)
+            if ("app_amoled" in keys) {
+                val enabled = settings.opt("app_amoled") as? Boolean ?: throw IllegalArgumentException("Invalid theme")
+                require(!enabled || appearance == NativeAppearance.dark)
+                if (enabled) appearance = NativeAppearance.oled
+            }
+            require(appearance in supportedAppearances) { "Unsupported theme" }
+            return NativeSettingsPreview(NativeSettingsPatch(appearance=appearance),emptyList())
         }
 
         require(document.opt("format") == "ProMaxNativeSettings")
+        require((nativeVersion == 2) == (settings.opt("appearance") == "oled")) { "Unsupported theme version" }
         var patch = NativeSettingsPatch()
         val skipped = mutableListOf<String>()
         for (key in settings.keys()) {
@@ -167,7 +195,7 @@ internal object NativeSettingsLink {
                 "appearance" -> {
                     val raw = value as? String ?: throw IllegalArgumentException("Invalid theme")
                     val appearance = NativeAppearance.valueOf(raw)
-                    if (supportsAppearance) patch = patch.copy(appearance=appearance) else skipped.add(key)
+                    if (appearance in supportedAppearances) patch = patch.copy(appearance=appearance) else skipped.add(key)
                 }
                 else -> throw IllegalArgumentException("Unknown setting")
             }

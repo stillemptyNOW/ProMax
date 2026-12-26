@@ -6,8 +6,26 @@ enum TransferError: Error, Equatable {
     case malformed, tooLarge, unsupported, wrongAccount, conflictingDuplicate
 }
 
-enum NativeAppearance: String, Equatable {
-    case system, light, dark
+enum NativeAppearance: String, CaseIterable, Hashable {
+    case system, light, dark, oled
+
+    init(storageValue: Int) {
+        switch storageValue {
+        case 1: self = .light
+        case 2: self = .dark
+        case 3: self = .oled
+        default: self = .system
+        }
+    }
+
+    var storageValue: Int {
+        switch self {
+        case .system: return 0
+        case .light: return 1
+        case .dark: return 2
+        case .oled: return 3
+        }
+    }
 }
 
 struct NativeSettingsPatch: Equatable {
@@ -155,28 +173,38 @@ enum NativeSettingsLink {
 
     static func encode(_ settings: NativeSettingsPatch) throws -> String {
         guard !settings.fields.isEmpty else { throw TransferError.malformed }
-        let bytes = try TransferJSON.encode(["format":"ProMaxNativeSettings", "version":1, "settings":settings.fields], limit:maxLength)
-        let link = prefixes[0] + "native1." + base64url(bytes)
+        // Keep existing v1 links readable by older native clients. OLED is a
+        // new capability and must not be silently mapped to ordinary dark.
+        let version = settings.appearance == .oled ? 2 : 1
+        let bytes = try TransferJSON.encode(["format":"ProMaxNativeSettings", "version":version, "settings":settings.fields], limit:maxLength)
+        let link = prefixes[0] + "native\(version)." + base64url(bytes)
         guard link.utf8.count <= maxLength else { throw TransferError.tooLarge }
         return link
     }
 
     static func preview(_ link: String, supportsAppearance: Bool) throws -> NativeSettingsPreview {
+        try preview(link, supportedAppearances: supportsAppearance ? Set(NativeAppearance.allCases) : [])
+    }
+
+    static func preview(_ link: String, supportedAppearances: Set<NativeAppearance>) throws -> NativeSettingsPreview {
         guard link.utf8.count <= maxLength else { throw TransferError.tooLarge }
         let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let prefix = prefixes.first(where: { trimmed.hasPrefix($0) }) else { throw TransferError.unsupported }
         let fragment = String(trimmed.dropFirst(prefix.count))
-        let modern = fragment.hasPrefix("native1.")
-        guard modern || fragment.hasPrefix("v1.") else { throw TransferError.unsupported }
-        let payload = String(fragment.dropFirst(modern ? 8 : 3))
+        let nativeVersion = fragment.hasPrefix("native1.") ? 1 : fragment.hasPrefix("native2.") ? 2 : 0
+        guard nativeVersion != 0 || fragment.hasPrefix("v1.") else { throw TransferError.unsupported }
+        let payload = String(fragment.dropFirst(nativeVersion != 0 ? 8 : 3))
         guard !payload.isEmpty, payload.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95 }),
               let bytes = Data(base64Encoded: payload.replacingOccurrences(of:"-",with:"+").replacingOccurrences(of:"_",with:"/") + String(repeating:"=",count:(4-payload.count%4)%4)), base64url(bytes) == payload else { throw TransferError.malformed }
         let document = try TransferJSON.object(bytes, limit:maxLength)
-        guard TransferJSON.isVersionOne(document["version"]), let settings = document["settings"] as? [String: Any],
-              !settings.isEmpty else { throw TransferError.malformed }
-        if !modern { return try legacy(document, settings, supportsAppearance:supportsAppearance) }
+        let expected = nativeVersion == 2 ? 2 : 1
+        guard TransferJSON.number(document["version"])?.doubleValue == Double(expected),
+              let settings = document["settings"] as? [String: Any], !settings.isEmpty else { throw TransferError.malformed }
+        if nativeVersion == 0 { return try legacy(document, settings, supportedAppearances:supportedAppearances) }
         guard Set(document.keys) == ["format","version","settings"],
               document["format"] as? String == "ProMaxNativeSettings" else { throw TransferError.malformed }
+        // Version 2 is reserved for an OLED-bearing native document.
+        guard (nativeVersion == 2) == (settings["appearance"] as? String == "oled") else { throw TransferError.unsupported }
         var result = NativeSettingsPatch()
         var skipped: [String] = []
         for (key,value) in settings {
@@ -190,7 +218,7 @@ enum NativeSettingsLink {
                 }
             case "appearance":
                 guard let raw = value as? String, let appearance = NativeAppearance(rawValue:raw) else { throw TransferError.malformed }
-                if supportsAppearance { result.appearance = appearance }
+                if supportedAppearances.contains(appearance) { result.appearance = appearance }
                 else { skipped.append(key) }
             default: throw TransferError.unsupported
             }
@@ -199,14 +227,20 @@ enum NativeSettingsLink {
         return NativeSettingsPreview(patch:result, skipped:skipped.sorted())
     }
 
-    // Only the appearance setting has a direct mapping from old Flutter.
-    // Unknown or unsupported v1 keys are rejected, not silently consumed.
-    private static func legacy(_ document: [String: Any], _ settings: [String: Any], supportsAppearance: Bool) throws -> NativeSettingsPreview {
+    // Only the exact appearance subset has a direct mapping from Flutter.
+    // app_amoled in system/light mode is not equivalent to an explicit OLED mode.
+    private static func legacy(_ document: [String: Any], _ settings: [String: Any], supportedAppearances: Set<NativeAppearance>) throws -> NativeSettingsPreview {
+        let keys = Set(settings.keys)
         guard Set(document.keys) == ["format","version","settings"], document["format"] as? String == "ProMax",
-              Set(settings.keys) == ["app_theme_mode"], supportsAppearance,
-              let raw = settings["app_theme_mode"] as? String, let appearance = NativeAppearance(rawValue:raw) else {
-            throw TransferError.unsupported
+              keys == ["app_theme_mode"] || keys == ["app_theme_mode","app_amoled"],
+              let raw = settings["app_theme_mode"] as? String, var appearance = NativeAppearance(rawValue:raw),
+              appearance != .oled else { throw TransferError.unsupported }
+        if keys.contains("app_amoled") {
+            guard let enabled = TransferJSON.bool(settings["app_amoled"]),
+                  !enabled || appearance == .dark else { throw TransferError.unsupported }
+            if enabled { appearance = .oled }
         }
+        guard supportedAppearances.contains(appearance) else { throw TransferError.unsupported }
         return NativeSettingsPreview(patch:NativeSettingsPatch(appearance:appearance), skipped:[])
     }
 

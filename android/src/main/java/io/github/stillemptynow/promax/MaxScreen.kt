@@ -119,13 +119,16 @@ import java.util.Date
         val id = ContactMetadata.parseID(lookup)
         if (id != null) TextButton(onClick = { lookupContact = id }) { Text("Найти пользователя MAX по ID $id") }
         val rooms = client.rooms.values.filter { it.title.contains(lookup,true) || it.preview.contains(lookup,true) || (id != null && it.peer == id) }.sortedByDescending { it.time }
+        val roomDesign = client.designPreview?.takeIf { it.scene == OfflineDesignScene.ROOMS }
         LazyColumn(Modifier.weight(1f)) {
+            if (roomDesign != null) item(key = "demo-archive") { roomDesign.Content() }
             if (rooms.isEmpty()) item { Text("Чаты не найдены",color = Color.LightGray) }
             items(rooms,key = { it.id }) { row ->
                 Row(Modifier.fillMaxWidth().clickable { client.openRoom = row.id }.padding(vertical = 10.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(Modifier.size(52.dp).background(Color(0xff5655d2),CircleShape),contentAlignment = Alignment.Center) { Text(row.title.take(1),fontWeight = FontWeight.Bold) }
                     Column(Modifier.weight(1f)) {
                         Text(row.title,fontWeight = FontWeight.Bold,maxLines = 1)
+                        roomDesign?.RoomBadge(row.id)
                         Text(row.preview,color = Color.LightGray,maxLines = 2,fontSize = 14.sp)
                     }
                 }
@@ -184,7 +187,7 @@ import java.util.Date
     var confirm by remember { mutableStateOf(false) }
     val rows = client.history[room.id].orEmpty()
     val bubble = RoundedCornerShape(21.dp)
-    val panel = Color(0xff232326)
+    val panel = ProMaxPalette.toolbar(LocalProMaxAppearance.current)
     val clock = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
     LaunchedEffect(room.id) { client.load(room.id) }
     LaunchedEffect(query) { results = null }
@@ -228,10 +231,12 @@ import java.util.Date
         }
     }) { Text(results?.let { "Результаты MAX · " + it.size + " (до 50)" } ?: "Искать на сервере MAX") }
     Box(Modifier.fillMaxWidth().weight(1f)) {
-        Canvas(Modifier.matchParentSize()) {
+        if (LocalProMaxAppearance.current != NativeAppearance.oled) Canvas(Modifier.matchParentSize()) {
             repeat(140) { i -> drawCircle(Color.White.copy(alpha = 0.4f),(i%4+1)*0.6f,androidx.compose.ui.geometry.Offset(size.width*((i*331)%997)/997f,size.height*((i*i*31)%991)/991f)) }
         }
+        val design = client.designPreview?.takeIf { it.scene == OfflineDesignScene.MEDIA || it.scene == OfflineDesignScene.SECURITY }
         LazyColumn(Modifier.fillMaxSize(),reverseLayout = true,verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (design != null) item(key = "demo-visual-${design.scene}") { design.Content() }
             items((results ?: rows.filter { it.text.contains(query,true) }).asReversed(),key = { it.id }) { row ->
                 val own = row.sender == client.self
                 Row(Modifier.fillMaxWidth(),horizontalArrangement = if (own) Arrangement.End else Arrangement.Start) {
@@ -279,7 +284,7 @@ import java.util.Date
                 }
             }
         }
-        TextField(draft,{ draft = it },Modifier.weight(1f),enabled = !sending && restored,shape = bubble,placeholder = { Text("Сообщение") },maxLines = 5)
+        TextField(draft,{ draft = it },Modifier.weight(1f),enabled = !sending && restored,shape = bubble,placeholder = { Text("Сообщение") },maxLines = 5,colors=proMaxComposerColors())
         IconButton(enabled = !sending && draft.isNotBlank(),onClick = { if (fire != null || (protect && rows.isEmpty())) confirm = true else send() }) { Icon(Icons.Default.Send,"Отправить в MAX") }
     }
 }
@@ -340,7 +345,7 @@ import java.util.Date
         }
     }
     Box {
-        Column(Modifier.widthIn(max=300.dp).background(if (own) Color(0xff484ac2) else Color(0xff232326),RoundedCornerShape(21.dp))
+        Column(Modifier.widthIn(max=300.dp).background(if (own) Color(0xff484ac2) else ProMaxPalette.incoming(LocalProMaxAppearance.current),RoundedCornerShape(21.dp))
             .combinedClickable(enabled = !busy,onLongClick = { menu = true },onClick = {}).padding(12.dp)) {
             if (!own) client.names[item.sender]?.let { Text(it,color = Color(0xffb0afff),fontSize = 13.sp) }
             item.quote?.let { Text("↩ " + it,maxLines=2,color=if (own) Color(0xffe5e5e5) else Color.LightGray,fontSize=13.sp) }
