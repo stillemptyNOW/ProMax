@@ -129,6 +129,9 @@ import java.util.Date
 @Composable private fun ColumnScope.Conversation(client:MaxClient,room:Room,protect:Boolean,greet:Boolean,exit:()->Unit) {
     val scope = rememberCoroutineScope()
     var draft by remember(room.id) { mutableStateOf("") }
+    var reply by remember(room.id) { mutableStateOf<Line?>(null) }
+    var results by remember(room.id) { mutableStateOf<List<Line>?>(null) }
+    var running by remember { mutableStateOf(false) }
     var query by remember(room.id) { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
@@ -138,12 +141,13 @@ import java.util.Date
     val panel = Color(0xff232326)
     val clock = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
     LaunchedEffect(room.id) { client.load(room.id) }
+    LaunchedEffect(query) { results = null }
     BackHandler { if (searching) { searching = false; query = "" } else if (!sending) exit() }
     fun send() {
         if (sending) return
         confirm = false; sending = true
         scope.launch {
-            if (client.send(room.id,draft.trim())) draft = ""
+            if (client.send(room.id,draft.trim(),reply)) { draft = ""; reply = null; query = ""; searching = false }
             sending = false
         }
     }
@@ -156,26 +160,40 @@ import java.util.Date
         else Box(Modifier.weight(1f).background(panel,CircleShape).padding(12.dp),contentAlignment = Alignment.Center) { Text(room.title,maxLines = 1,fontWeight = FontWeight.Bold) }
         IconButton(onClick = { searching = !searching; query = "" },modifier = Modifier.background(panel,CircleShape)) { Icon(if (searching) Icons.Default.Close else Icons.Default.Search,"Поиск") }
     }
+    if (searching && query.isNotBlank()) TextButton(enabled = !running,onClick = {
+        val term = query
+        running = true
+        scope.launch {
+            try {
+                val hits = client.search(room.id,term)
+                if (term == query) results = hits
+            } catch (e:kotlinx.coroutines.CancellationException) { throw e }
+            catch (_:Exception) { client.issue = "Не удалось выполнить поиск в MAX." }
+            finally { running = false }
+        }
+    }) { Text(results?.let { "Результаты MAX · " + it.size + " (до 50)" } ?: "Искать на сервере MAX") }
     Box(Modifier.fillMaxWidth().weight(1f)) {
         Canvas(Modifier.matchParentSize()) {
             repeat(140) { i -> drawCircle(Color.White.copy(alpha = 0.4f),(i%4+1)*0.6f,androidx.compose.ui.geometry.Offset(size.width*((i*331)%997)/997f,size.height*((i*i*31)%991)/991f)) }
         }
         LazyColumn(Modifier.fillMaxSize(),reverseLayout = true,verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(rows.asReversed().filter { it.text.contains(query,true) },key = { it.id }) { row ->
+            items((results ?: rows.filter { it.text.contains(query,true) }).asReversed(),key = { it.id }) { row ->
                 val own = row.sender == client.self
                 Row(Modifier.fillMaxWidth(),horizontalArrangement = if (own) Arrangement.End else Arrangement.Start) {
-                    Column(Modifier.widthIn(max = 300.dp).background(if (own) Color(0xff484ac2) else panel,bubble).padding(12.dp)) {
-                        if (!own) client.names[row.sender]?.let { Text(it,color = Color(0xffb0afff),fontSize = 13.sp) }
-                        Text(row.text)
-                        Text(clock.format(Date(row.time)),fontSize = 11.sp,color = Color.LightGray)
-                    }
+                    LineBubble(client,room.id,row,own,clock) { reply = row }
                 }
             }
             if (client.fetching[room.id] == true) item { CircularProgressIndicator() }
-            else if (client.exhausted[room.id] != true) item { TextButton(onClick = { client.load(room.id,true) }) { Text("Загрузить ещё") } }
+            else if (results == null && client.exhausted[room.id] != true) item { TextButton(onClick = { client.load(room.id,true) }) { Text("Загрузить ещё") } }
         }
         if (greet && draft.isEmpty() && rows.isEmpty() && client.exhausted[room.id] == true)
             TextButton(onClick = { draft = "👋" },modifier = Modifier.align(Alignment.Center)) { Text("👋",fontSize = 65.sp) }
+    }
+    reply?.let {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("↩ " + it.text, Modifier.weight(1f),maxLines = 1)
+            IconButton(onClick = { reply = null }) { Icon(Icons.Default.Close,"Отмена ответа") }
+        }
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         TextField(draft,{ draft = it },Modifier.weight(1f),enabled = !sending,shape = bubble,placeholder = { Text("Сообщение") },maxLines = 5)
@@ -212,4 +230,65 @@ import java.util.Date
             context.startActivity(android.content.Intent.createChooser(share,"Приглашение"))
         }) { Text("Поделиться приглашением") }
     }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable private fun LineBubble(client:MaxClient,chat:Long,item:Line,own:Boolean,clock:DateFormat,reply:()->Unit) {
+    val key = "${client.self}:$chat:${item.id}"
+    val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var local by remember(key) { mutableStateOf<String?>(null) }
+    var menu by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf("") }
+    var edit by remember { mutableStateOf(false) }
+    var deviceOnly by remember { mutableStateOf(true) }
+    var reaction by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(key) { local = runCatching { client.localText(key) }.getOrNull() }
+    fun perform(block:suspend ()->Unit) {
+        if (busy) return
+        menu = false
+        busy = true
+        scope.launch {
+            try { block() }
+            catch (e:kotlinx.coroutines.CancellationException) { throw e }
+            catch (_:Exception) { client.issue = "Не удалось применить действие." }
+            finally { busy = false }
+        }
+    }
+    Box {
+        Column(Modifier.widthIn(max=300.dp).background(if (own) Color(0xff484ac2) else Color(0xff232326),RoundedCornerShape(21.dp))
+            .combinedClickable(enabled = !busy,onLongClick = { menu = true },onClick = {}).padding(12.dp)) {
+            if (!own) client.names[item.sender]?.let { Text(it,color = Color(0xffb0afff),fontSize = 13.sp) }
+            item.quote?.let { Text("↩ " + it,maxLines=2,color=Color.LightGray,fontSize=13.sp) }
+            Text(local ?: item.text)
+            Text(reaction + (if (local != null) " Локально · " else " ") + clock.format(Date(item.time)),fontSize=11.sp,color=Color.LightGray)
+        }
+        DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
+            if (item.id.toLongOrNull() != null) {
+                Row {
+                    listOf("👍","❤️","😂","🔥","😢").forEach { emoji ->
+                        Text(emoji,Modifier.clickable { perform { client.react(chat,item,emoji); reaction = emoji } }.padding(9.dp),fontSize=23.sp)
+                    }
+                }
+                DropdownMenuItem(text={ Text("Убрать реакцию") },onClick={ perform { client.react(chat,item,null); reaction = "" } })
+                DropdownMenuItem(text={ Text("Ответить") },onClick={ menu=false; reply() })
+                if (own && item.editable && local == null) DropdownMenuItem(text={ Text("Изменить в MAX") },onClick={ menu=false; deviceOnly=false; draft=item.text; edit=true })
+            }
+            DropdownMenuItem(text={Text("Копировать")},onClick={
+                context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("ProMax",local ?: item.text))
+                menu=false
+            })
+            DropdownMenuItem(text={Text("Изменить локально")},onClick={ menu=false; deviceOnly=true; draft=local ?: item.text; edit=true })
+            if (local != null) DropdownMenuItem(text={Text("Вернуть оригинал")},onClick={ perform { client.saveLocal(key,null); local=null } })
+        }
+    }
+    if (edit) AlertDialog(onDismissRequest={edit=false},title={Text(if (deviceOnly) "Только на устройстве" else "Изменить в MAX")},
+        text={TextField(draft,{draft=it})}, confirmButton={ TextButton(enabled=draft.isNotBlank(),onClick={
+            edit=false
+            perform {
+                if (deviceOnly) { client.saveLocal(key,draft); local=draft }
+                else client.edit(chat,item,draft)
+            }
+        }) { Text("Сохранить") } },dismissButton={TextButton(onClick={edit=false}) {Text("Отмена")}})
 }

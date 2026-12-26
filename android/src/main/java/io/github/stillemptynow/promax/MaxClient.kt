@@ -23,7 +23,7 @@ import kotlin.random.Random
 
 internal data class Room(val id:Long,val title:String,val preview:String,val time:Long,val muted:Boolean,val peer:Long? = null)
 internal data class CallRecord(val peer:Long,val status:String,val time:Long)
-internal data class Line(val id:String,val sender:Long,val time:Long,val text:String)
+internal data class Line(val id:String,val sender:Long,val time:Long,val text:String,val quote:String?,val editable:Boolean)
 internal enum class Stage { PHONE, CODE, PASSWORD, SYNC, READY, OFFLINE }
 private fun fields(vararg pairs: Pair<String,Any>) = JSONObject().apply { pairs.forEach { put(it.first,it.second) } }
 private fun JSONArray?.objects() = if (this==null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
@@ -332,7 +332,9 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
 
     private fun line(item:JSONObject):Line? {
         if (item.isNull("id") || item.isNull("time")) return null
-        return Line(item.optString("id"),item.optLong("sender"),item.optLong("time"),item.optString("text").ifBlank { "Вложение или событие" })
+        return Line(item.optString("id"),item.optLong("sender"),item.optLong("time"),item.optString("text").ifBlank { "Вложение или событие" },
+            item.optJSONObject("link")?.optJSONObject("message")?.optString("text"),
+            !item.isNull("text") && (item.optJSONArray("attaches")?.length() ?: 0)==0 && (item.optJSONArray("elements")?.length() ?: 0)==0)
     }
 
     private fun merge(id:Long, rows:List<Line>) {
@@ -360,11 +362,48 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         }
     }
 
-    suspend fun send(id:Long,text:String):Boolean {
+    private val edits = Vault(app,"edits")
+    private val editsLock = Any()
+    suspend fun localText(key:String):String? = withContext(Dispatchers.IO) {
+        synchronized(editsLock) { JSONObject(edits.read()).optString(key).takeIf { it.isNotBlank() } }
+    }
+    suspend fun saveLocal(key:String,value:String?) = withContext(Dispatchers.IO) {
+        synchronized(editsLock) {
+            val store = JSONObject(edits.read())
+            if (value == null) store.remove(key) else store.put(key,value)
+            edits.save(store.toString())
+        }
+    }
+
+    suspend fun search(id:Long,term:String):List<Line> {
+        check(stage == Stage.READY && rooms.containsKey(id))
+        val current = generation
+        val data = request(73,fields("chatId" to id,"query" to term,"count" to 50))
+        check(generation == current)
+        return data.getJSONArray("result").objects().mapNotNull { line(it.optJSONObject("message") ?: it) }
+            .distinctBy { it.id }.sortedBy { it.time }
+    }
+
+    suspend fun react(id:Long,item:Line,emoji:String?) {
+        check(stage == Stage.READY && rooms.containsKey(id))
+        val body = fields("chatId" to id,"messageId" to item.id.toLong())
+        if (emoji != null) body.put("reaction",fields("reactionType" to "EMOJI","id" to emoji))
+        request(if (emoji == null) 179 else 178,body)
+    }
+    suspend fun edit(id:Long,item:Line,text:String) {
+        check(stage == Stage.READY && rooms.containsKey(id) && item.sender == self && item.editable && text.isNotBlank())
+        val current = generation
+        request(67,fields("chatId" to id,"messageId" to item.id.toLong(),"text" to text,"elements" to JSONArray()))
+        check(generation == current)
+        merge(id,listOf(item.copy(text=text)))
+    }
+
+    suspend fun send(id:Long,text:String,reply:Line? = null):Boolean {
         if (stage != Stage.READY || !rooms.containsKey(id) || text.isBlank()) return false
         val current = generation
         return try {
             val body = fields("cid" to -Random.nextLong(1,Long.MAX_VALUE/2),"text" to text,"attaches" to JSONArray())
+            if (reply != null) body.put("link",fields("type" to "REPLY","chatId" to id,"messageId" to reply.id.toLong()))
             val result = request(64,fields("chatId" to id,"message" to body,"notify" to true))
             if (generation != current) return false
             val item = line(result.optJSONObject("message") ?: result)
