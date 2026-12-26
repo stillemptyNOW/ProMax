@@ -27,7 +27,6 @@ jobs:
         run: |
           set -euo pipefail
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0' 'platform-tools' 'emulator' 'system-images;android-35;google_apis;x86_64'
-          printf 'no\n' | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n ProMaxVisuals -k 'system-images;android-35;google_apis;x86_64' --device pixel_6
       - name: Build isolated APK (no release keys or network permission)
         working-directory: android
         shell: bash
@@ -105,7 +104,28 @@ jobs:
           fi
           "$emulator" -version 2>&1 | tee "$diagnostics/emulator-version.txt"
           adb version | tee "$diagnostics/adb-version.txt"
+          # Create and discover the AVD in the same process, in one explicit
+          # job-owned location. Ubuntu 24.04's avdmanager may otherwise choose
+          # ~/.config/.android while emulator searches ~/.android.
+          # https://github.com/actions/runner-images/issues/11482
+          export ANDROID_USER_HOME="$RUNNER_TEMP/promax-android-home"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_AVD_HOME=%s\n' "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          avdmanager="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          avdpath="$ANDROID_AVD_HOME/ProMaxVisuals.avd"
+          printf 'no\n' | env -u XDG_CONFIG_HOME "$avdmanager" create avd -n ProMaxVisuals -k 'system-images;android-35;google_apis;x86_64' --device pixel_6 --path "$avdpath"
+          test -s "$avdpath/config.ini"
+          # Some CLI tool versions still write the pointer under their own
+          # preferences directory. Point the emulator only at this new AVD
+          # if the manager did not leave its descriptor in ANDROID_AVD_HOME.
+          if [[ ! -s "$ANDROID_AVD_HOME/ProMaxVisuals.ini" ]]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$avdpath" > "$ANDROID_AVD_HOME/ProMaxVisuals.ini"
+          fi
+          grep -Fx "path=$avdpath" "$ANDROID_AVD_HOME/ProMaxVisuals.ini"
+          env -u XDG_CONFIG_HOME "$avdmanager" list avd | tee "$diagnostics/avdmanager.txt"
           "$emulator" -list-avds | tee "$diagnostics/avds.txt"
+          grep -Fx ProMaxVisuals "$diagnostics/avds.txt"
           if [[ -r /dev/kvm && -w /dev/kvm ]] && "$emulator" -accel-check > "$diagnostics/accel.txt" 2>&1; then
             accel=on
           else
