@@ -15,6 +15,8 @@ packages:
   ZIPFoundation:
     url: https://github.com/weichsel/ZIPFoundation.git
     revision: e7048f0569f0ba37df26f8357f560b9d25e9a284
+  WebRTC:
+    path: Packages/ProMaxWebRTC
 targets:
   ProMax:
     type: application
@@ -23,6 +25,7 @@ targets:
     dependencies:
       - package: ZSignApple
       - package: ZIPFoundation
+      - package: WebRTC
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.stillemptynow.promax
@@ -31,7 +34,8 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: ProMax
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: Запись голоса в голосовой студии ProMax.
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Для записи голоса и голосовых звонков ProMax.
+        INFOPLIST_KEY_NSCameraUsageDescription: Камера нужна для записи видеосообщений ProMax.
         INFOPLIST_KEY_NSContactsUsageDescription: Добавление выбранного контакта на этом устройстве.
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Добавление выбранных фотографий в архив.
         ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "Winter Love Magic"

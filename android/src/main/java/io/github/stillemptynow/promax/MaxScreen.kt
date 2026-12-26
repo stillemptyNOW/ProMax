@@ -11,6 +11,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -170,6 +172,17 @@ import java.util.Date
     var fire by remember { mutableStateOf<Long?>(null) }
     var queue by remember { mutableStateOf<List<Line>?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
+    val owner = client.self
+    val recording = remember(room.id,owner) { AndroidComposerRecordingModel(context) }
+    val requestMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { recording.permissionResult(it) }
+    val appearance = LocalProMaxAppearance.current
+    val composerSurface = if (appearance == NativeAppearance.oled) ProMaxPalette.oledElevated else MaterialTheme.colorScheme.surface
+    val composerEdge = MaterialTheme.colorScheme.outline
+    var emojiMenu by remember { mutableStateOf(false) }
+    ComposerRecordingLifecycle(recording)
+    LaunchedEffect(client.stage,client.incoming,draft) {
+        if (client.stage != Stage.READY || client.incoming || draft.isNotBlank()) recording.cancel()
+    }
     LaunchedEffect(draftKey) {
         try { draft = client.localText(draftKey) ?: ""; restored = true }
         catch (_:Exception) { client.issue = "Не удалось восстановить черновик." }
@@ -303,10 +316,15 @@ import java.util.Date
     if (formatted) Text(MessageFormat.parse(draft,true).render(),maxLines=3)
     if (quiet) Text("Без звука",fontSize=13.sp)
     fire?.let { TextButton(onClick={fire=null}) { Text(DateFormat.getDateTimeInstance().format(Date(it)) + "  ×") } }
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    ComposerRecordingPanel(recording)
+    Row(verticalAlignment = Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
         Box {
-            IconButton(onClick={options=true},enabled=!sending) { Icon(Icons.Default.Add,"Параметры сообщения") }
+            IconButton(onClick={options=true},enabled=!sending && !recording.busy,
+                modifier=Modifier.size(48.dp).clip(CircleShape).background(composerSurface).border(1.dp,composerEdge,CircleShape)) {
+                NativeComposerGlyph(ComposerGlyph.PAPERCLIP,"Вложения и параметры сообщения")
+            }
             DropdownMenu(expanded=options,onDismissRequest={options=false}) {
+                DropdownMenuItem(text={Text("Вложения пока недоступны")},onClick={},enabled=false)
                 DropdownMenuItem(text={Text(if (quiet) "Включить звук" else "Без звука")},onClick={options=false;quiet=!quiet})
                 DropdownMenuItem(text={Text("Отправить позже")},onClick={
                     options=false
@@ -328,8 +346,48 @@ import java.util.Date
                 }
             }
         }
-        OutlinedTextField(draft,{draft=it},Modifier.weight(1f),enabled=!sending && restored,shape=bubble,placeholder={Text("Сообщение",style=MaterialTheme.typography.bodyMedium)},maxLines=5,textStyle=MaterialTheme.typography.bodyMedium)
-        IconButton(enabled = !sending && draft.isNotBlank(),onClick = { if (fire != null || (protect && rows.isEmpty())) confirm = true else send() }) { Icon(Icons.Default.Send,"Отправить в MAX",modifier=Modifier.size(22.dp),tint=if (!sending && draft.isNotBlank()) ProMaxPalette.accent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha=0.45f)) }
+        Row(Modifier.weight(1f).heightIn(min=48.dp).clip(RoundedCornerShape(24.dp))
+            .background(composerSurface).border(1.dp,composerEdge,RoundedCornerShape(24.dp)),
+            verticalAlignment=Alignment.Bottom) {
+            BasicTextField(draft,{draft=it},Modifier.weight(1f).padding(start=13.dp,top=12.dp,bottom=12.dp),
+                enabled=!sending && restored && !recording.busy,maxLines=5,
+                textStyle=MaterialTheme.typography.bodyMedium.copy(color=MaterialTheme.colorScheme.onSurface),
+                cursorBrush=SolidColor(MaterialTheme.colorScheme.primary),decorationBox={ field ->
+                    Box { if (draft.isEmpty()) Text("Сообщение",color=MaterialTheme.colorScheme.onSurfaceVariant,
+                        style=MaterialTheme.typography.bodyMedium); field() }
+                })
+            Box {
+                IconButton(onClick={emojiMenu=true},enabled=!sending && restored && !recording.busy,
+                    modifier=Modifier.size(48.dp)) {
+                    NativeComposerGlyph(ComposerGlyph.EMOJI,"Добавить эмодзи")
+                }
+                DropdownMenu(expanded=emojiMenu,onDismissRequest={emojiMenu=false}) {
+                    listOf("😀","😂","❤️","👍","🔥","😢","🎉","👋").chunked(4).forEach { emojis ->
+                        Row(Modifier.padding(horizontal=4.dp)) {
+                            emojis.forEach { emoji ->
+                                TextButton(onClick={draft+=emoji;emojiMenu=false},contentPadding=PaddingValues(0.dp),
+                                    modifier=Modifier.size(48.dp)) { Text(emoji,fontSize=22.sp) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (draft.isNotBlank()) {
+            IconButton(enabled=!sending && restored && !recording.busy,onClick={ if (fire != null || (protect && rows.isEmpty())) confirm=true else send() },
+                modifier=Modifier.size(48.dp).clip(CircleShape).background(ProMaxPalette.accent)) {
+                Icon(Icons.Default.Send,"Отправить в MAX",modifier=Modifier.size(22.dp),tint=Color.Black)
+            }
+        } else {
+            NativeComposerRecordButton(recording,enabled=!sending && restored,
+                background=composerSurface,outline=composerEdge,begin={ locked ->
+                    recording.begin(locked=locked,permissionRequest={ requestMic.launch(android.Manifest.permission.RECORD_AUDIO) }) {
+                        owner > 0 && client.self==owner && client.openRoom==room.id &&
+                            client.stage==Stage.READY && !client.incoming &&
+                            context.applicationContext !is OfflineUiSnapshotSource
+                    }
+                })
+        }
     }
 }
 

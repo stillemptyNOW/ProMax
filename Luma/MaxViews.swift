@@ -141,6 +141,8 @@ struct MaxConversation: View {
     @State private var when = Date().addingTimeInterval(3600)
     @State private var draftKey = ""
     @State private var sending = false
+    @StateObject private var recording = ComposerRecordingModel()
+    @Environment(\.scenePhase) private var scenePhase
     @State private var reply: RemoteMessage?
     @State private var results: [RemoteMessage]?
     @State private var searching = false
@@ -201,6 +203,7 @@ struct MaxConversation: View {
                 if planning {
                     DatePicker("Отправить",selection:$when,in:Date()...,displayedComponents:[.date,.hourAndMinute]).padding(.horizontal)
                 }
+                recordingPanel
                 composer
             }.proMaxCanvas()
         }
@@ -244,7 +247,13 @@ struct MaxConversation: View {
         }
         .onChange(of:text) { _,value in
             if !draftKey.isEmpty { try? SessionKey.set(value.isEmpty ? nil : value,draftKey) }
+            if !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { recording.cancel() }
         }
+        .onDisappear { recording.cancel() }
+        .onChange(of:scenePhase) { _, phase in if phase != .active { recording.cancel() } }
+        .onChange(of:session.account) { _,_ in recording.cancel() }
+        .onChange(of:session.stage) { _, stage in if stage != .ready { recording.cancel() } }
+        .onChange(of:session.callInbox.current?.id) { _, id in if id != nil { recording.cancel() } }
         .task { await session.history(chat.id) }
         .alert("Отправить в «\(chat.title)»?",isPresented:$confirm) {
             Button("Отправить") { submit() }
@@ -270,6 +279,7 @@ struct MaxConversation: View {
 
     private var options: some View {
         Menu {
+            Button("Вложения пока недоступны",systemImage:"paperclip") {}.disabled(true)
             Toggle("Без звука",isOn:$quiet)
             Toggle("Отправить позже",isOn:$planning)
             Button("Отложенные сообщения",systemImage:"clock") { delayedList = true }
@@ -282,20 +292,107 @@ struct MaxConversation: View {
                     }.disabled(text.isEmpty)
                 }
             }
-        } label: { Image(systemName:"plus.circle.fill").font(.title) }
-        .disabled(sending).accessibilityLabel("Параметры сообщения")
+        } label: { composerIcon("paperclip", filled:false) }
+        .disabled(sending || recording.busy).accessibilityLabel("Вложения и параметры сообщения")
     }
 
+    private var composerFill: Color {
+        appearance == .oled ? ProMaxOLEDPalette.elevated : Color(uiColor:.secondarySystemBackground)
+    }
+    private var composerBorder: Color {
+        appearance == .oled ? ProMaxOLEDPalette.controlOutline : Color.secondary.opacity(0.35)
+    }
+    private func composerIcon(_ symbol:String, filled:Bool) -> some View {
+        Image(systemName:symbol).font(.system(size:20,weight:.medium))
+            .foregroundStyle(filled ? Color.white : Color.primary)
+            .frame(width:44,height:44)
+            .background(filled ? Color.accentColor : composerFill,in:Circle())
+            .overlay(Circle().strokeBorder(composerBorder,lineWidth:filled ? 0 : 1))
+            .contentShape(Circle())
+    }
     private var composer: some View {
-            HStack {
-                options
-                TextField("Сообщение",text:$text,axis:.vertical).lineLimit(1...6).padding(.horizontal,16).frame(minHeight:46).chatGlass().disabled(sending)
+        let hasText = !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+        return HStack(alignment:.bottom,spacing:8) {
+            options
+            HStack(alignment:.bottom,spacing:4) {
+                TextField("Сообщение",text:$text,axis:.vertical)
+                    .lineLimit(1...6).padding(.leading,14).padding(.vertical,10)
+                    .disabled(sending || recording.busy)
+                Menu {
+                    ForEach(["😀","😂","❤️","👍","🔥","😢","🎉","👋"],id:\.self) { emoji in
+                        Button(emoji) { text += emoji }
+                    }
+                } label: {
+                    Image(systemName:"face.smiling").font(.system(size:21))
+                        .foregroundStyle(.secondary).frame(width:44,height:44)
+                }.disabled(sending || recording.busy).accessibilityLabel("Добавить эмодзи")
+            }.frame(minHeight:44).background(composerFill,in:RoundedRectangle(cornerRadius:23))
+                .overlay(RoundedRectangle(cornerRadius:23).strokeBorder(composerBorder,lineWidth:1))
+            if hasText {
                 Button {
                     if planning || (protect && rows.isEmpty) { confirm = true } else { submit() }
-                } label: { Image(systemName:planning ? "clock.fill" : "arrow.up.circle.fill").font(.system(size:42)) }
-                .disabled(sending || text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                .accessibilityLabel("Отправить в MAX")
-            }.padding(.horizontal,12).padding(.vertical,6)
+                } label: { composerIcon(planning ? "clock" : "arrow.up",filled:true) }
+                .disabled(sending || recording.busy)
+                .accessibilityLabel("Отправить в MAX").accessibilityIdentifier("composer-send")
+            } else {
+                ComposerModeControl(
+                    mode:recording.mode, enabled:!sending,
+                    content:composerIcon(recording.mode == .voice ? "mic" : "video",filled:false),
+                    toggle:{ recording.toggleMode() },
+                    begin:{ locked in
+                        let owner = session.account
+                        recording.begin(locked:locked) {
+                            owner > 0 && session.account == owner && session.stage == .ready
+                                && session.callInbox.current == nil && !ScreenshotFixture.active
+                        }
+                    },
+                    drag:{ x,y in recording.drag(x:x,y:y) },
+                    release:{ recording.release() },
+                    cancel:{ recording.cancel() })
+            }
+        }.buttonStyle(.plain).padding(.horizontal,12).padding(.vertical,6)
+    }
+    @ViewBuilder private var recordingPanel: some View {
+        if let message = recording.hint {
+            HStack {
+                Text(message).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Закрыть") { recording.clearHint() }.font(.caption)
+            }.padding(.horizontal,12)
+        }
+        if recording.phase == .requesting || recording.phase == .finishing {
+            ProgressView().frame(maxWidth:.infinity).padding(5)
+        } else if recording.phase == .held || recording.phase == .locked {
+            if let camera = recording.camera {
+                NativeCircleCaptureView(session:camera.session,elapsed:recording.elapsed,
+                    locked:recording.phase == .locked,torchAvailable:recording.torchAvailable,
+                    onFlip:{ recording.flip() },onTorch:{ recording.torch() },
+                    onCancel:{ recording.cancel() },onStop:{ recording.finish() })
+            } else {
+                VStack(spacing:4) {
+                    NativeVoiceMessageCard(duration:recording.elapsed,waveform:recording.waveform,
+                        progress:0,playing:false,onPlayPause:nil,onTranscript:nil)
+                    Text(recording.phase == .locked ? "Запись закреплена" : "Влево — отменить • вверх — закрепить")
+                        .font(.caption).foregroundStyle(.secondary)
+                    HStack { Button("Отмена") { recording.cancel() }; Button("Стоп") { recording.finish() } }
+                }
+            }
+        } else if recording.phase == .review {
+            VStack(spacing:5) {
+                if recording.mode == .video {
+                    NativeRoundVideoCard(player:recording.player,duration:recording.elapsed,
+                        playing:recording.playing,muted:recording.muted,progress:recording.progress,
+                        onPlayPause:{ recording.togglePlayback() },onMute:{ recording.toggleMute() })
+                } else {
+                    NativeVoiceMessageCard(duration:recording.elapsed,waveform:recording.waveform,
+                        progress:recording.progress,playing:recording.playing,
+                        onPlayPause:{ recording.togglePlayback() },onTranscript:nil)
+                }
+                Text("Локальный предпросмотр. Отправка медиа пока недоступна.").font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Удалить запись",role:.destructive) { recording.cancel() }
+            }
+        }
     }
 
     private func submit() {
