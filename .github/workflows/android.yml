@@ -1,0 +1,44 @@
+name: ProMax Android
+on:
+  push:
+    branches: [native/luma, main]
+    paths: ['android/**', '.github/workflows/android.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  universal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.4.1'
+      - run: sdkmanager 'platforms;android-37' 'build-tools;36.0.0'
+      - run: gradle -p android testReleaseUnitTest assembleRelease --no-daemon
+      - name: Sign universal APK
+        env:
+          STORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -eu -o pipefail
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf %s "$STORE" | base64 -d > "$key"
+          unset STORE
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" sign --ks "$key" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out ProMax-universal.apk android/build/outputs/apk/release/*unsigned.apk
+          "$tools/apksigner" verify --print-certs ProMax-universal.apk | grep -F e83be69ec2ea9cc8f418b533636c1a114824bfc05a940fca6060205f390d72b6
+          "$tools/aapt" dump badging ProMax-universal.apk | grep -F "package: name='io.github.stillemptynow.promax' versionCode='5001'"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ProMax-Android
+          path: ProMax-universal.apk
