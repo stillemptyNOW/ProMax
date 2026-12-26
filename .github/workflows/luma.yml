@@ -9,7 +9,7 @@ permissions:
 jobs:
   ios:
     runs-on: macos-15-intel
-    timeout-minutes: 40
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v5
       - name: Prepare Xcode
@@ -59,12 +59,26 @@ jobs:
         with:
           name: Native-iOS-Preview
           path: Login.png
+      - name: Prepare fresh result directory for this capture
+        id: capture_context
+        run: |
+          set -euo pipefail
+          # A new directory is required. A pre-existing path must fail this
+          # separate step before any capture or export uses it.
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          capture_root="PreviewCapture-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir "$capture_root"
+          printf '%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$capture_root/context"
+          echo "preparing" > "$capture_root/attempt"
       - name: Capture interface on iOS Simulator (synthetic fixtures)
         id: capture_interface
         continue-on-error: true
-        timeout-minutes: 20
+        timeout-minutes: 35
         run: |
           set -euo pipefail
+          # Keep the attempt marker on disk because an interrupted capture
+          # may lose its GITHUB_OUTPUT even after test attachments exist.
+          capture_root="PreviewCapture-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           echo "PROMAX_PREVIEW_APPEARANCE=oled" >> "$GITHUB_ENV"
           echo "attempts=0" >> "$GITHUB_OUTPUT"
           echo "ax_retry=false" >> "$GITHUB_OUTPUT"
@@ -79,9 +93,10 @@ jobs:
             xcodebuild -project ProMax.xcodeproj -scheme ProMax -configuration Debug -destination "platform=iOS Simulator,id=$PHONE" -derivedDataPath build -parallel-testing-enabled NO -only-testing:ProMaxPreviewTests -resultBundlePath "$bundle" "$action" 2>&1 | tee "$log"
           }
           prepare_simulator
+          echo "first" > "$capture_root/attempt"
           echo "attempts=1" >> "$GITHUB_OUTPUT"
-          echo "result_bundle=PreviewResults.xcresult" >> "$GITHUB_OUTPUT"
-          if capture PreviewResults.xcresult PreviewCapture.log test; then
+          echo "result_bundle=$capture_root/PreviewResults.xcresult" >> "$GITHUB_OUTPUT"
+          if capture "$capture_root/PreviewResults.xcresult" "$capture_root/PreviewCapture.log" test; then
             exit 0
           else
             first_status=$?
@@ -90,15 +105,19 @@ jobs:
           # initialization failure, before any UI test case has started.
           # An actual failing UI test or compilation error is not retried.
           if [ "$first_status" -eq 65 ] &&
-             grep -Fq 'XCTDaemonErrorDomain Code=18 "Timed out waiting for AX loaded notification"' PreviewCapture.log &&
-             ! grep -Eq 'Test Case .+ (started|passed|failed)|Assertion Failure:' PreviewCapture.log; then
+             grep -Fq 'XCTDaemonErrorDomain Code=18 "Timed out waiting for AX loaded notification"' "$capture_root/PreviewCapture.log" &&
+             ! grep -Eq 'Test Case .+ (started|passed|failed)|Assertion Failure:' "$capture_root/PreviewCapture.log"; then
             echo "::warning::XCUI Accessibility initialization timed out; restarting the CI simulator for one retry."
             echo "ax_retry=true" >> "$GITHUB_OUTPUT"
+            # Once retry is chosen, never fall back to the first AX-failed
+            # bundle, even if reboot/retry itself is interrupted.
+            echo "retry-pending" > "$capture_root/attempt"
             xcrun simctl shutdown "$PHONE" || true
             prepare_simulator
+            echo "retry" > "$capture_root/attempt"
             echo "attempts=2" >> "$GITHUB_OUTPUT"
-            echo "result_bundle=PreviewRetryResults.xcresult" >> "$GITHUB_OUTPUT"
-            if capture PreviewRetryResults.xcresult PreviewRetry.log test-without-building; then
+            echo "result_bundle=$capture_root/PreviewRetryResults.xcresult" >> "$GITHUB_OUTPUT"
+            if capture "$capture_root/PreviewRetryResults.xcresult" "$capture_root/PreviewRetry.log" test-without-building; then
               exit 0
             else
               retry_status=$?
@@ -108,7 +127,8 @@ jobs:
           exit "$first_status"
       - name: Export and verify interface screenshots
         id: export_interface
-        if: ${{ !cancelled() && (steps.capture_interface.outcome == 'success' || steps.capture_interface.outcome == 'failure') }}
+        if: ${{ !cancelled() && steps.capture_context.outcome == 'success' && (steps.capture_interface.outcome == 'success' || steps.capture_interface.outcome == 'failure' || steps.capture_interface.outcome == 'cancelled') }}
+        timeout-minutes: 8
         env:
           PREVIEW_CAPTURE_OUTCOME: ${{ steps.capture_interface.outcome }}
           PREVIEW_CAPTURE_ATTEMPTS: ${{ steps.capture_interface.outputs.attempts }}
@@ -118,24 +138,54 @@ jobs:
           set -euo pipefail
           # Keep a small diagnostic record even if the simulator produced zero
           # attachments. Never treat a successful IPA build as a visual pass.
-          mkdir -p Native-iOS-Preview
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          export PREVIEW_CAPTURE_ROOT="PreviewCapture-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          export PREVIEW_OUTPUT_DIR="Native-iOS-Preview-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          export PREVIEW_EXPORT_DIR="$PREVIEW_CAPTURE_ROOT/export"
+          mkdir "$PREVIEW_OUTPUT_DIR"
           export PREVIEW_EXPORT_STATE=missing-result-bundle
-          case "${PREVIEW_RESULT_BUNDLE:-}" in
-            PreviewResults.xcresult|PreviewRetryResults.xcresult)
-              if [ -f "$PREVIEW_RESULT_BUNDLE/Info.plist" ]; then
-                if xcrun xcresulttool export attachments --path "$PREVIEW_RESULT_BUNDLE" --output-path preview-export 2>&1 | tee PreviewExport.log; then
-                  export PREVIEW_EXPORT_STATE=success
-                else
-                  export PREVIEW_EXPORT_STATE=failed
-                fi
+          export PREVIEW_SELECTION=unverified-run-context
+          export PREVIEW_RESULT_BUNDLE=""
+          export PREVIEW_CAPTURE_ATTEMPTS=0
+          export PREVIEW_AX_RETRY=false
+          context="$PREVIEW_CAPTURE_ROOT/context"
+          attempt="$PREVIEW_CAPTURE_ROOT/attempt"
+          if [ -d "$PREVIEW_CAPTURE_ROOT" ] && [ ! -L "$PREVIEW_CAPTURE_ROOT" ] &&
+             [ -f "$context" ] && [ ! -L "$context" ] &&
+             [ -f "$attempt" ] && [ ! -L "$attempt" ] &&
+             [ "$(cat "$context")" = "$(printf '%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT")" ]; then
+            export PREVIEW_SELECTION=verified-run-marker
+            case "$(cat "$attempt")" in
+              first)
+                export PREVIEW_CAPTURE_ATTEMPTS=1
+                export PREVIEW_RESULT_BUNDLE="$PREVIEW_CAPTURE_ROOT/PreviewResults.xcresult" ;;
+              retry-pending|retry)
+                export PREVIEW_CAPTURE_ATTEMPTS=1
+                export PREVIEW_AX_RETRY=true
+                if [ "$(cat "$attempt")" = "retry" ]; then
+                  export PREVIEW_CAPTURE_ATTEMPTS=2
+                  export PREVIEW_RESULT_BUNDLE="$PREVIEW_CAPTURE_ROOT/PreviewRetryResults.xcresult"
+                fi ;;
+            esac
+            if [ -n "$PREVIEW_RESULT_BUNDLE" ] &&
+               [ -d "$PREVIEW_RESULT_BUNDLE" ] && [ ! -L "$PREVIEW_RESULT_BUNDLE" ] &&
+               [ -f "$PREVIEW_RESULT_BUNDLE/Info.plist" ] && [ ! -L "$PREVIEW_RESULT_BUNDLE/Info.plist" ] &&
+               [ "$PREVIEW_RESULT_BUNDLE/Info.plist" -nt "$context" ] &&
+               [ ! -e "$PREVIEW_EXPORT_DIR" ] && [ ! -L "$PREVIEW_EXPORT_DIR" ]; then
+              if xcrun xcresulttool export attachments --path "$PREVIEW_RESULT_BUNDLE" --output-path "$PREVIEW_EXPORT_DIR" 2>&1 | tee "$PREVIEW_CAPTURE_ROOT/PreviewExport.log"; then
+                export PREVIEW_EXPORT_STATE=success
+              else
+                export PREVIEW_EXPORT_STATE=failed
               fi
-              ;;
-          esac
+            elif [ -n "$PREVIEW_RESULT_BUNDLE" ]; then
+              export PREVIEW_EXPORT_STATE=missing-or-stale-result-bundle
+            fi
+          fi
           python3 - <<'PY'
           import json, os, re, shutil, subprocess
           from pathlib import Path
-          source = Path("preview-export")
-          output = Path("Native-iOS-Preview")
+          source = Path(os.environ["PREVIEW_EXPORT_DIR"])
+          output = Path(os.environ["PREVIEW_OUTPUT_DIR"])
           expected = ["01-Login", "02-ChatList", "03-Conversation", "04-IncomingCall",
                       "05-OfflineError", "06-Offline", "07-Contacts", "08-Settings", "09-Profile",
                       "10-RichChat-Consent", "11-RichChat-MissedCall", "12-RichChat-Link",
@@ -156,13 +206,16 @@ jobs:
           export_state = os.environ["PREVIEW_EXPORT_STATE"]
           captured = []
           diagnostics = []
-          try:
-              manifest = json.loads((source / "manifest.json").read_text())
-          except (OSError, ValueError):
-              manifest = []
-              if export_state == "success":
-                  export_state = "invalid-manifest"
-              diagnostics.append("No readable screenshot attachment manifest.")
+          manifest = []
+          # Only attachments exported from the verified current attempt are
+          # eligible, including partial output from a failed capture.
+          if export_state in ("success", "failed"):
+              try:
+                  manifest = json.loads((source / "manifest.json").read_text())
+              except (OSError, ValueError):
+                  if export_state == "success":
+                      export_state = "invalid-manifest"
+                  diagnostics.append("No readable screenshot attachment manifest.")
           for item in entries(manifest):
               name = item["suggestedHumanReadableName"]
               filename = item["exportedFileName"]
@@ -177,8 +230,8 @@ jobs:
                       captured.append(label)
           # Only include a bounded, relevant tail of the synthetic test output.
           for log in ("PreviewCapture.log", "PreviewRetry.log", "PreviewExport.log"):
-              path = Path(log)
-              if path.is_file():
+              path = Path(os.environ["PREVIEW_CAPTURE_ROOT"]) / log
+              if os.environ["PREVIEW_SELECTION"] == "verified-run-marker" and path.is_file() and not path.is_symlink():
                   diagnostics.append(f"--- {log} ---")
                   with path.open(errors="replace") as stream:
                       relevant = [line.rstrip()[:500] for line in stream if
@@ -203,6 +256,8 @@ jobs:
                       set(captured) == set(expected) and "runtime" in device and xcode != "unverified")
           visual_status = "verified_complete" if complete else ("incomplete" if captured else "no_screenshots")
           provenance = {"commit": os.environ["GITHUB_SHA"], "run_id": os.environ["GITHUB_RUN_ID"],
+                        "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+                        "result_selection": os.environ["PREVIEW_SELECTION"],
                         "fixture_data": True, "device": device,
                         "visual_mockups": ["10-RichChat-Consent", "11-RichChat-MissedCall",
                                            "13-RichChat-File", "14-RichChat-Video", "15-RichChat-Sticker",
@@ -222,6 +277,8 @@ jobs:
           (output / "provenance.json").write_text(json.dumps(provenance, indent=2))
           (output / "diagnostics.txt").write_text("\n".join(diagnostics)[:16000] + "\n")
           print(json.dumps(provenance, indent=2))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as ready:
+              ready.write("artifact_ready=true\n")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
               summary.write(f"### Native iOS interface screenshots\n\n"
                             f"Release app and unit tests passed before capture. "
@@ -232,13 +289,13 @@ jobs:
           PY
       - name: Upload native iOS screenshots and provenance
         uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && hashFiles('Native-iOS-Preview/*.png') != '' }}
+        if: ${{ !cancelled() && steps.export_interface.outputs.artifact_ready == 'true' && hashFiles(format('Native-iOS-Preview-{0}-{1}/*.png', github.run_id, github.run_attempt)) != '' }}
         with:
           name: Native-iOS-Screenshots
-          path: Native-iOS-Preview/
+          path: Native-iOS-Preview-${{ github.run_id }}-${{ github.run_attempt }}/
       - name: Upload iOS screenshot failure diagnostics
         uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && hashFiles('Native-iOS-Preview/provenance.json') != '' && hashFiles('Native-iOS-Preview/*.png') == '' }}
+        if: ${{ !cancelled() && steps.export_interface.outputs.artifact_ready == 'true' && hashFiles(format('Native-iOS-Preview-{0}-{1}/provenance.json', github.run_id, github.run_attempt)) != '' && hashFiles(format('Native-iOS-Preview-{0}-{1}/*.png', github.run_id, github.run_attempt)) == '' }}
         with:
           name: Native-iOS-Screenshot-Diagnostics
-          path: Native-iOS-Preview/
+          path: Native-iOS-Preview-${{ github.run_id }}-${{ github.run_attempt }}/

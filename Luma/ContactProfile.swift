@@ -255,57 +255,37 @@ struct MaxContactProfile: View {
         let overlap = ContactHeroMotion.mix(0,detailsHeight+8,progress)
         let radius = ContactHeroMotion.mix(compactSize/2,0,progress)
         let shape = RoundedRectangle(cornerRadius:radius,style:.continuous)
-        let surface = colorScheme == .dark ? Color.black : Color(uiColor:.systemBackground)
-        let top = colorScheme == .dark ? Color(white:0.13) : Color(uiColor:.secondarySystemBackground)
+        // The visual lower gradient intentionally overlaps the information
+        // controls. Keep the actual cover toggle in its unobscured upper area;
+        // it must not intercept taps intended for the action row underneath.
+        let hitHeight = min(coverHeight,max(44,coverHeight-overlap))
         return VStack(spacing:8*(1-progress)-overlap) {
-            Button { settleCover(!coverExpanded) } label: {
-                ZStack(alignment:.top) {
-                    shape.fill(LinearGradient(colors:[top,surface],startPoint:.topLeading,endPoint:.bottomTrailing))
-                    // Only the DEBUG fixture has a sample story ring. Production
-                    // never infers a story, avatar or presence from local data.
-                    if demoContact {
-                        // A quiet test ring, never a genuine live story.
-                        shape.strokeBorder(Color(red:0.48,green:0.66,blue:0.77),lineWidth:1.6)
-                            .padding(2).opacity(Double(1-progress))
-                    }
-                    Group {
-                        if initials.isEmpty {
-                            Image(systemName:"person.fill").font(.system(size:ContactHeroMotion.mix(34,68,progress)))
-                        } else {
-                            Text(initials).font(.system(size:ContactHeroMotion.mix(34,68,progress),weight:.semibold))
-                                .lineLimit(1).minimumScaleFactor(0.55)
-                        }
-                    }
-                    .foregroundStyle(Color.primary)
-                    .frame(maxWidth:.infinity)
-                    .frame(height:max(1,coverHeight-overlap))
-                    // The lower edge blends into the real information controls.
-                    VStack { Spacer(); LinearGradient(colors:[surface.opacity(0),surface],startPoint:.top,endPoint:.bottom)
-                        .frame(height:min(coverHeight,overlap+32))
-                    }.opacity(Double(progress))
+            ZStack(alignment:.top) {
+                profileCoverArtwork(shape:shape,width:coverWidth,height:coverHeight,
+                                    overlap:overlap,progress:progress)
+                Button { settleCover(!coverExpanded) } label: {
+                    shape.fill(Color.clear)
+                        .frame(width:coverWidth,height:hitHeight)
+                        .contentShape(shape)
                 }
-                .frame(width:coverWidth,height:coverHeight)
-                .clipShape(shape)
-                .contentShape(shape)
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(coverExpanded ? "Свернуть оформление профиля" : "Развернуть оформление профиля"))
+                .accessibilityValue(Text(coverExpanded ? "Развёрнуто" : "Свёрнуто"))
+                .accessibilityIdentifier("profile-hero-toggle")
+                .highPriorityGesture(
+                    DragGesture(minimumDistance:16)
+                        .updating($coverDrag) { value,state,transaction in
+                            transaction.animation = nil
+                            state = value.translation.height
+                        }
+                        .onEnded { value in
+                            settleCover(ContactHeroMotion.settle(expanded:coverExpanded,
+                                                               drag:value.translation.height,
+                                                               predicted:value.predictedEndTranslation.height))
+                        }
+                )
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text(coverExpanded ? "Свернуть оформление профиля" : "Развернуть оформление профиля"))
-            .accessibilityValue(Text(coverExpanded ? "Развёрнуто" : "Свёрнуто"))
-            .accessibilityIdentifier("profile-hero-toggle")
-            // A direct vertical drag on the cover is a deterministic latch.
-            // Pulling the ordinary scroll view still stretches it temporarily.
-            .highPriorityGesture(
-                DragGesture(minimumDistance:16)
-                    .updating($coverDrag) { value,state,transaction in
-                        transaction.animation = nil
-                        state = value.translation.height
-                    }
-                    .onEnded { value in
-                        settleCover(ContactHeroMotion.settle(expanded:coverExpanded,
-                                                           drag:value.translation.height,
-                                                           predicted:value.predictedEndTranslation.height))
-                    }
-            )
+            .frame(width:coverWidth,height:coverHeight,alignment:.top)
             heroDetails
                 .background {
                     GeometryReader { detail in
@@ -315,6 +295,47 @@ struct MaxContactProfile: View {
         }
         .frame(maxWidth:.infinity)
         .padding(.bottom,2)
+    }
+
+    private func profileCoverArtwork(shape:RoundedRectangle,width:CGFloat,height:CGFloat,
+                                     overlap:CGFloat,progress:CGFloat) -> some View {
+        let surface = colorScheme == .dark ? Color.black : Color(uiColor:.systemBackground)
+        let top = colorScheme == .dark ? Color(white:0.13) : Color(uiColor:.secondarySystemBackground)
+        return ZStack(alignment:.top) {
+            shape.fill(LinearGradient(colors:[top,surface],startPoint:.topLeading,endPoint:.bottomTrailing))
+            // The ring is solely a synthetic screenshot fixture, never an
+            // inferred live story or user photo.
+            if demoContact {
+                shape.strokeBorder(Color(red:0.48,green:0.66,blue:0.77),lineWidth:1.6)
+                    .padding(2).opacity(Double(1-progress))
+            }
+            Group {
+                if initials.isEmpty {
+                    Image(systemName:"person.fill").font(.system(size:ContactHeroMotion.mix(34,68,progress)))
+                } else {
+                    Text(initials).font(.system(size:ContactHeroMotion.mix(34,68,progress),weight:.semibold))
+                        .lineLimit(1).minimumScaleFactor(0.55)
+                }
+            }
+            .foregroundStyle(Color.primary)
+            .frame(maxWidth:.infinity)
+            .frame(height:max(1,height-overlap))
+            VStack {
+                Spacer()
+                LinearGradient(colors:[surface.opacity(0),surface],startPoint:.top,endPoint:.bottom)
+                    .frame(height:min(height,overlap+32))
+            }.opacity(Double(progress))
+        }
+        .frame(width:width,height:height)
+        .clipShape(shape)
+        // Separate rendering bounds from the tappable upper button. The
+        // artwork is a passive, fixture-only AX geometry reference; real
+        // users navigate with the accessible toggle above it.
+        .accessibilityElement(children:.ignore)
+        .accessibilityLabel("Оформление профиля")
+        .accessibilityIdentifier("profile-hero-cover")
+        .accessibilityHidden(!ScreenshotFixture.active)
+        .allowsHitTesting(false)
     }
 
     private var heroDetails: some View {

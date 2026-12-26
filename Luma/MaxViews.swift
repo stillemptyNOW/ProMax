@@ -166,9 +166,35 @@ private struct ConversationHeaderTitle: View {
     }
 }
 
+// Measure the actual rendered disk and its centered, invisible label
+// target in the same layout coordinate space. Native toolbar padding is
+// independent and can legitimately make the outer NavigationLink wider.
+private struct ConversationAvatarMeasurement: Equatable {
+    var disk:CGRect = .zero
+    var target:CGRect = .zero
+
+    var previewValue:String {
+        guard !disk.isEmpty,!target.isEmpty else { return "avatar-layout-pending" }
+        let values = [disk.width,disk.height,target.width,target.height,
+                      disk.midX-target.midX,disk.midY-target.midY]
+        guard values.allSatisfy({ $0.isFinite && abs($0) < 1000 }) else { return "avatar-layout-pending" }
+        return "avatar-disk:" + values.map { String(Int(($0*10).rounded())) }.joined(separator:":")
+    }
+}
+
+private struct ConversationAvatarMeasurementKey: PreferenceKey {
+    static var defaultValue = ConversationAvatarMeasurement()
+    static func reduce(value:inout ConversationAvatarMeasurement,nextValue:()->ConversationAvatarMeasurement) {
+        let next = nextValue()
+        if !next.disk.isEmpty { value.disk = next.disk }
+        if !next.target.isEmpty { value.target = next.target }
+    }
+}
+
 private struct ConversationHeaderAvatar: View {
     @Environment(\.proMaxAppearance) private var appearance
     let name:String
+    var reportMeasurement:((ConversationAvatarMeasurement)->Void)? = nil
     private var initials:String { ContactDisplayInitials.make(name) }
     var body: some View {
         Group {
@@ -188,7 +214,33 @@ private struct ConversationHeaderAvatar: View {
         .overlay {
             if appearance == .oled { Circle().strokeBorder(ConversationControlPalette.glassStroke,lineWidth:0.7).allowsHitTesting(false) }
         }
-        .contentShape(Circle())
+        .background {
+            #if DEBUG && targetEnvironment(simulator)
+            if ScreenshotFixture.active {
+                GeometryReader { geometry in
+                    Color.clear.preference(key:ConversationAvatarMeasurementKey.self,
+                                           value:ConversationAvatarMeasurement(disk:geometry.frame(in:.global)))
+                }
+            }
+            #endif
+        }
+        // The extra 4pt is invisible, not a second capsule. The actual
+        // contact label has a centered 44pt touch target around its 40pt disk.
+        .frame(width:appearance == .oled ? 44 : 24,height:appearance == .oled ? 44 : 24)
+        .contentShape(Rectangle())
+        .background {
+            #if DEBUG && targetEnvironment(simulator)
+            if ScreenshotFixture.active {
+                GeometryReader { geometry in
+                    Color.clear.preference(key:ConversationAvatarMeasurementKey.self,
+                                           value:ConversationAvatarMeasurement(target:geometry.frame(in:.global)))
+                }
+            }
+            #endif
+        }
+        .onPreferenceChange(ConversationAvatarMeasurementKey.self) { value in
+            if ScreenshotFixture.active { reportMeasurement?(value) }
+        }
     }
 }
 
@@ -216,6 +268,7 @@ struct MaxConversation: View {
     @Environment(\.proMaxAppearance) private var appearance
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let chat: RemoteChat
+    @State private var previewAvatarMeasurement = ConversationAvatarMeasurement()
     @State private var search = ""
     @State private var delayedList = false
     @State private var draftRoom: NativeDraftSendLedger.Room?
@@ -442,11 +495,20 @@ struct MaxConversation: View {
     @ViewBuilder private var conversationProfileControl: some View {
         if let peer = chat.peer {
             let name = session.names[peer] ?? chat.title
-            NavigationLink { MaxContactProfile(id:peer,knownName:name,showChat:false) } label: {
-                ConversationHeaderAvatar(name:name)
+            let link = NavigationLink { MaxContactProfile(id:peer,knownName:name,showChat:false) } label: {
+                ConversationHeaderAvatar(name:name,reportMeasurement:{ value in
+                    if value != previewAvatarMeasurement { previewAvatarMeasurement = value }
+                })
             }
             .accessibilityLabel(Text("Профиль пользователя " + name))
             .accessibilityIdentifier("conversation-contact-profile")
+            #if DEBUG && targetEnvironment(simulator)
+            if ScreenshotFixture.active {
+                link.accessibilityValue(Text(previewAvatarMeasurement.previewValue))
+            } else { link }
+            #else
+            link
+            #endif
         } else {
             ConversationHeaderAvatar(name:chat.title).accessibilityHidden(true)
         }

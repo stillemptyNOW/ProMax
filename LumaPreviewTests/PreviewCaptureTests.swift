@@ -69,6 +69,55 @@ final class PreviewCaptureTests: XCTestCase {
         return !frame.isNull && !frame.isEmpty && viewport.contains(frame)
     }
 
+    @MainActor private func profileCoverViewport(_ scroll:XCUIElement,on app:XCUIApplication) -> CGRect {
+        let edges = scroll.frame.intersection(app.frame)
+        let content = scrollViewport(scroll,on:app,composer:false)
+        guard !edges.isNull && !content.isEmpty else { return .zero }
+        // The cover intentionally reaches both horizontal edges. Unlike
+        // message cards it has no 1pt side gutter; only sub-point rounding
+        // is tolerated. Keep the same strict vertical safe-area checks.
+        return CGRect(x:edges.minX-0.5,y:content.minY,width:edges.width+1,height:content.height)
+    }
+
+    @MainActor private func profileCoverVisible(_ cover:XCUIElement,toggle:XCUIElement,
+                                                  scroll:XCUIElement,on app:XCUIApplication) -> Bool {
+        let viewport = profileCoverViewport(scroll,on:app)
+        guard fullFrame(cover,in:viewport),fullFrame(toggle,in:viewport),toggle.isHittable else { return false }
+        let visual = cover.frame
+        let hit = toggle.frame
+        return hit.width >= 44 && hit.height >= 44 &&
+               visual.insetBy(dx:-0.5,dy:-0.5).contains(hit) &&
+               abs(visual.midX-hit.midX) <= 1 && abs(visual.minY-hit.minY) <= 1
+    }
+
+    @MainActor private func assertAvatarGeometry(_ contact:XCUIElement,header:XCUIElement) {
+        let measurement = XCTNSPredicateExpectation(predicate:NSPredicate { object,_ in
+            guard let element=object as? XCUIElement,let value=element.value as? String else { return false }
+            return value.hasPrefix("avatar-disk:")
+        },object:contact)
+        XCTAssertEqual(XCTWaiter.wait(for:[measurement],timeout:6),.completed)
+        guard let value=contact.value as? String else { return XCTFail("No measured avatar disk geometry") }
+        let parts=value.split(separator:":")
+        let values=parts.dropFirst().compactMap { Int($0) }.map { Double($0)/10.0 }
+        guard parts.first == "avatar-disk",parts.count == 7,values.count == 6 else {
+            return XCTFail("Invalid measured avatar geometry: \(value)")
+        }
+        // The actual disk remains a single 40pt circle inside a 44pt
+        // centered label. The platform may pad the invisible link target.
+        XCTAssertEqual(values[0],40,accuracy:1)
+        XCTAssertEqual(values[1],40,accuracy:1)
+        XCTAssertEqual(values[2],44,accuracy:1)
+        XCTAssertEqual(values[3],44,accuracy:1)
+        XCTAssertEqual(values[4],0,accuracy:1)
+        XCTAssertEqual(values[5],0,accuracy:1)
+        XCTAssertGreaterThanOrEqual(contact.frame.width,44)
+        XCTAssertGreaterThanOrEqual(contact.frame.height,44)
+        XCTAssertLessThanOrEqual(contact.frame.width,68)
+        XCTAssertLessThanOrEqual(contact.frame.height,68)
+        XCTAssertEqual(contact.frame.midY,header.frame.midY,accuracy:8)
+        XCTAssertTrue(contact.isHittable)
+    }
+
     @MainActor private func revealCard(_ title:String,messageID:Int,cardID:String,on app:XCUIApplication) -> Bool {
         let bubble = element("message-\(messageID)",on:app)
         let card = element(cardID,on:app)
@@ -192,9 +241,12 @@ final class PreviewCaptureTests: XCTestCase {
         let scroll = app.scrollViews.matching(identifier:"profile-scroll").firstMatch
         wait(scroll)
         _ = registration(on:app,id:4,scroll:scroll)
-        let hero = element("profile-hero-toggle",on:app)
+        let hero = app.buttons.matching(identifier:"profile-hero-toggle").firstMatch
+        let cover = element("profile-hero-cover",on:app)
         wait(hero)
-        XCTAssertTrue(fullFrame(hero,in:scrollViewport(scroll,on:app,composer:false)) && hero.isHittable)
+        wait(cover)
+        XCTAssertTrue(profileCoverVisible(cover,toggle:hero,scroll:scroll,on:app),
+                      "Compact cover \(cover.frame), toggle \(hero.frame), viewport \(profileCoverViewport(scroll,on:app))")
         capture("19-ContactProfile")
         hero.tap()
         let expanded = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@", "Развёрнуто"),object:hero)
@@ -203,27 +255,32 @@ final class PreviewCaptureTests: XCTestCase {
         let geometry = XCTNSPredicateExpectation(predicate:NSPredicate { object,_ in
             guard let element = object as? XCUIElement else { return false }
             return element.frame.width > expandedWidth && element.frame.height > 180
-        },object:hero)
+        },object:cover)
         XCTAssertEqual(XCTWaiter.wait(for:[geometry],timeout:5),.completed)
         _ = registration(on:app,id:4,scroll:scroll)
-        // The expanded hero is a real interactive scroll surface. Return to
-        // its top if reaching the date required scrolling.
+        // Reach the cover again without dragging its own upper toggle.
+        // Validate the actual full-bleed artwork and separate usable hit area.
         for _ in 0..<3 {
-            if fullFrame(hero,in:scrollViewport(scroll,on:app,composer:false)) && hero.isHittable { break }
-            scroll.swipeDown()
+            if profileCoverVisible(cover,toggle:hero,scroll:scroll,on:app) { break }
+            let start = scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.64))
+            let end = scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.92))
+            start.press(forDuration:0.08,thenDragTo:end)
         }
-        XCTAssertTrue(fullFrame(hero,in:scrollViewport(scroll,on:app,composer:false)) && hero.isHittable)
+        XCTAssertTrue(profileCoverVisible(cover,toggle:hero,scroll:scroll,on:app),
+                      "Expanded cover \(cover.frame), toggle \(hero.frame), viewport \(profileCoverViewport(scroll,on:app))")
+        XCTAssertGreaterThan(cover.frame.height,hero.frame.height+1,
+                             "Lower artwork must leave the profile actions independently tappable")
         capture("21-ContactProfileExpanded")
-        // The lower edge intentionally overlaps the details; tap the visible
-        // upper cover, not the overlapped center of the button's frame.
-        hero.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.2)).tap()
+        // The center of the actual upper toggle remains usable; no hidden
+        // coordinate trick or interaction with the overlaid action controls.
+        hero.tap()
         let compact = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@", "Свёрнуто"),object:hero)
         XCTAssertEqual(XCTWaiter.wait(for:[compact],timeout:5),.completed)
         let compactWidth = app.frame.width * 0.55
         let compactGeometry = XCTNSPredicateExpectation(predicate:NSPredicate { object,_ in
             guard let element = object as? XCUIElement else { return false }
             return element.frame.width < compactWidth
-        },object:hero)
+        },object:cover)
         XCTAssertEqual(XCTWaiter.wait(for:[compactGeometry],timeout:5),.completed)
         let start = scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.83))
         let end = scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.24))
@@ -270,10 +327,8 @@ final class PreviewCaptureTests: XCTestCase {
         wait(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "Отправлено, подтверждено MAX")).firstMatch)
         let contact = app.descendants(matching:.any).matching(identifier:"conversation-contact-profile").firstMatch
         wait(contact)
-        XCTAssertLessThan(contact.frame.width,60,"Avatar toolbar label must not become a wide double capsule")
-        XCTAssertLessThan(abs(contact.frame.height-contact.frame.width),16)
+        assertAvatarGeometry(contact,header:header)
         XCTAssertTrue(contact.label.contains("Профиль пользователя"))
-        XCTAssertTrue(contact.isHittable)
         let input = element("composer-input",on:app)
         let attachments = element("composer-attachments",on:app)
         wait(input)
