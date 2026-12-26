@@ -78,6 +78,45 @@ private struct DemoLandscape: View {
     }
 }
 
+// Keep the procedural waveform arithmetic separate from the SwiftUI builder.
+// This is the same 43-bar DEBUG-only sample pattern, never real metering.
+private enum DemoWaveformDrawing {
+    static func bars(in size: CGSize) -> [CGRect] {
+        let count: Int = 43
+        let step: CGFloat = size.width / CGFloat(count)
+        let barWidth: CGFloat = max(1.0, step - 1.6)
+        var result: [CGRect] = []
+        result.reserveCapacity(count)
+        for i in 0..<count {
+            let linear: Int = i * 17
+            let quadratic: Int = i * i * 3
+            let sample: CGFloat = CGFloat(3 + (linear + quadratic) % 23)
+            let height: CGFloat = min(size.height, max(2.0, sample))
+            let x: CGFloat = CGFloat(i) * step
+            let y: CGFloat = (size.height - height) / 2.0
+            result.append(CGRect(x: x, y: y, width: barWidth, height: height))
+        }
+        return result
+    }
+
+    static func draw(in context: GraphicsContext, size: CGSize) {
+        let shading: GraphicsContext.Shading = .color(Color.white.opacity(0.76))
+        for rect in bars(in: size) {
+            let path = Path(roundedRect: rect, cornerRadius: 1.5)
+            context.fill(path, with: shading)
+        }
+    }
+}
+
+private struct DemoVoiceWaveform: View {
+    let width: CGFloat
+    var body: some View {
+        Canvas { context, size in DemoWaveformDrawing.draw(in: context, size: size) }
+            .frame(width: width, height: 27)
+            .accessibilityHidden(true)
+    }
+}
+
 // These are DEBUG-only media design scenes. A single fixture header labels
 // the conversation; do not repeat demo captions or draw fake transport state.
 struct RichDemoMediaCard: View {
@@ -121,20 +160,12 @@ struct RichDemoMediaCard: View {
     }
 
     private var voice: some View {
-        HStack(spacing:9) {
-            Image(systemName:"play.fill").font(.system(size:16,weight:.semibold))
-                .foregroundStyle(Color.black).frame(width:36,height:36).background(Color.white,in:Circle())
-            VStack(alignment:.leading,spacing:4) {
-                Canvas { context,size in
-                    let count = 43
-                    let step = size.width/CGFloat(count)
-                    for i in 0..<count {
-                        let sample = CGFloat(3 + ((i*17+i*i*3)%23))
-                        let h = min(size.height,max(2,sample))
-                        let bar = CGRect(x:CGFloat(i)*step,y:(size.height-h)/2,width:max(1,step-1.6),height:h)
-                        context.fill(Path(roundedRect:bar,cornerRadius:1.5),with:.color(.white.opacity(0.76)))
-                    }
-                }.frame(width:min(146,max(45,width-48)),height:27).accessibilityHidden(true)
+        let waveformWidth: CGFloat = min(146.0, max(45.0, width - 48.0))
+        return HStack(spacing: 9) {
+            Image(systemName: "play.fill").font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Color.black).frame(width: 36, height: 36).background(Color.white, in: Circle())
+            VStack(alignment: .leading, spacing: 4) {
+                DemoVoiceWaveform(width: waveformWidth)
                 Text("0:12").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
             }
         }
