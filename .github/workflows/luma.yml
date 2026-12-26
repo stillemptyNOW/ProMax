@@ -1,7 +1,7 @@
 name: ProMax iPhone
 on:
   push:
-    branches: [main, native/luma]
+    branches: [main, native/luma, dot/cloud-integration-20261227]
     paths: ['Luma/**', 'LumaTests/**', 'LumaPreviewTests/**', 'project.yml', '.github/workflows/luma.yml']
   workflow_dispatch:
 permissions:
@@ -60,27 +60,82 @@ jobs:
           name: Native-iOS-Preview
           path: Login.png
       - name: Capture interface on iOS Simulator (synthetic fixtures)
+        id: capture_interface
         continue-on-error: true
+        timeout-minutes: 20
         run: |
           set -euo pipefail
-          xcrun simctl boot "$PHONE" || true
-          xcrun simctl bootstatus "$PHONE" -b
-          xcrun simctl ui "$PHONE" appearance dark
           echo "PROMAX_PREVIEW_APPEARANCE=oled" >> "$GITHUB_ENV"
-          xcrun simctl status_bar "$PHONE" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100 || true
-          xcodebuild -project ProMax.xcodeproj -scheme ProMax -configuration Debug -destination "platform=iOS Simulator,id=$PHONE" -derivedDataPath build -parallel-testing-enabled NO -only-testing:ProMaxPreviewTests -resultBundlePath PreviewResults.xcresult test
-      - name: Export verified interface screenshots
-        if: hashFiles('PreviewResults.xcresult/Info.plist') != ''
-        continue-on-error: true
+          echo "attempts=0" >> "$GITHUB_OUTPUT"
+          echo "ax_retry=false" >> "$GITHUB_OUTPUT"
+          prepare_simulator() {
+            xcrun simctl boot "$PHONE" || true
+            xcrun simctl bootstatus "$PHONE" -b
+            xcrun simctl ui "$PHONE" appearance dark
+            xcrun simctl status_bar "$PHONE" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
+          }
+          capture() {
+            local bundle="$1" log="$2" action="$3"
+            xcodebuild -project ProMax.xcodeproj -scheme ProMax -configuration Debug -destination "platform=iOS Simulator,id=$PHONE" -derivedDataPath build -parallel-testing-enabled NO -only-testing:ProMaxPreviewTests -resultBundlePath "$bundle" "$action" 2>&1 | tee "$log"
+          }
+          prepare_simulator
+          echo "attempts=1" >> "$GITHUB_OUTPUT"
+          echo "result_bundle=PreviewResults.xcresult" >> "$GITHUB_OUTPUT"
+          if capture PreviewResults.xcresult PreviewCapture.log test; then
+            exit 0
+          else
+            first_status=$?
+          fi
+          # Retry at most once, only for the observed XCUI runner
+          # initialization failure, before any UI test case has started.
+          # An actual failing UI test or compilation error is not retried.
+          if [ "$first_status" -eq 65 ] &&
+             grep -Fq 'XCTDaemonErrorDomain Code=18 "Timed out waiting for AX loaded notification"' PreviewCapture.log &&
+             ! grep -Eq 'Test Case .+ (started|passed|failed)|Assertion Failure:' PreviewCapture.log; then
+            echo "::warning::XCUI Accessibility initialization timed out; restarting the CI simulator for one retry."
+            echo "ax_retry=true" >> "$GITHUB_OUTPUT"
+            xcrun simctl shutdown "$PHONE" || true
+            prepare_simulator
+            echo "attempts=2" >> "$GITHUB_OUTPUT"
+            echo "result_bundle=PreviewRetryResults.xcresult" >> "$GITHUB_OUTPUT"
+            if capture PreviewRetryResults.xcresult PreviewRetry.log test-without-building; then
+              exit 0
+            else
+              retry_status=$?
+              exit "$retry_status"
+            fi
+          fi
+          exit "$first_status"
+      - name: Export and verify interface screenshots
+        id: export_interface
+        if: ${{ !cancelled() && (steps.capture_interface.outcome == 'success' || steps.capture_interface.outcome == 'failure') }}
+        env:
+          PREVIEW_CAPTURE_OUTCOME: ${{ steps.capture_interface.outcome }}
+          PREVIEW_CAPTURE_ATTEMPTS: ${{ steps.capture_interface.outputs.attempts }}
+          PREVIEW_AX_RETRY: ${{ steps.capture_interface.outputs.ax_retry }}
+          PREVIEW_RESULT_BUNDLE: ${{ steps.capture_interface.outputs.result_bundle }}
         run: |
           set -euo pipefail
-          xcrun xcresulttool export attachments --path PreviewResults.xcresult --output-path preview-export
+          # Keep a small diagnostic record even if the simulator produced zero
+          # attachments. Never treat a successful IPA build as a visual pass.
+          mkdir -p Native-iOS-Preview
+          export PREVIEW_EXPORT_STATE=missing-result-bundle
+          case "${PREVIEW_RESULT_BUNDLE:-}" in
+            PreviewResults.xcresult|PreviewRetryResults.xcresult)
+              if [ -f "$PREVIEW_RESULT_BUNDLE/Info.plist" ]; then
+                if xcrun xcresulttool export attachments --path "$PREVIEW_RESULT_BUNDLE" --output-path preview-export 2>&1 | tee PreviewExport.log; then
+                  export PREVIEW_EXPORT_STATE=success
+                else
+                  export PREVIEW_EXPORT_STATE=failed
+                fi
+              fi
+              ;;
+          esac
           python3 - <<'PY'
-          import json, os, shutil, subprocess
+          import json, os, re, shutil, subprocess
           from pathlib import Path
           source = Path("preview-export")
           output = Path("Native-iOS-Preview")
-          output.mkdir()
           expected = ["01-Login", "02-ChatList", "03-Conversation", "04-IncomingCall",
                       "05-OfflineError", "06-Offline", "07-Contacts", "08-Settings", "09-Profile",
                       "10-RichChat-Consent", "11-RichChat-MissedCall", "12-RichChat-Link",
@@ -98,22 +153,55 @@ jobs:
               elif isinstance(value, list):
                   for child in value:
                       yield from entries(child)
-          manifest = json.loads((source / "manifest.json").read_text())
+          export_state = os.environ["PREVIEW_EXPORT_STATE"]
           captured = []
+          diagnostics = []
+          try:
+              manifest = json.loads((source / "manifest.json").read_text())
+          except (OSError, ValueError):
+              manifest = []
+              if export_state == "success":
+                  export_state = "invalid-manifest"
+              diagnostics.append("No readable screenshot attachment manifest.")
           for item in entries(manifest):
               name = item["suggestedHumanReadableName"]
-              file = source / item["exportedFileName"]
+              filename = item["exportedFileName"]
+              if not isinstance(name, str) or not isinstance(filename, str):
+                  continue
+              file = source / filename
               if file.parent != source or not file.is_file() or file.read_bytes()[:8] != bytes.fromhex("89504e470d0a1a0a"):
                   continue
               for label in expected:
                   if "Preview-" + label in name and label not in captured:
                       shutil.copyfile(file, output / (label + ".png"))
                       captured.append(label)
-          devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          # Only include a bounded, relevant tail of the synthetic test output.
+          for log in ("PreviewCapture.log", "PreviewRetry.log", "PreviewExport.log"):
+              path = Path(log)
+              if path.is_file():
+                  diagnostics.append(f"--- {log} ---")
+                  with path.open(errors="replace") as stream:
+                      relevant = [line.rstrip()[:500] for line in stream if
+                                  re.search(r"XCTDaemonErrorDomain|Timed out waiting for AX|\berror:|Assertion Failure|Test Case .+ failed|\*\* TEST (FAILED|SUCCEEDED) \*\*|no matching attachments", line, re.I)]
+                  diagnostics.extend(relevant[-25:])
           phone = os.environ["PHONE"]
-          device = next(({"runtime": runtime, "name": d["name"], "udid": phone}
-                         for runtime, group in devices["devices"].items()
-                         for d in group if d["udid"] == phone), {"udid": phone})
+          device = {"udid": phone}
+          try:
+              devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+              device = next(({"runtime": runtime, "name": d["name"], "udid": phone}
+                             for runtime, group in devices["devices"].items()
+                             for d in group if d["udid"] == phone), device)
+          except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+              diagnostics.append("Simulator metadata unavailable.")
+          try:
+              xcode = subprocess.check_output(["xcodebuild", "-version"], text=True).strip()
+          except (OSError, subprocess.SubprocessError):
+              xcode = "unverified"
+              diagnostics.append("Xcode metadata unavailable.")
+          capture_outcome = os.environ.get("PREVIEW_CAPTURE_OUTCOME", "unknown")
+          complete = (capture_outcome == "success" and export_state == "success" and
+                      set(captured) == set(expected) and "runtime" in device and xcode != "unverified")
+          visual_status = "verified_complete" if complete else ("incomplete" if captured else "no_screenshots")
           provenance = {"commit": os.environ["GITHUB_SHA"], "run_id": os.environ["GITHUB_RUN_ID"],
                         "fixture_data": True, "device": device,
                         "visual_mockups": ["10-RichChat-Consent", "11-RichChat-MissedCall",
@@ -121,18 +209,36 @@ jobs:
                                            "16-RichChat-Voice", "17-RichChat-Photo", "18-ArchiveMock",
                                            "19-ContactProfile", "21-ContactProfileExpanded", "22-ContactProfileCollapsed",
                                            "24-NativeCallIncoming", "25-NativeCallOutgoing", "26-NativeCallActive"],
-                        "appearance_requested": os.environ["PROMAX_PREVIEW_APPEARANCE"],
+                        "appearance_requested": os.environ.get("PROMAX_PREVIEW_APPEARANCE", "oled"),
                         "appearance": "oled" if "08-Settings" in captured else "unverified",
                         "appearance_verified": "08-Settings" in captured,
-                        "xcode": subprocess.check_output(["xcodebuild", "-version"], text=True).strip(),
+                        "xcode": xcode,
+                        "capture_outcome": capture_outcome,
+                        "capture_attempts": int(os.environ.get("PREVIEW_CAPTURE_ATTEMPTS") or 0),
+                        "ax_retry": os.environ.get("PREVIEW_AX_RETRY") == "true",
+                        "result_bundle": os.environ.get("PREVIEW_RESULT_BUNDLE") or None,
+                        "export_state": export_state, "visual_status": visual_status,
                         "captured": sorted(captured), "missing": [x for x in expected if x not in captured]}
           (output / "provenance.json").write_text(json.dumps(provenance, indent=2))
+          (output / "diagnostics.txt").write_text("\n".join(diagnostics)[:16000] + "\n")
           print(json.dumps(provenance, indent=2))
-          if set(captured) != set(expected):
-              raise SystemExit("Some UI test screenshots were not captured; inspect the test result.")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write(f"### Native iOS interface screenshots\n\n"
+                            f"Release app and unit tests passed before capture. "
+                            f"Visual status: **{visual_status}** ({len(captured)}/{len(expected)} PNGs). "
+                            f"Capture: {capture_outcome}; export: {export_state}.\n")
+          if not complete:
+              raise SystemExit("iOS screenshot capture is incomplete/unverified; the IPA artifact is independent.")
           PY
-      - uses: actions/upload-artifact@v4
-        if: hashFiles('Native-iOS-Preview/*.png') != ''
+      - name: Upload native iOS screenshots and provenance
+        uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && hashFiles('Native-iOS-Preview/*.png') != '' }}
         with:
           name: Native-iOS-Screenshots
+          path: Native-iOS-Preview/
+      - name: Upload iOS screenshot failure diagnostics
+        uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && hashFiles('Native-iOS-Preview/provenance.json') != '' && hashFiles('Native-iOS-Preview/*.png') == '' }}
+        with:
+          name: Native-iOS-Screenshot-Diagnostics
           path: Native-iOS-Preview/
