@@ -26,7 +26,6 @@ internal class CaptureApplication : ProMaxApplication(), OfflineUiSnapshotSource
                         "demo-media" -> CaptureDesignPreview(OfflineDesignScene.MEDIA)
                         "demo-security" -> CaptureDesignPreview(OfflineDesignScene.SECURITY)
                         "demo-profile" -> CaptureDesignPreview(OfflineDesignScene.PROFILE)
-                        "demo-rooms" -> CaptureDesignPreview(OfflineDesignScene.ROOMS)
                         else -> null
                     }
                     // Seed the actual app theme preference in the separate screenshot
@@ -53,7 +52,7 @@ internal class CaptureApplication : ProMaxApplication(), OfflineUiSnapshotSource
             "offline" -> return OfflineUiSnapshot(Stage.OFFLINE)
         }
         require(name in setOf("rooms", "conversation", "incoming", "contacts", "calls", "settings", "profile", "self-profile",
-            "demo-media", "demo-security", "demo-profile", "demo-rooms"))
+            "demo-media", "demo-security", "demo-profile", "demo-rooms", "channels", "archive-selection"))
         val time = 1767100200000L
         val viewer = 901L
         val peer = 902L
@@ -85,6 +84,15 @@ internal class CaptureApplication : ProMaxApplication(), OfflineUiSnapshotSource
             .put("participants",JSONObject().put(viewer.toString(),time).put(peer.toString(),time-120000))
         val peerProof = checkNotNull(PeerReceipt.snapshot(proof,dialog,null))
         val latest = messages.last()
+        val showFolders = name in setOf("rooms","demo-rooms","channels","archive-selection")
+        val archivedRoom = Room(109L,"Семейный чат","Увидимся в воскресенье",time+120000,false,folderType="GROUP")
+        val fixture = if (showFolders) OfflineFolderFixture(
+            """{"folderSync":1,"foldersOrder":["dialogs","groups","channels"],"folders":[
+                {"id":"dialogs","title":"Личные","filters":[4]},
+                {"id":"groups","title":"Группы","filters":[3]},
+                {"id":"channels","title":"Каналы","filters":[2]}
+            ]}""",setOf(archivedRoom.id)
+        ) else null
         return OfflineUiSnapshot(
             stage = Stage.READY, viewer = viewer,
             names = mapOf(viewer to "Саша", peer to "Мира", 903L to "Лев", 904L to "Аня", 905L to "Никита"),
@@ -97,14 +105,15 @@ internal class CaptureApplication : ProMaxApplication(), OfflineUiSnapshotSource
                 Room(106L,"Никита","точно, уже посмотрел",time-1080000,false,905L,folderType="DIALOG"),
                 Room(107L,"Команда","Миша: буду через 10 минут",time-1800000,false,folderType="GROUP"),
                 Room(108L,"Кино и музыка","Новая подборка на выходные",time-2400000,false,folderType="CHANNEL")
-            ),
+            ) + if (showFolders) listOf(archivedRoom) else emptyList(),
             history = mapOf(room to messages),
             openRoom = if (name in setOf("conversation","demo-media","demo-security")) room else null,
             incoming = name == "incoming",
             calls = listOf(CallRecord(peer,"Пропущен",time),CallRecord(903L,"Исходящий",time-3600000)),
             // Fixed invented profile dates. These are isolated screenshots, not real MAX IDs.
             contacts = mapOf(viewer to ContactMetadata(viewer,"Саша",1751284800000L),
-                peer to ContactMetadata(peer,"Мира",1753995600000L))
+                peer to ContactMetadata(peer,"Мира",1753995600000L)),
+            folderFixture=fixture
         )
     }
 }

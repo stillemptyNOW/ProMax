@@ -138,6 +138,12 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
             openRoom = snapshot.openRoom
             incoming = snapshot.incoming
             calls = snapshot.calls
+            snapshot.folderFixture?.let { fixture ->
+                check(stage == Stage.READY && self > 0L)
+                val session = fixture.open(self,generation,rooms.keys)
+                folders = session
+                viewModelScope.launch { session.loadArchive(); session.refresh() }
+            }
         } else {
             notifications.createNotificationChannel(NotificationChannel("max-events","События MAX",NotificationManager.IMPORTANCE_HIGH))
             busy = true

@@ -26,10 +26,12 @@ SCENES = [
     ("self-profile", "Дата регистрации:", "Настройки"),
     ("incoming", "Входящий звонок. Для ответа откройте приложение MAX.", None),
     ("offline", "Повторить подключение", None),
-    ("demo-rooms", "Макет · Архив чатов", None),
+    ("demo-rooms", "Семейный чат", None),
     ("demo-media", "Макет вложений · недоступно", None),
     ("demo-security", "Макет · Шифрование не активно", None),
     ("demo-profile", "Макет · Дополнительные поля", "Контакты"),
+    ("channels", "Кино и музыка", None),
+    ("archive-selection", "Выбрано: 1", None),
 ]
 
 
@@ -39,21 +41,29 @@ def adb(*args, raw=False):
     return data if raw else data.decode("utf-8", errors="replace").strip()
 
 
+def visible_nodes():
+    adb("shell", "uiautomator", "dump", DUMP)
+    root = ET.fromstring(adb("exec-out", "cat", DUMP, raw=True))
+    for n in root.iter("node"):
+        if n.get("package") != PKG:
+            continue
+        coords = list(map(int, re.findall(r"-?\d+", n.get("bounds", ""))))
+        if len(coords) != 4 or coords[2] <= coords[0] or coords[3] <= coords[1]:
+            continue
+        yield n
+
+
+def matches(n, label, allow_merged=False):
+    labels = (n.get("text", ""), n.get("content-desc", ""))
+    return any(label in value.splitlines() or (allow_merged and label in value) for value in labels)
+
+
 def node(label, *, allow_merged=False):
     deadline = time.monotonic() + 55
     while time.monotonic() < deadline:
         try:
-            adb("shell", "uiautomator", "dump", DUMP)
-            root = ET.fromstring(adb("exec-out", "cat", DUMP, raw=True))
-            for n in root.iter("node"):
-                if n.get("package") != PKG:
-                    continue
-                bounds = list(map(int, re.findall(r"-?\d+", n.get("bounds", ""))))
-                if len(bounds) != 4 or bounds[2] <= bounds[0] or bounds[3] <= bounds[1]:
-                    continue
-                labels = (n.get("text", ""), n.get("content-desc", ""))
-                if any(label in value.splitlines() or (allow_merged and label in value)
-                       for value in labels):
+            for n in visible_nodes():
+                if matches(n, label, allow_merged=allow_merged):
                     return n
         except (ET.ParseError, subprocess.SubprocessError):
             pass
@@ -61,15 +71,88 @@ def node(label, *, allow_merged=False):
     raise RuntimeError(f"Expected visible ProMax UI not found: {label!r}")
 
 
-def tap(label):
-    bounds = node(label).get("bounds", "")
+def absent(label, *, anchor):
+    # Prove absence only with a real, visible state marker from the same
+    # package/hierarchy. Never accept a blank dump or another foreground app.
+    deadline = time.monotonic() + 55
+    while time.monotonic() < deadline:
+        try:
+            nodes = list(visible_nodes())
+            if any(matches(n, anchor, allow_merged=True) for n in nodes) and not any(
+                    matches(n, label, allow_merged=True) for n in nodes):
+                return
+        except (ET.ParseError, subprocess.SubprocessError):
+            pass
+        time.sleep(0.5)
+    raise RuntimeError(f"Unexpected visible ProMax UI: {label!r} (expected state {anchor!r})")
+
+
+def center(label, *, allow_merged=False):
+    bounds = node(label, allow_merged=allow_merged).get("bounds", "")
     coords = list(map(int, re.findall(r"-?\d+",bounds)))
     if len(coords) != 4:
         raise RuntimeError("Missing accessibility bounds for " + label)
     l, t, r, b = coords
     if r <= l or b <= t:
         raise RuntimeError("Invalid bounds for " + label)
-    adb("shell", "input", "tap", str((l+r)//2), str((t+b)//2))
+    return str((l+r)//2), str((t+b)//2)
+
+
+def tap(label, *, allow_merged=False):
+    x, y = center(label, allow_merged=allow_merged)
+    adb("shell", "input", "tap", x, y)
+
+
+def long_press(label):
+    x, y = center(label, allow_merged=True)
+    adb("shell", "input", "swipe", x, y, x, y, "700")
+
+
+def folder_list():
+    node("Архив на устройстве", allow_merged=True)
+    node("Каналы", allow_merged=True)
+    node("Мира", allow_merged=True)
+    # Archived room is deliberately the most recent fixture row. If leaked,
+    # it would be at the top of this visible list, never merely off-screen.
+    absent("Семейный чат", anchor="Мира")
+
+
+def open_archive():
+    tap("Архив на устройстве", allow_merged=True)
+    node("Семейный чат", allow_merged=True)
+    absent("Мира", anchor="Семейный чат")
+
+
+def archive_roundtrip():
+    folder_list()
+    open_archive()
+    long_press("Семейный чат")
+    node("Выбрано: 1", allow_merged=True)
+    tap("Вернуть")
+    node("Архив пуст", allow_merged=True)
+    absent("Семейный чат", anchor="Архив пуст")
+    tap("Назад")
+    node("Семейный чат", allow_merged=True)
+    long_press("Семейный чат")
+    node("Выбрано: 1", allow_merged=True)
+    tap("В архив")
+    absent("Семейный чат", anchor="Мира")
+    open_archive()
+
+
+def channel_filter():
+    folder_list()
+    tap("Группы", allow_merged=True)
+    node("Студия", allow_merged=True)
+    node("Команда", allow_merged=True)
+    absent("Мира", anchor="Студия")
+    absent("Семейный чат", anchor="Студия")
+    tap("Каналы", allow_merged=True)
+    node("Дневник дизайна", allow_merged=True)
+    node("Кино и музыка", allow_merged=True)
+    absent("Студия", anchor="Дневник дизайна")
+    absent("Мира", anchor="Дневник дизайна")
+    absent("Семейный чат", anchor="Дневник дизайна")
 
 
 def capture():
@@ -118,9 +201,21 @@ def capture():
                 node(label, allow_merged=True)
         elif scene == "demo-security":
             node("Пропущенный звонок", allow_merged=True)
-        elif scene == "demo-rooms":
+        elif scene == "rooms":
+            folder_list()
             node("Группа ·", allow_merged=True)
             node("Канал ·", allow_merged=True)
+        elif scene == "demo-rooms":
+            # Preserve the legacy filename, but render and exercise the real
+            # archive model now instead of the former mock archive card.
+            archive_roundtrip()
+        elif scene == "channels":
+            channel_filter()
+        elif scene == "archive-selection":
+            folder_list()
+            open_archive()
+            long_press("Семейный чат")
+            node("Вернуть", allow_merged=True)
         node(marker, allow_merged=True)  # Match semantic text in the actual app, not a fixed sleep.
         png = adb("exec-out","screencap","-p",raw=True)
         if png[:8] != b"\x89PNG\r\n\x1a\n" or png[12:16] != b"IHDR":
@@ -134,11 +229,12 @@ def capture():
         hashes.add(digest)
         filename = f"{scene}.png"
         (OUT / filename).write_bytes(png)
-        kind = "nonfunctional_design_preview" if scene.startswith("demo-") else "native_render"
+        kind = "nonfunctional_design_preview" if scene in {"demo-media","demo-security","demo-profile"} else "native_render"
         records.append(dict(scene=scene, filename=filename, sha256=digest, width=w, height=h, kind=kind))
         print(f"Captured {scene}: {w}x{h}", flush=True)
     manifest = dict(commit=os.environ.get("GITHUB_SHA"), source="Android Emulator / adb screencap",
                     package=PKG, data="synthetic / no network permission",
+                    folder_fixture="Synthetic GET272 via actual FolderWire; account-scoped in-memory archive; restore/rearchive and filter interactions asserted",
                     appearance="oled", theme_source="screenshots-only persisted OLED Black preference; actual settings appearance label",
                     system_night_mode=night_mode,
                     api=adb("shell","getprop","ro.build.version.sdk"),
