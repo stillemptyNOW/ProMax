@@ -9,6 +9,9 @@ internal fun JSONObject.wireLong(key: String): Long? = when (val value = opt(key
     else -> null
 }
 
+// A protocol failure is never proof; absent or JSON-null means no explicit error.
+internal fun JSONObject.hasWireError(): Boolean = !isNull("error")
+
 private const val LAST_MILLIS = 253_402_300_799_999L
 private fun JSONObject.timestamp(key: String) = wireLong(key)?.takeIf { it in 1..LAST_MILLIS }
 
@@ -30,8 +33,11 @@ internal data class ReceiptScope(val owner: Long, val generation: Int, val chat:
 
     fun confirmed(row: JSONObject, envelope: JSONObject, cid: Long? = null): ReceiptScope? {
         if (row.wireLong("sender") != owner || serverRow(row, envelope) == null) return null
+        // SEND is already correlated by exact socket, sequence, opcode and generation.
+        // If a server echoes a cid at either level, it must agree with that request.
         if (cid != null && (envelope.optJSONObject("message") !== row ||
-                (row.has("cid") && row.wireLong("cid") != cid))) return null
+                (row.has("cid") && row.wireLong("cid") != cid) ||
+                (envelope.has("cid") && envelope.wireLong("cid") != cid))) return null
         return this
     }
 
@@ -45,6 +51,7 @@ internal data class ReceiptScope(val owner: Long, val generation: Int, val chat:
 internal data class PeerReceipt(val scope: ReceiptScope, val peer: Long, val mark: Long) {
     companion object {
         fun snapshot(scope: ReceiptScope, item: JSONObject, previous: PeerReceipt?): PeerReceipt? {
+            if (item.hasWireError()) return null
             val old = previous?.takeIf { it.scope == scope }
             if (!item.has("type") && !item.has("participants")) return old
             if (scope.owner <= 0L || scope.chat == 0L || item.wireLong("id") != scope.chat ||

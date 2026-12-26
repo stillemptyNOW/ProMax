@@ -318,7 +318,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         stage = Stage.SYNC
         val current = generation
         val response = request(19,fields("token" to token,"interactive" to true,"chatsSync" to -1,"contactsSync" to -1,"presenceSync" to -1))
-        check(current == generation)
+        check(current == generation && !response.hasWireError())
         val verifiedOwner = checkNotNull(response.getJSONObject("profile").getJSONObject("contact").wireLong("id"))
         check(verifiedOwner > 0L)
         val updated = (response.opt("token") as? String)?.takeIf { it.isNotBlank() } ?: token
@@ -342,7 +342,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         while (marker > 0) {
             check(seen.size < 200 && seen.add(marker))
             val page = request(53,fields("marker" to marker,"count" to 50))
-            check(current == generation)
+            check(current == generation && !page.hasWireError())
             if (page.getJSONArray("chats").length() == 0) break
             applyPage(page)
             val next = page.optLong("marker")
@@ -378,6 +378,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     }
 
     private fun applyPage(page:JSONObject, live:Boolean = false) {
+        if (page.hasWireError()) return
         val people = names.toMutableMap()
         for (person in page.optJSONArray("contacts").objects()) {
             val labels = person.optJSONArray("names").objects()
@@ -387,6 +388,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         names = people
         val result = rooms.toMutableMap()
         for (item in page.optJSONArray("chats").objects()) {
+            if (item.hasWireError()) continue
             val id = item.wireLong("id") ?: continue
             result[id] = mergeRoom(result[id], item, people, self, live, generation)
         }
@@ -571,7 +573,9 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         val f = frame.fields
         when(frame.op) {
             130 -> rooms = rooms.withPeerMark(self, generation, frame)
-            135 -> f.optJSONObject("chat")?.let { applyPage(fields("chats" to JSONArray().put(it)),live = true) }
+            135 -> if (!f.hasWireError()) {
+                f.optJSONObject("chat")?.let { applyPage(fields("chats" to JSONArray().put(it)),live = true) }
+            }
             137 -> { incoming = true; notifyUser("Входящий звонок MAX",137) }
             128 -> {
                 val id = f.wireLong("chatId") ?: return

@@ -16,6 +16,7 @@ internal fun mergeRoom(
 ): Room {
     val id = item.optLong("id")
     val current = previous ?: Room(id, "Чат $id", "", 0L, false)
+    if (item.hasWireError()) return current
     val last = item.optJSONObject("lastMessage")
     val time = (last?.opt("time") as? Number)?.toLong()
     val freshPreview = time != null && time >= current.time

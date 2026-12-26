@@ -115,6 +115,45 @@ class PeerReceiptTest {
         assertNull(scope.serverRow(coerced, envelope))
     }
 
+    @Test fun explicitMetadataErrorsCannotCreateOrAdvanceReceipt() {
+        assertFalse(JSONObject().hasWireError())
+        assertFalse(JSONObject().put("error", JSONObject.NULL).hasWireError())
+        val prior = merge(null, chat())
+        for (error in listOf(false, true, 0, "denied", JSONObject())) {
+            val malformed = chat().apply {
+                getJSONObject("participants").put("8", time)
+                put("error", error)
+            }
+            assertTrue(malformed.hasWireError())
+            assertNull(snapshot(malformed))
+            assertEquals(prior, merge(prior, malformed, live = true))
+        }
+        val nullError = chat().apply {
+            getJSONObject("participants").put("8", time)
+            put("error", JSONObject.NULL)
+        }
+        assertEquals(time, snapshot(nullError)?.mark)
+    }
+
+    @Test fun correlatedSendRejectsConflictingEchoedCidAtEitherLevel() {
+        val requested = -9L
+        val message = row()
+        val envelope = JSONObject().put("message", message)
+        // The socket request already verifies sequence/opcode; an absent echo
+        // is not a standalone proof, but this exact correlated response is.
+        assertEquals(scope, scope.confirmed(message, envelope, requested))
+        assertNull(scope.confirmed(message, message, requested))
+        for (wrong in listOf(9L, -10L, "-9", false, JSONObject.NULL)) {
+            assertNull(scope.confirmed(message, envelope.put("cid", wrong), requested))
+        }
+        assertEquals(scope, scope.confirmed(message, envelope.put("cid", requested), requested))
+        message.put("cid", 9L)
+        assertNull(scope.confirmed(message, envelope, requested))
+        message.put("cid", requested)
+        assertEquals(scope, scope.confirmed(message, envelope, requested))
+        assertNull(scope.confirmed(message, envelope.put("cid", 9L), requested))
+    }
+
     @Test fun noOptimisticScheduledOrMismatchedChecks() {
         val peer = snapshot()!!.advance(scope, frame())
         assertNull(scope.delivery(null, time, peer))
