@@ -36,6 +36,38 @@ session yet. No UI or network endpoint has been enabled by this change.
   ephemeral, disappearing and E2EE rooms until their per-chat access/expiry policies are
   integrated. Do not use cached messages as inputs to edit/reply/react/forward/delete/send.
 
+## Android: account-scoped history handles and deliberate clear
+
+Use one long-lived `AccountScopePolicy` for the process. On the session actor, capture
+`OfflineHistoryStore.open(context, policy, verifiedScope)` **before** queuing IO;
+never admit a fresh scope from inside an old callback. A locally authenticated offline
+epoch can read but cannot save. All handles for one account are invalidated on clear;
+switch/logout invalidates the old policy scope. Check current scope, foreground state and
+chat access again on the UI actor before displaying asynchronous results. Do not populate
+this cache until those checks and exclusion of protected/expired rooms are integrated.
+
+After explicit confirmation for the named account, clear on the IO executor via
+`handle.purgeAfterConfirmation()`. This applies only to Android display history; it does
+not touch other accounts, deleted-message archives, chats on MAX, or the login credential.
+It removes the per-account AndroidKeyStore entry (without creating/loading the key),
+the private encrypted file and both AtomicFile recovery variants. It does not claim
+physical erasure of flash blocks. The store serializes purge with reads/writes. A private
+non-backup marker blocks access on process restart after an incomplete clear.
+
+- `CLEARED`: both key and files removed; old session handles cannot recreate them. Re-enable
+  writes only for a newly verified online epoch and only with the user's cache preference.
+- `RETRY_KEY`, `RETRY_FILES`, `RETRY_KEY_AND_FILES`, `RETRY_UNBLOCK`: do not present success.
+  Keep cache unavailable and offer a retry. The marker remains when cleanup is incomplete.
+- `BARRIER_UNAVAILABLE`: no destructive step was attempted. This process denies access,
+  but if the marker could not be written, blocking after a restart is **not guaranteed**.
+- A stale/foreign confirmation is rejected, not rebound to a different account. To support
+  retry after logout, keep a dedicated, authenticated removal flow for that exact account.
+  Do not silently drop its registry entry before cleanup completes.
+
+JUnit covers races and process-restart logic with synthetic temp files. A real device test of
+AndroidKeyStore, lock transitions and the eventual session/UI binding is still required.
+This is not E2EE; this change does not enable a green badge or local deleted-message retention.
+
 ## Session adapter checklist (not yet implemented)
 
 1. Use AccountScopePolicy's verified login and current Scope; on cold offline start, use

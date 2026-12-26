@@ -154,10 +154,13 @@ internal object OfflineHistoryCipher {
  * Check epoch before displaying results. Never discover/authorize accounts from
  * a cache filename or restore screen state after OS lock without local auth.
  */
-internal class OfflineHistoryStore(context: Context, private val account: Long) {
-    init { require(account > 0) }
+internal class OfflineHistoryStore private constructor(
+    context: Context, private val ticket: OfflineHistoryLifecycle.Ticket
+) {
+    private val account = ticket.scope.accountId
     private val app = context.applicationContext
-    private val file = AtomicFile(app.noBackupFilesDir.resolve("promax-history-v1-account-$account.enc"))
+    private val disk = HistoryPurgeDisk(app.noBackupFilesDir.toPath(), account)
+    private val file = AtomicFile(disk.base.toFile())
     private val alias = "ProMax.History.v1.Account.$account"
     private val keyguard = app.getSystemService(KeyguardManager::class.java)
 
@@ -201,9 +204,11 @@ internal class OfflineHistoryStore(context: Context, private val account: Long) 
         return OfflineHistoryCipher.open(sealed, account, key(create = false))
     }
 
-    fun read(): CachedHistorySnapshot? = synchronized(lock) { readLocked() }
+    fun read(): CachedHistorySnapshot? = lifecycle.access(ticket, disk, write = false) {
+        readLocked().also { check(keyguard?.isDeviceLocked == false) }
+    }
 
-    fun save(value: CachedHistorySnapshot) = synchronized(lock) {
+    fun save(value: CachedHistorySnapshot) = lifecycle.access(ticket, disk, write = true) {
         require(value.account == account)
         val prior = readLocked()
         require(prior == null || value.savedAt > prior.savedAt) { "Stale cache snapshot" }
@@ -218,5 +223,17 @@ internal class OfflineHistoryStore(context: Context, private val account: Long) 
         }
     }
 
-    companion object { private val lock = Any() }
+    /** User-confirmed clear only; old handles, including this handle, no longer admit writes.
+     * Same scope can retry a partial clear. Open new writable handles only on a fresh verified epoch. */
+    fun purgeAfterConfirmation(): OfflineHistoryLifecycle.Purge = lifecycle.purge(ticket, disk) {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        if (ks.containsAlias(alias)) ks.deleteEntry(alias)
+        check(!ks.containsAlias(alias))
+    }
+
+    companion object {
+        private val lifecycle = OfflineHistoryLifecycle()
+        fun open(context: Context, policy: AccountScopePolicy, scope: AccountScopePolicy.Scope) =
+            OfflineHistoryStore(context, lifecycle.capture(policy, scope))
+    }
 }

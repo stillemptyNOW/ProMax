@@ -27,7 +27,7 @@ internal class AccountScopePolicy(known: Set<Long>) {
 
     private val accounts = known.toMutableSet()
     val knownAccounts: Set<Long> get() = accounts.toSet()
-    var activeScope: Scope? = null
+    @Volatile var activeScope: Scope? = null
         private set
     private var pending: Attempt? = null
     private var pendingOffline: OfflineAttempt? = null
