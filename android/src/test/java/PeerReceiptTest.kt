@@ -97,6 +97,24 @@ class PeerReceiptTest {
         assertEquals(changed.receipt, changed.receipt!!.advance(scope, frame()))
     }
 
+    @Test fun incomingVisibilityRejectsCoercionsBeforeOpcode50() {
+        val envelope = JSONObject().put("chatId", -42)
+        val incoming = row().put("sender", 8)
+        assertEquals(scope, scope.serverRow(incoming, envelope))
+        assertNull(scope.confirmed(incoming, envelope))
+        assertNull(scope.serverRow(incoming, JSONObject().put("chatId", -43)))
+        for ((key, bad) in listOf("time" to time.toString(), "time" to time + 0.5,
+                "sender" to "8", "sender" to 8.1, "sender" to true, "id" to "051",
+                "chatId" to "-42", "delayedAttributes" to false)) {
+            val malformed = row().put("sender", 8).put(key, bad)
+            assertNull(scope.serverRow(malformed, envelope))
+        }
+        // Reproduce the old optLong coercion on both org.json implementations.
+        val coerced = incoming.put("sender", "8").put("time", time.toString())
+        assertNotNull(readReceiptTarget(7, -42, "51", coerced.optLong("sender"), coerced.optLong("time"), 0))
+        assertNull(scope.serverRow(coerced, envelope))
+    }
+
     @Test fun noOptimisticScheduledOrMismatchedChecks() {
         val peer = snapshot()!!.advance(scope, frame())
         assertNull(scope.delivery(null, time, peer))

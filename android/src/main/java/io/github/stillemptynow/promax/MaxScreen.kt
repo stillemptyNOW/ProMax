@@ -259,7 +259,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
         if (!receiptViewAllowed) return@LaunchedEffect
         snapshotFlow {
             visibleReceiptRows().mapNotNull { row ->
-                readReceiptTarget(owner,room.id,row.id,row.sender,row.time,row.fire)
+                client.incomingTarget(room.id, row)
             }.maxWithOrNull(compareBy<ReadReceiptTarget>({ it.mark },{ it.messageId }))
         }.collect { target ->
             if (target != null) client.markVisible(target) {

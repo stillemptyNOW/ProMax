@@ -15,9 +15,9 @@ private fun JSONObject.timestamp(key: String) = wireLong(key)?.takeIf { it in 1.
 internal enum class Delivery { SENT, READ }
 
 internal data class ReceiptScope(val owner: Long, val generation: Int, val chat: Long) {
-    // Only called on server history, search results, NOTIF_MESSAGE or a correlated SEND response.
-    fun confirmed(row: JSONObject, envelope: JSONObject, cid: Long? = null): ReceiptScope? {
-        if (owner <= 0 || chat == 0L || row.wireLong("sender") != owner ||
+    // Validate before the display parser can coerce a string or truncate a fractional timestamp.
+    fun serverRow(row: JSONObject, envelope: JSONObject): ReceiptScope? {
+        if (owner <= 0 || chat == 0L || (row.wireLong("sender") ?: 0L) <= 0L ||
             row.timestamp("time") == null || row.has("delayedAttributes")) return null
         for (obj in listOf(envelope, row)) {
             if (obj.has("error") || (obj.has("chatId") && obj.wireLong("chatId") != chat)) return null
@@ -25,6 +25,11 @@ internal data class ReceiptScope(val owner: Long, val generation: Int, val chat:
         val id = row.opt("id")
         val serverId = if (id is String) id.toLongOrNull()?.takeIf { it.toString() == id } else row.wireLong("id")
         if (serverId == null || serverId <= 0L) return null
+        return this
+    }
+
+    fun confirmed(row: JSONObject, envelope: JSONObject, cid: Long? = null): ReceiptScope? {
+        if (row.wireLong("sender") != owner || serverRow(row, envelope) == null) return null
         if (cid != null && (envelope.optJSONObject("message") !== row ||
                 (row.has("cid") && row.wireLong("cid") != cid))) return null
         return this

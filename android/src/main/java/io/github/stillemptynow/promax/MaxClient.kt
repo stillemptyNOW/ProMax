@@ -425,7 +425,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
                 val result = request(49,fields("chatId" to id,"from" to from,"backward" to 50,"forward" to 0,"getMessages" to true))
                 if (generation != current) return@launch
                 val scope = ReceiptScope(self, current, id)
-                val batch = result.getJSONArray("messages").objects().mapNotNull { line(it, scope.confirmed(it, result)) }
+                val batch = result.getJSONArray("messages").objects().mapNotNull { line(it, scope.serverRow(it, result)) }
                 if (batch.size < 50 || (older && batch.none { it.time < from })) exhausted[id] = true
                 merge(id,batch)
             } catch (_:Exception) { if (generation == current) issue = "Не удалось загрузить историю." }
@@ -451,13 +451,18 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         return saved
     }
 
+    fun incomingTarget(chat: Long, row: Line): ReadReceiptTarget? {
+        if (row.confirmed != ReceiptScope(self, generation, chat)) return null
+        return readReceiptTarget(self, chat, row.id, row.sender, row.time, row.fire)
+    }
+
     suspend fun markVisible(target: ReadReceiptTarget, visible: () -> Boolean) {
         val current = generation
         fun permitted(): Boolean {
             if (offlineUi != null || stage != Stage.READY || busy || antiRead || generation != current ||
                 target.owner != self || openRoom != target.chat || !rooms.containsKey(target.chat)) return false
             val row = history[target.chat]?.firstOrNull { it.id == target.rowKey } ?: return false
-            return readReceiptTarget(self, target.chat, row.id, row.sender, row.time, row.fire) == target && visible()
+            return incomingTarget(target.chat, row) == target && visible()
         }
         try {
             readMarks.submit(target, current, ::permitted) { read ->
@@ -571,7 +576,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
             128 -> {
                 val id = f.wireLong("chatId") ?: return
                 val row = f.optJSONObject("message") ?: return
-                val item = line(row, ReceiptScope(self, generation, id).confirmed(row, f)) ?: return
+                val item = line(row, ReceiptScope(self, generation, id).serverRow(row, f)) ?: return
                 if (item.fire > System.currentTimeMillis()) return
                 if (item.sender != self && rooms[id]?.muted != true && history[id]?.none { it.id == item.id } != false)
                     notifyUser("Новое сообщение MAX",id.hashCode())
