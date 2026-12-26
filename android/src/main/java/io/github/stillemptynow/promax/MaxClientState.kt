@@ -1,0 +1,52 @@
+package io.github.stillemptynow.promax
+
+import org.json.JSONObject
+
+internal data class Room(
+    val id: Long, val title: String, val preview: String, val time: Long, val muted: Boolean,
+    val peer: Long? = null, val hasLiveMute: Boolean = false
+)
+
+// NOTIF_CHAT can carry metadata without a last message. Message timestamps
+// order previews, not notification preferences. Preserve known mute state
+// when a partial update or an older paginated snapshot omits it.
+internal fun mergeRoom(
+    previous: Room?, item: JSONObject, people: Map<Long, String>, owner: Long, live: Boolean
+): Room {
+    val id = item.optLong("id")
+    val current = previous ?: Room(id, "Чат $id", "", 0L, false)
+    val last = item.optJSONObject("lastMessage")
+    val time = (last?.opt("time") as? Number)?.toLong()
+    val freshPreview = time != null && time >= current.time
+    val freshMetadata = live || previous == null || time == null || freshPreview
+    val other = item.optJSONObject("participants")?.keys()?.asSequence()
+        ?.mapNotNull { it.toLongOrNull() }?.firstOrNull { it != owner }
+    val type = item.opt("type") as? String
+    val peer = when {
+        !freshMetadata || type == null -> current.peer
+        type == "DIALOG" -> other ?: current.peer
+        else -> null
+    }
+    val title = (item.opt("title") as? String)?.takeIf { it.isNotBlank() }
+        ?: people[other]?.takeIf { it.isNotBlank() }
+    val mute = item.opt("muted") as? Boolean
+    val acceptMute = mute != null && (live || (!current.hasLiveMute && freshMetadata))
+    return current.copy(
+        title = if (freshMetadata) title ?: current.title else current.title,
+        preview = if (freshPreview) (last?.opt("text") as? String) ?: if (time == current.time) current.preview else "" else current.preview,
+        time = if (freshPreview) time!! else current.time,
+        muted = if (acceptMute) mute!! else current.muted,
+        peer = peer,
+        hasLiveMute = current.hasLiveMute || (live && mute != null)
+    )
+}
+
+// Scope the loading flag to the connection generation, not the ViewModel's
+// lifetime. Old request completions must not cancel a newer loading state.
+internal data class CallLoadGate(private val generation: Int? = null) {
+    val busy: Boolean get() = generation != null
+
+    fun start(current: Int): CallLoadGate = if (busy) this else CallLoadGate(current)
+    fun finish(completed: Int): CallLoadGate = if (generation == completed) reset() else this
+    fun reset(): CallLoadGate = CallLoadGate()
+}

@@ -21,7 +21,6 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
-internal data class Room(val id:Long,val title:String,val preview:String,val time:Long,val muted:Boolean,val peer:Long? = null)
 internal data class CallRecord(val peer:Long,val status:String,val time:Long)
 internal data class Line(val id:String,val sender:Long,val time:Long,val text:String,val quote:String?,val editable:Boolean,val spans:JSONArray,val fire:Long)
 internal enum class Stage { PHONE, CODE, PASSWORD, SYNC, READY, OFFLINE }
@@ -46,7 +45,8 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     val fetching = mutableStateMapOf<Long,Boolean>()
     var openRoom by mutableStateOf<Long?>(null)
     var calls by mutableStateOf<List<CallRecord>>(emptyList())
-    var callsBusy by mutableStateOf(false)
+    private var callsLoad by mutableStateOf(CallLoadGate())
+    val callsBusy: Boolean get() = callsLoad.busy
     var callError by mutableStateOf(false)
     private var recovery:Job? = null
     private val vault = Vault(app, "session")
@@ -139,6 +139,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
 
     private fun close() {
         generation++
+        callsLoad = callsLoad.reset()
         socket?.cancel()
         socket = null
         pending.values.forEach { it.second.completeExceptionally(IllegalStateException()) }
@@ -242,7 +243,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         // Never allow a storage failure to keep the previous account on screen.
         stage = Stage.PHONE; self = 0; openRoom = null; challenge = ""
         names = emptyMap(); rooms = emptyMap(); history.clear(); exhausted.clear()
-        calls = emptyList(); callsBusy = false; callError = false; incoming = false; issue = null
+        calls = emptyList(); callsLoad = callsLoad.reset(); callError = false; incoming = false; issue = null
         recovery?.cancel()
         if (offlineUi != null) return // Isolated fixture: no disk, service or notifications.
         alerts = false
@@ -316,7 +317,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         withContext(Dispatchers.IO) { logoutGate.acceptVerified(updated,fresh) }
         check(generation == current)
         if (self != verifiedOwner) {
-            openRoom = null; calls = emptyList(); callsBusy = false; callError = false; incoming = false
+            openRoom = null; calls = emptyList(); callsLoad = callsLoad.reset(); callError = false; incoming = false
         }
         self = verifiedOwner
         names = emptyMap(); rooms = emptyMap(); history.clear(); exhausted.clear()
@@ -344,8 +345,8 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
 
     fun loadCalls() {
         if (offlineUi != null || callsBusy || stage != Stage.READY) return
-        callsBusy = true; callError = false
         val current = generation
+        callsLoad = callsLoad.start(current); callError = false
         viewModelScope.launch {
             try {
                 val rows = request(79,JSONObject()).getJSONArray("history").objects()
@@ -361,11 +362,11 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
                     CallRecord(peer,status,msg.optLong("time"))
                 }
             } catch (_:Exception) { if (current == generation) callError = true }
-            finally { if (current == generation) callsBusy = false }
+            finally { callsLoad = callsLoad.finish(current) }
         }
     }
 
-    private fun applyPage(page:JSONObject) {
+    private fun applyPage(page:JSONObject, live:Boolean = false) {
         val people = names.toMutableMap()
         for (person in page.optJSONArray("contacts").objects()) {
             val labels = person.optJSONArray("names").objects()
@@ -377,11 +378,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         for (item in page.optJSONArray("chats").objects()) {
             if (!item.has("id")) continue
             val id = item.optLong("id")
-            val other = item.optJSONObject("participants")?.keys()?.asSequence()?.mapNotNull { it.toLongOrNull() }?.firstOrNull { it != self }
-            val title = (item.opt("title") as? String)?.takeIf { it.isNotBlank() } ?: people[other]?.takeIf { it.isNotBlank() } ?: "Чат $id"
-            val last = item.optJSONObject("lastMessage")
-            val time = last?.optLong("time") ?: 0L
-            if ((result[id]?.time ?: 0L) <= time) result[id] = Room(id,title,last?.optString("text").orEmpty(),time,item.optBoolean("muted"),if (item.optString("type") == "DIALOG") other else null)
+            result[id] = mergeRoom(result[id], item, people, self, live)
         }
         rooms = result
     }
@@ -501,7 +498,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         if (stage != Stage.READY && stage != Stage.SYNC) return
         val f = frame.fields
         when(frame.op) {
-            135 -> f.optJSONObject("chat")?.let { applyPage(fields("chats" to JSONArray().put(it))) }
+            135 -> f.optJSONObject("chat")?.let { applyPage(fields("chats" to JSONArray().put(it)),live = true) }
             137 -> { incoming = true; notifyUser("Входящий звонок MAX",137) }
             128 -> {
                 if (f.isNull("chatId")) return
