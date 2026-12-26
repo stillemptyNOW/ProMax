@@ -1,0 +1,30 @@
+name: Android signing continuity
+on:
+  push:
+    branches: [native/luma, main]
+    paths: ['.github/workflows/android-key.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compare with ProMax 1.3.0 universal release
+        env:
+          STORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -eu -o pipefail
+          umask 077
+          dir=$(mktemp -d)
+          trap 'rm -f "$dir/key.jks" "$dir/probe.jar" "$dir/test"; rmdir "$dir"' EXIT
+          printf %s "$STORE" | base64 -d > "$dir/key.jks"
+          unset STORE
+          digest=$(keytool -exportcert -alias "$KEY_ALIAS" -keystore "$dir/key.jks" -storepass:env STORE_PASSWORD | sha256sum | cut -d' ' -f1)
+          test "$digest" = e83be69ec2ea9cc8f418b533636c1a114824bfc05a940fca6060205f390d72b6
+          echo check > "$dir/test"
+          jar cf "$dir/probe.jar" -C "$dir" test
+          jarsigner -keystore "$dir/key.jks" -storepass:env STORE_PASSWORD -keypass:env KEY_PASSWORD "$dir/probe.jar" "$KEY_ALIAS"
+          jarsigner -verify "$dir/probe.jar"
