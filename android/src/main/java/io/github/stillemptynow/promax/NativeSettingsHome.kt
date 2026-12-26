@@ -4,7 +4,6 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -20,7 +19,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -98,12 +96,9 @@ internal fun NativeSettingsHome(
                                 if (it == SettingsPage.Website) onOpenWebsite() else page=it
                         }
                         if (!searching) {
-                            Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=9.dp),
-                                horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
-                                Image(painterResource(R.drawable.fox),null,Modifier.size(20.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("ProMax 0.1.0 Beta",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                            Text("ProMax 0.1.0 Beta",Modifier.fillMaxWidth().padding(top=2.dp,bottom=8.dp),
+                                style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign=TextAlign.Center)
                         }
                         if (searching && SettingsPage.entries.none { it.matches(query) && (it != SettingsPage.Profile || client.self > 0) }) {
                             ProMaxState("Ничего не найдено","Попробуйте другое слово.")
