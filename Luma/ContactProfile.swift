@@ -60,6 +60,10 @@ enum ContactHeroMotion {
         return instant ? (visibility >= 0.85 ? 1 : 0) : visibility
     }
 
+    static func titleActionable(visibility:CGFloat) -> Bool {
+        clamp(visibility) >= 0.85
+    }
+
     static func mix(_ a:CGFloat,_ b:CGFloat,_ progress:CGFloat) -> CGFloat {
         a + (b-a)*clamp(progress)
     }
@@ -100,6 +104,51 @@ private struct ContactProfileActionLabel: View {
     }
 }
 
+#if DEBUG && targetEnvironment(simulator)
+// Original geometric landscape for the fictional simulator contact only.
+// It is not downloaded, copied from a reference, or used as live MAX data.
+private struct ContactProfileFixtureArtwork: View {
+    private struct Ridge: Shape {
+        let height: CGFloat
+        let peak: CGFloat
+        func path(in rect:CGRect) -> Path {
+            let w = rect.width, h = rect.height
+            var p = Path()
+            p.move(to:CGPoint(x:0,y:h*height))
+            p.addLine(to:CGPoint(x:w*0.24,y:h*(height-0.09)))
+            p.addLine(to:CGPoint(x:w*peak,y:h*(height-0.28)))
+            p.addLine(to:CGPoint(x:w*0.84,y:h*(height-0.04)))
+            p.addLine(to:CGPoint(x:w,y:h*(height-0.13)))
+            p.addLine(to:CGPoint(x:w,y:h))
+            p.addLine(to:CGPoint(x:0,y:h))
+            p.closeSubpath()
+            return p
+        }
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let w = geometry.size.width, h = geometry.size.height
+            let skyTop = Color(red:0.035,green:0.075,blue:0.12)
+            let horizon = Color(red:0.18,green:0.34,blue:0.40)
+            let moon = min(w,h)*0.20
+            ZStack {
+                LinearGradient(colors:[skyTop,horizon],startPoint:.top,endPoint:.bottom)
+                Circle().fill(Color(red:0.90,green:0.84,blue:0.69))
+                    .frame(width:moon,height:moon)
+                    .position(x:w*0.70,y:h*0.25)
+                Ridge(height:0.72,peak:0.49)
+                    .fill(Color(red:0.16,green:0.28,blue:0.35))
+                Ridge(height:0.89,peak:0.63)
+                    .fill(Color(red:0.055,green:0.15,blue:0.21))
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+#endif
+
 struct MaxContactProfile: View {
     @EnvironmentObject private var session: MaxSession
     @Environment(\.dismiss) private var dismiss
@@ -121,6 +170,7 @@ struct MaxContactProfile: View {
     @GestureState(resetTransaction: Transaction(animation: .spring(response:0.36,dampingFraction:0.88)))
     private var coverDrag: CGFloat = 0
     private let profileCoordinateSpace = "promax-contact-profile-scroll"
+    private let profileTopID = "promax-contact-profile-top"
 
     init(id: Int, knownName: String? = nil, showChat: Bool = true) {
         self.id = id
@@ -151,19 +201,35 @@ struct MaxContactProfile: View {
         #endif
     }
 
+    private var coverTop: Color {
+        #if DEBUG && targetEnvironment(simulator)
+        if demoContact { return Color(red:0.035,green:0.075,blue:0.12) }
+        #endif
+        return colorScheme == .dark ? Color(white:0.13) : Color(uiColor:.secondarySystemBackground)
+    }
+
+    // The title becomes useful, rather than a passive accessibility element:
+    // tapping it returns to the real compact profile header.
     var body: some View {
+        ScrollViewReader { proxy in
+            profilePage(proxy:proxy)
+        }
+    }
+
+    private func profilePage(proxy:ScrollViewProxy) -> some View {
         GeometryReader { viewport in
             ScrollView {
                 VStack(spacing:8) {
-                    // A zero-height sentinel measures native overscroll before
-                    // the animated hero; its position is independent of hero size.
-                    Color.clear.frame(height:0)
+                    // A one-point sentinel measures native overscroll and
+                    // provides a stable ScrollViewReader destination.
+                    Color.clear.frame(height:1)
                         .background {
                             GeometryReader { position in
                                 Color.clear.preference(key:ContactHeroScrollOffsetKey.self,
                                                       value:position.frame(in:.named(profileCoordinateSpace)).minY)
                             }
                         }
+                        .id(profileTopID)
                     if hasProfile {
                         profileHero(width:viewport.size.width)
                             .background {
@@ -208,20 +274,35 @@ struct MaxContactProfile: View {
                 if value > 0 && value.isFinite && abs(value-detailsHeight) > 0.5 { detailsHeight = value }
             }
         }
+        // Extend only the decorative upper cover color into the top safe
+        // area. The scroll geometry, controls and server data remain inside
+        // their native safe bounds. At compact or pinned state it fades out.
+        .background(alignment:.top) {
+            if hasProfile {
+                Color.clear.frame(height:1)
+                    .background {
+                        coverTop.opacity(Double(expansion*(1-titleVisibility)))
+                            .ignoresSafeArea(.container,edges:.top)
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .proMaxCanvas().proMaxBars().navigationTitle("Профиль MAX").navigationBarTitleDisplayMode(.inline)
         // The pushed profile gets the full safe content area, not the
         // directory's tab bar. Keep the system back/interactive-pop control.
         .toolbar(.hidden,for:.tabBar)
         .toolbar(.visible,for:.navigationBar)
+        .toolbarBackground(appearance == .oled ? .hidden : .automatic,for:.navigationBar)
         .toolbar {
-            ToolbarItem(placement:.principal) {
-                Text(name ?? "Профиль MAX")
-                    .font(.subheadline.weight(.semibold)).lineLimit(1)
-                    .padding(.horizontal,13).padding(.vertical,6)
-                    .background(Color.primary.opacity(0.06),in:Capsule())
-                    .opacity(Double(titleVisibility))
-                    .accessibilityHidden(titleVisibility < 0.5)
-                    .accessibilityIdentifier("profile-collapsed-title")
+            if #available(iOS 26.0,*), appearance == .oled {
+                ToolbarItem(placement:.principal) {
+                    collapsedTitle(proxy:proxy)
+                }.sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement:.principal) {
+                    collapsedTitle(proxy:proxy)
+                }
             }
         }
         .navigationDestination(isPresented:$openingChat) {
@@ -242,6 +323,55 @@ struct MaxContactProfile: View {
             }
         }
     }
+    private var pinnedTitleActionable: Bool {
+        hasProfile && ContactHeroMotion.titleActionable(visibility:titleVisibility)
+    }
+
+    private func collapsedTitle(proxy:ScrollViewProxy) -> some View {
+        ZStack {
+            if hasProfile {
+                Button {
+                    if instantHero {
+                        coverExpanded = false
+                        proxy.scrollTo(profileTopID,anchor:.top)
+                    } else {
+                        withAnimation(.spring(response:0.36,dampingFraction:0.88)) {
+                            coverExpanded = false
+                            proxy.scrollTo(profileTopID,anchor:.top)
+                        }
+                    }
+                } label: {
+                    Text(name ?? "Профиль MAX")
+                        .font(.subheadline.weight(.semibold)).lineLimit(1)
+                        .padding(.horizontal,18)
+                        .frame(minHeight:36)
+                        .background {
+                            ZStack {
+                                Capsule().fill(.ultraThinMaterial)
+                                Capsule().fill(Color.primary.opacity(0.06))
+                            }
+                        }
+                        .overlay {
+                            Capsule().strokeBorder(Color.primary.opacity(0.14),lineWidth:0.7)
+                                .allowsHitTesting(false)
+                        }
+                        .frame(minHeight:44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!pinnedTitleActionable)
+                .accessibilityLabel(Text(name ?? "Профиль MAX"))
+                .accessibilityHint("Перейти к началу профиля")
+                .accessibilityIdentifier("profile-collapsed-title")
+                .accessibilityHidden(!pinnedTitleActionable)
+                .allowsHitTesting(pinnedTitleActionable)
+                .opacity(Double(titleVisibility))
+            } else {
+                Text("Профиль MAX").font(.subheadline.weight(.semibold))
+            }
+        }
+    }
+
     private func settleCover(_ value:Bool) {
         if instantHero { coverExpanded = value }
         else { withAnimation(.spring(response:0.36,dampingFraction:0.88)) { coverExpanded = value } }
@@ -300,26 +430,34 @@ struct MaxContactProfile: View {
     private func profileCoverArtwork(shape:RoundedRectangle,width:CGFloat,height:CGFloat,
                                      overlap:CGFloat,progress:CGFloat) -> some View {
         let surface = colorScheme == .dark ? Color.black : Color(uiColor:.systemBackground)
-        let top = colorScheme == .dark ? Color(white:0.13) : Color(uiColor:.secondarySystemBackground)
         return ZStack(alignment:.top) {
-            shape.fill(LinearGradient(colors:[top,surface],startPoint:.topLeading,endPoint:.bottomTrailing))
+            shape.fill(LinearGradient(colors:[coverTop,surface],startPoint:.top,endPoint:.bottom))
+            #if DEBUG && targetEnvironment(simulator)
+            if demoContact {
+                ContactProfileFixtureArtwork()
+            }
+            #endif
             // The ring is solely a synthetic screenshot fixture, never an
             // inferred live story or user photo.
             if demoContact {
                 shape.strokeBorder(Color(red:0.48,green:0.66,blue:0.77),lineWidth:1.6)
                     .padding(2).opacity(Double(1-progress))
             }
-            Group {
-                if initials.isEmpty {
-                    Image(systemName:"person.fill").font(.system(size:ContactHeroMotion.mix(34,68,progress)))
-                } else {
-                    Text(initials).font(.system(size:ContactHeroMotion.mix(34,68,progress),weight:.semibold))
-                        .lineLimit(1).minimumScaleFactor(0.55)
+            // Live profiles without a verified image continue to show only
+            // their truthful name-derived initials or neutral person glyph.
+            if !demoContact {
+                Group {
+                    if initials.isEmpty {
+                        Image(systemName:"person.fill").font(.system(size:ContactHeroMotion.mix(34,68,progress)))
+                    } else {
+                        Text(initials).font(.system(size:ContactHeroMotion.mix(34,68,progress),weight:.semibold))
+                            .lineLimit(1).minimumScaleFactor(0.55)
+                    }
                 }
+                .foregroundStyle(Color.primary)
+                .frame(maxWidth:.infinity)
+                .frame(height:max(1,height-overlap))
             }
-            .foregroundStyle(Color.primary)
-            .frame(maxWidth:.infinity)
-            .frame(height:max(1,height-overlap))
             VStack {
                 Spacer()
                 LinearGradient(colors:[surface.opacity(0),surface],startPoint:.top,endPoint:.bottom)

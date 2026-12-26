@@ -110,8 +110,8 @@ final class PreviewCaptureTests: XCTestCase {
         XCTAssertEqual(values[3],44,accuracy:1)
         XCTAssertEqual(values[4],0,accuracy:1)
         XCTAssertEqual(values[5],0,accuracy:1)
-        XCTAssertGreaterThanOrEqual(contact.frame.width,44)
-        XCTAssertGreaterThanOrEqual(contact.frame.height,44)
+        XCTAssertGreaterThanOrEqual(contact.frame.width,44,"The real toolbar profile control must have a 44pt hit width")
+        XCTAssertGreaterThanOrEqual(contact.frame.height,44,"The real toolbar profile control must have a 44pt hit height")
         XCTAssertLessThanOrEqual(contact.frame.width,68)
         XCTAssertLessThanOrEqual(contact.frame.height,68)
         XCTAssertEqual(contact.frame.midY,header.frame.midY,accuracy:8)
@@ -282,14 +282,39 @@ final class PreviewCaptureTests: XCTestCase {
             return element.frame.width < compactWidth
         },object:cover)
         XCTAssertEqual(XCTWaiter.wait(for:[compactGeometry],timeout:5),.completed)
-        let start = scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.83))
-        let end = scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.24))
-        start.press(forDuration:0.08,thenDragTo:end)
-        let title = app.descendants(matching:.any).matching(identifier:"profile-collapsed-title").firstMatch
-        wait(title)
+        let title = app.buttons.matching(identifier:"profile-collapsed-title").firstMatch
+        // Scroll until the real pinned action is visible and enabled. A
+        // passive, hidden Text with matching identifier is not enough.
+        for _ in 0..<3 {
+            if title.exists && title.isHittable && title.isEnabled { break }
+            let start = scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.83))
+            let end = scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.24))
+            start.press(forDuration:0.08,thenDragTo:end)
+        }
+        let pinned = XCTNSPredicateExpectation(predicate:NSPredicate { object,_ in
+            guard let element=object as? XCUIElement else { return false }
+            return element.exists && element.isHittable && element.isEnabled
+        },object:title)
+        XCTAssertEqual(XCTWaiter.wait(for:[pinned],timeout:6),.completed)
         _ = registration(on:app,id:4,scroll:scroll)
-        XCTAssertTrue(title.isHittable)
+        XCTAssertTrue(title.isHittable && title.isEnabled)
+        XCTAssertEqual(title.label,"Саша")
+        let nav = app.navigationBars.firstMatch
+        wait(nav)
+        XCTAssertTrue(nav.frame.intersects(title.frame),"Pinned title must actually be on the visible navigation bar")
+        XCTAssertLessThan(abs(title.frame.midX-app.frame.midX),26)
         capture("22-ContactProfileCollapsed")
+        title.tap()
+        let returnedViewport = profileCoverViewport(scroll,on:app)
+        let returned = XCTNSPredicateExpectation(predicate:NSPredicate { object,_ in
+            guard let item=object as? XCUIElement, item.exists, hero.exists else { return false }
+            return returnedViewport.contains(item.frame) && hero.isHittable && (hero.value as? String) == "Свёрнуто"
+        },object:cover)
+        XCTAssertEqual(XCTWaiter.wait(for:[returned],timeout:8),.completed)
+        XCTAssertTrue(profileCoverVisible(cover,toggle:hero,scroll:scroll,on:app),
+                      "Tapping the pinned title must scroll to the actual compact cover")
+        if title.exists { XCTAssertFalse(title.isHittable) }
+        _ = registration(on:app,id:4,scroll:scroll)
     }
 
     @MainActor func testCallHistory() {
@@ -335,7 +360,9 @@ final class PreviewCaptureTests: XCTestCase {
         wait(attachments)
         XCTAssertTrue(input.isHittable && attachments.isHittable)
         capture("03-Conversation")
-        contact.tap()
+        // Exercise the real control near its top edge instead of merely
+        // accepting a measured label or tapping the center of the disk.
+        contact.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.08)).tap()
         wait(element("profile-contact-name",on:app))
         let scroll = app.scrollViews.matching(identifier:"profile-scroll").firstMatch
         wait(scroll)

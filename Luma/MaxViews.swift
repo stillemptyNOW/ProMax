@@ -225,8 +225,9 @@ private struct ConversationHeaderAvatar: View {
             #endif
         }
         // The extra 4pt is invisible, not a second capsule. The actual
-        // contact label has a centered 44pt touch target around its 40pt disk.
-        .frame(width:appearance == .oled ? 44 : 24,height:appearance == .oled ? 44 : 24)
+        // OLED contact disk has a centered 44pt touch target; other themes
+        // get the same accessible target around their smaller icon.
+        .frame(width:44,height:44)
         .contentShape(Rectangle())
         .background {
             #if DEBUG && targetEnvironment(simulator)
@@ -241,6 +242,37 @@ private struct ConversationHeaderAvatar: View {
         .onPreferenceChange(ConversationAvatarMeasurementKey.self) { value in
             if ScreenshotFixture.active { reportMeasurement?(value) }
         }
+    }
+}
+
+// Use an actual custom-hosted button, not UIKit's automatic 36pt bar-button
+// conversion of a standalone NavigationLink. The 40pt disk stays unchanged;
+// the rectangular 44pt label is the interactive surface in every appearance.
+private struct ConversationProfileButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .frame(width:44,height:44)
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.76 : 1)
+    }
+}
+
+// The same account can reconnect through a new authenticated generation.
+// A queued tap/destination must keep its original room and verified peer,
+// never re-bind to a different generation or another chat's participant.
+struct ConversationProfileDestination: Hashable {
+    let room: NativeDraftSendLedger.Room
+    let peer: Int
+
+    static func authorized(visibleChat:RemoteChat, viewRoom:NativeDraftSendLedger.Room?,
+                           currentRoom:NativeDraftSendLedger.Room?, currentChat:RemoteChat?,
+                           owner:Int, ready:Bool) -> Self? {
+        guard ready, owner > 0, let room = viewRoom,
+              room.account == owner, room.chat == visibleChat.id, currentRoom == room,
+              let peer = visibleChat.peer, peer > 0, peer != owner,
+              let currentChat, currentChat.id == room.chat, currentChat.peer == peer,
+              currentChat.knownMetadata.contains(.peer) else { return nil }
+        return .init(room:room,peer:peer)
     }
 }
 
@@ -269,12 +301,22 @@ struct MaxConversation: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let chat: RemoteChat
     @State private var previewAvatarMeasurement = ConversationAvatarMeasurement()
+    @State private var profileDestination: ConversationProfileDestination?
     @State private var search = ""
     @State private var delayedList = false
     @State private var draftRoom: NativeDraftSendLedger.Room?
     @State private var retryConfirmation: NativeDraftSendLedger.Attempt?
     @State private var releasingWarning = false
     @State private var visible = false
+
+    private var authorizedProfileDestination: ConversationProfileDestination? {
+        // The ledger's room is invalidated on socket close before the stage
+        // changes, and recreated only after this generation's authenticated
+        // sync. Do not rely on a .ready stage or a captured chat alone.
+        ConversationProfileDestination.authorized(
+            visibleChat:chat,viewRoom:draftRoom,currentRoom:session.draftLedger.room(chat:chat.id),
+            currentChat:session.chats[chat.id],owner:session.account,ready:session.stage == .ready)
+    }
 
     private var draftStatus: NativeDraftSendLedger.Status? {
         draftRoom.flatMap { session.draftLedger.status(in:$0) }
@@ -421,6 +463,11 @@ struct MaxConversation: View {
             }
         }
         .searchable(text:$search,prompt:"Поиск по чату · Enter для MAX")
+        .navigationDestination(item:$profileDestination) { route in
+            if authorizedProfileDestination == route, let currentChat = session.chats[route.room.chat] {
+                MaxContactProfile(id:route.peer,knownName:session.names[route.peer] ?? currentChat.title,showChat:false)
+            }
+        }
         .toolbar(.hidden,for:.tabBar)
         // The scroll surface can underlap the real material header. Do not
         // paint an opaque OLED navigation-bar slab behind its three controls.
@@ -432,10 +479,20 @@ struct MaxConversation: View {
         }
         .onDisappear { visible = false; recording.cancel() }
         .onChange(of:scenePhase) { _, phase in if phase != .active { recording.cancel() } }
-        .onChange(of:session.account) { _,_ in recording.cancel(); resetConfirmation() }
+        .onChange(of:session.account) { _,_ in
+            profileDestination = nil
+            recording.cancel()
+            resetConfirmation()
+        }
         .onChange(of:session.stage) { _, stage in
-            if stage != .ready { recording.cancel(); resetConfirmation() }
-            else { refreshDraft() }
+            if stage != .ready {
+                profileDestination = nil
+                recording.cancel()
+                resetConfirmation()
+            } else { refreshDraft() }
+        }
+        .onChange(of:authorizedProfileDestination) { _, current in
+            if let destination = profileDestination, current != destination { profileDestination = nil }
         }
         .onChange(of:session.callInbox.current?.id) { _, id in if id != nil { recording.cancel() } }
         .task { await session.history(chat.id) }
@@ -510,25 +567,45 @@ struct MaxConversation: View {
     }
 
     @ViewBuilder private var conversationProfileControl: some View {
-        if let peer = chat.peer {
-            let name = session.names[peer] ?? chat.title
-            let link = NavigationLink { MaxContactProfile(id:peer,knownName:name,showChat:false) } label: {
-                ConversationHeaderAvatar(name:name,reportMeasurement:{ value in
-                    if value != previewAvatarMeasurement { previewAvatarMeasurement = value }
-                })
+        if let route = authorizedProfileDestination, let currentChat = session.chats[route.room.chat] {
+            // An explicit layout host prevents automatic system styling from
+            // replacing the 44pt control with a shorter bar-button item.
+            ZStack {
+                Color.clear.allowsHitTesting(false).accessibilityHidden(true)
+                conversationProfileButton(route:route,name:session.names[route.peer] ?? currentChat.title)
             }
-            .accessibilityLabel(Text("Профиль пользователя " + name))
-            .accessibilityIdentifier("conversation-contact-profile")
-            #if DEBUG && targetEnvironment(simulator)
-            if ScreenshotFixture.active {
-                link.accessibilityValue(Text(previewAvatarMeasurement.previewValue))
-            } else { link }
-            #else
-            link
-            #endif
-        } else {
+            .frame(width:44,height:44)
+            .fixedSize(horizontal:true,vertical:true)
+        } else if chat.peer == nil {
             ConversationHeaderAvatar(name:chat.title).accessibilityHidden(true)
+        } else {
+            // A stale/unconfirmed direct peer is not an actionable identity.
+            ConversationHeaderAvatar(name:"").accessibilityHidden(true)
         }
+    }
+
+    @ViewBuilder private func conversationProfileButton(route:ConversationProfileDestination,name:String) -> some View {
+        let button = Button {
+            // A queued action from a prior layout may outlive reconnection.
+            // Compare the captured route; do not make a new route on its behalf.
+            guard authorizedProfileDestination == route else { return }
+            profileDestination = route
+        } label: {
+            ConversationHeaderAvatar(name:name,reportMeasurement:{ value in
+                if value != previewAvatarMeasurement { previewAvatarMeasurement = value }
+            })
+        }
+        .buttonStyle(ConversationProfileButtonStyle())
+        .controlSize(.large)
+        .accessibilityLabel(Text("Профиль пользователя " + name))
+        .accessibilityIdentifier("conversation-contact-profile")
+        #if DEBUG && targetEnvironment(simulator)
+        if ScreenshotFixture.active {
+            button.accessibilityValue(Text(previewAvatarMeasurement.previewValue))
+        } else { button }
+        #else
+        button
+        #endif
     }
 
     private var composerFill: Color {
