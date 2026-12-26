@@ -311,7 +311,11 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
     var searching by remember { mutableStateOf(false) }
     var showProfile by remember(room.id, client.self) { mutableStateOf<ContactProfileRoute?>(null) }
     var sending by remember { mutableStateOf(false) }
-    var confirm by remember { mutableStateOf(false) }
+    val sendScope = client.currentSendScope(room.id)
+    var confirmation by remember(sendScope) { mutableStateOf<AndroidTextSubmission?>(null) }
+    val confirm = confirmation != null
+    val sendWarning = sendScope?.let { client.unconfirmedSend(it) }
+    var releaseWarning by remember(sendScope) { mutableStateOf<AndroidSendGate.Warning?>(null) }
     val selectionScope = client.currentDeleteScope(room.id)
     var selectedDeletes by remember(owner,room.id,selectionScope) { mutableStateOf<Set<String>>(emptySet()) }
     var deleteConfirmation by remember(owner,room.id,selectionScope) { mutableStateOf<DeleteConfirmation?>(null) }
@@ -350,12 +354,16 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
             } finally { deleting = false }
         }
     }
-    val replyVisible = reply?.let { client.canShowMessage(room.id,it) } ?: true
+    val replyVisible = reply?.let { client.canReply(room.id,it) } ?: true
     val currentSearchResults = results?.filter { client.canShowMessage(room.id,it) }
     LaunchedEffect(rows,replyVisible,currentSearchResults) {
         val existing = rows.map { it.id }.toSet()
         selectedDeletes = selectedDeletes.intersect(existing)
-        if (!replyVisible) reply = null
+        if (!replyVisible) {
+            reply?.takeUnless { it.unavailableReply }?.let { reply = AndroidSendWire.unavailableReply(it) }
+            // Never silently turn a reviewed reply into ordinary text send.
+            confirmation = null
+        }
         if (results != currentSearchResults) results = currentSearchResults
     }
     val listState = rememberLazyListState()
@@ -363,7 +371,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
     val receiptRows = rememberUpdatedState(remember(rows) { rows.associateBy { it.id } })
     val receiptViewAllowed = LocalWindowInfo.current.isWindowFocused && !client.antiRead &&
         client.stage == Stage.READY && !client.incoming && client.issue == null &&
-        !searching && query.isBlank() && results == null && !running && !sending && !confirm &&
+        !searching && query.isBlank() && results == null && !running && !sending && !confirm && releaseWarning == null &&
         showProfile == null && queue == null && !options && !emojiMenu && !recording.busy &&
         !selectionMode && deleteConfirmation == null
     val currentReceiptViewAllowed = rememberUpdatedState(receiptViewAllowed)
@@ -400,15 +408,35 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
         else if (searching) { searching = false; query = "" }
         else if (!sending) exit()
     }
-    fun send() {
-        if (sending) return
-        confirm = false; sending = true
+    fun captureSubmission(): AndroidTextSubmission? {
+        val expected = sendScope ?: return null
+        if (sending || sendWarning != null || !replyVisible || !restored || draft.isBlank() ||
+            client.currentSendScope(room.id)!=expected) return null
+        return AndroidTextSubmission(expected,draft,reply,formatted,fire,quiet)
+    }
+    fun send(submission: AndroidTextSubmission) {
+        if (sending || client.currentSendScope(room.id)!=submission.scope) return
+        // The confirmation may outlive a deletion/format or text change.
+        // Never send a different draft from the one the user reviewed.
+        if (draft!=submission.text || reply!=submission.reply || formatted!=submission.formatted ||
+            fire!=submission.fire || quiet!=submission.quiet) {
+            confirmation=null
+            client.issue="Черновик изменился. Проверьте отправку повторно."
+            return
+        }
+        confirmation=null
+        sending=true
         scope.launch {
-            if (client.send(room.id,draft,reply,formatted,fire,quiet)) {
-                if (fire != null && client.issue == null) showQueue()
-                draft = ""; reply = null; query = ""; searching = false; fire = null; quiet = false; formatted = false
-            }
-            sending = false
+            try {
+                if (client.send(submission) && client.currentSendScope(room.id)==submission.scope) {
+                    if (submission.fire != null && client.issue == null) showQueue()
+                    // A late ACK cannot erase a newly edited draft/reply.
+                    if (draft==submission.text && reply==submission.reply && formatted==submission.formatted &&
+                        fire==submission.fire && quiet==submission.quiet) {
+                        draft=""; reply=null; query=""; searching=false; fire=null; quiet=false; formatted=false
+                    }
+                }
+            } finally { sending=false }
         }
     }
     deleteConfirmation?.let { confirmation ->
@@ -428,9 +456,20 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
             },confirmButton={TextButton(onClick={deleteConfirmed(confirmation)}) { Text("Удалить",color=MaterialTheme.colorScheme.error) }},
             dismissButton={TextButton(onClick={deleteConfirmation=null}) { Text("Отмена") }})
     }
-    if (confirm) AlertDialog(onDismissRequest = { confirm = false },title = { Text("Отправить в «${room.title}»?") },
-        text = { Text((fire?.let { DateFormat.getDateTimeInstance().format(Date(it)) + " · " } ?: "") + draft.take(160)) },confirmButton = { TextButton(onClick = { send() }) { Text("Отправить") } },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text("Отмена") } })
+    confirmation?.let { reviewed ->
+        AlertDialog(onDismissRequest={confirmation=null},title={Text("Отправить в «${room.title}»?")},
+            text={Text((reviewed.fire?.let { DateFormat.getDateTimeInstance().format(Date(it)) + " · " } ?: "") + reviewed.text.take(160))},
+            confirmButton={TextButton(enabled=replyVisible && sendWarning==null,onClick={send(reviewed)}){Text("Отправить")}},
+            dismissButton={TextButton(onClick={confirmation=null}){Text("Отмена")}})
+    }
+    releaseWarning?.let { warning ->
+        AlertDialog(onDismissRequest={releaseWarning=null},title={Text("Разрешить повторную отправку?")},
+            text={Text("MAX не подтвердил прошлую отправку. Проверьте историю и отложенные: повтор может создать дубликат. Ничего не отправится автоматически.")},
+            confirmButton={TextButton(onClick={
+                releaseWarning=null
+                sendScope?.let { client.releaseUnconfirmedSend(it,warning) }
+            }){Text("Разрешить повтор")}},dismissButton={TextButton(onClick={releaseWarning=null}){Text("Отмена")}})
+    }
     showProfile?.let { route ->
         val known = client.names[route.peer] ?: room.title.takeIf { client.profileChat(route) == room.id }
         ContactProfileDialog(client,route,known,{ if (showProfile == route) showProfile = null })
@@ -527,7 +566,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
                     }
                     val width = if (selectionMode) selectionBubbleWidth else maxBubbleWidth
                     LineBubble(client,room.id,row,own,room.peer == null,clock,width,
-                        selectionMode,selectable,{selectDelete(row)}) { reply = row }
+                        selectionMode,selectable,{selectDelete(row)}) { reply = client.reviewReply(room.id,row) }
                     if (selectionMode && !own) Spacer(Modifier.weight(1f))
                 }
             }
@@ -557,10 +596,17 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
             }
         }
     } else {
-    reply?.takeIf { client.canShowMessage(room.id,it) }?.let {
+    reply?.let {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("↩ " + it.text,Modifier.weight(1f),maxLines=1,fontSize=13.sp,overflow=TextOverflow.Ellipsis)
-            IconButton(onClick = { reply = null }) { Icon(Icons.Default.Close,"Отмена ответа") }
+            Text("↩ " + if (replyVisible) it.text else "Сообщение недоступно",
+                Modifier.weight(1f),maxLines=1,fontSize=13.sp,overflow=TextOverflow.Ellipsis)
+            IconButton(onClick={reply=null;confirmation=null}) { Icon(Icons.Default.Close,"Отмена ответа") }
+        }
+    }
+    sendWarning?.let { warning ->
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            Text("Отправка не подтверждена MAX",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+            TextButton(onClick={releaseWarning=warning}) { Text("Проверил историю") }
         }
     }
     AddressCard(draft)
@@ -625,7 +671,14 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
             }
         }
         if (draft.isNotBlank()) {
-            IconButton(enabled=!sending && restored && !recording.busy,onClick={ if (fire != null || (protect && rows.isEmpty())) confirm=true else send() },
+            IconButton(enabled=!sending && restored && !recording.busy && sendScope!=null &&
+                replyVisible && sendWarning==null,onClick={
+                val submission=captureSubmission()
+                if (submission!=null) {
+                    if (submission.fire!=null || (protect && rows.isEmpty())) confirmation=submission
+                    else send(submission)
+                }
+            },
                 modifier=Modifier.size(48.dp).clip(CircleShape).background(ProMaxPalette.accent)) {
                 Icon(Icons.Default.Send,"Отправить в MAX",modifier=Modifier.size(22.dp),tint=Color.Black)
             }

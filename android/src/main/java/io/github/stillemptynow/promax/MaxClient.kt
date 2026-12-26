@@ -25,7 +25,8 @@ internal data class CallRecord(val peer:Long,val status:String,val time:Long)
 internal data class Line(val id:String,val sender:Long,val time:Long,val text:String,val quote:String?,val editable:Boolean,val spans:JSONArray,val fire:Long,
                          val confirmed:ReceiptScope? = null,
                          val strictRegularPayload:Boolean = false,
-                         val deleteProof:ReceiptScope? = null)
+                         val deleteProof:ReceiptScope? = null,
+                         val unavailableReply:Boolean = false)
 internal enum class Stage { PHONE, CODE, PASSWORD, SYNC, READY, OFFLINE }
 private fun fields(vararg pairs: Pair<String,Any>) = JSONObject().apply { pairs.forEach { put(it.first,it.second) } }
 private fun JSONArray?.objects() = if (this==null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
@@ -55,6 +56,8 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     private val deletions = AndroidDeletionLedger()
     private val historyBefore = mutableMapOf<Long,Long>()
     private var deletionRevision by mutableIntStateOf(0)
+    private val sendGate = AndroidSendGate()
+    private var sendRevision by mutableIntStateOf(0)
     private val receiptSettingsFailures = mutableSetOf<Long>()
     var antiRead by mutableStateOf(true)
         private set
@@ -154,6 +157,8 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     }
 
     private fun close() {
+        sendGate.disconnect(generation)
+        sendRevision++
         generation++
         verifiedGeneration = null
         folders?.close()
@@ -232,14 +237,19 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         }
     }
 
-    private suspend fun request(op:Int, body:JSONObject):JSONObject {
+    private suspend fun request(op:Int, body:JSONObject, onQueued:(() -> Unit)? = null):JSONObject {
         val channel = checkNotNull(socket)
         if (sequence >= 65535) { lost(channel); error("Reconnect") }
         val id = ++sequence
         val response = CompletableDeferred<JSONObject>()
         pending[id] = op to response
         try {
-            check(channel.send(MaxWire.packet(op,id,body).toByteString()))
+            val packet=MaxWire.packet(op,id,body).toByteString()
+            currentCoroutineContext().ensureActive()
+            check(channel.send(packet))
+            // OkHttp accepted the packet into the current socket queue. A
+            // subsequent timeout/disconnect is uncertain, not a local cancel.
+            onQueued?.invoke()
             return withTimeout(25000) { response.await() }
         } finally { if (pending[id]?.second === response) pending.remove(id) }
     }
@@ -314,6 +324,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
                     SessionLogoutGate.Result.ERASED -> {
                         removalPending = false
                         selected = null
+                        target.owner?.let { sendGate.forgetOwner(it); sendRevision++ }
                         loadChoices()
                     }
                     SessionLogoutGate.Result.BLOCKED_NOT_ERASED -> {
@@ -832,45 +843,100 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         return data.getJSONArray("messages").objects().mapNotNull { line(it) }.sortedBy { it.fire }
     }
 
-    suspend fun send(id:Long,text:String,reply:Line? = null,formatted:Boolean=false,fire:Long?=null,quiet:Boolean=false):Boolean {
-        if (stage != Stage.READY || !rooms.containsKey(id) || text.isBlank()) return false
-        if (reply != null && !canShowMessage(id,reply)) { issue = "Запись ответа удалена. Выберите другую."; return false }
-        val current = generation
+    private fun sendConnectionMatches(scope:ReceiptScope):Boolean =
+        offlineUi == null && stage == Stage.READY && self > 0L && scope.owner == self &&
+            scope.generation == generation && verifiedGeneration == generation && rooms.containsKey(scope.chat)
+
+    fun currentSendScope(chat:Long):ReceiptScope? =
+        ReceiptScope(self,generation,chat).takeIf { sendConnectionMatches(it) && !busy && openRoom == chat }
+
+    fun unconfirmedSend(scope:ReceiptScope):AndroidSendGate.Warning? {
+        @Suppress("UNUSED_VARIABLE") val observedRevision = sendRevision
+        return if (currentSendScope(scope.chat)==scope) sendGate.warning(scope) else null
+    }
+
+    fun releaseUnconfirmedSend(scope:ReceiptScope,warning:AndroidSendGate.Warning):Boolean {
+        if (currentSendScope(scope.chat)!=scope || !sendGate.release(scope,warning)) return false
+        sendRevision++
+        issue=null
+        return true
+    }
+
+    fun canReply(chat:Long,item:Line):Boolean {
+        val scope=currentSendScope(chat) ?: return false
+        return AndroidSendWire.replyEligible(scope,item,canShowMessage(chat,item))
+    }
+
+    fun reviewReply(chat:Long,item:Line):Line =
+        if (canReply(chat,item)) item else AndroidSendWire.unavailableReply(item)
+
+    suspend fun send(submission:AndroidTextSubmission):Boolean {
+        val scope=submission.scope
+        val id=scope.chat
+        val text=submission.text
+        val reply=submission.reply
+        val fire=submission.fire
+        if (currentSendScope(id)!=scope || text.isBlank()) return false
+        if (reply!=null && !canReply(id,reply)) { issue="Запись ответа недоступна. Выберите другую или отмените ответ."; return false }
+        if (fire != null && (fire !in 1L..MAX_MESSAGE_TIME || fire < System.currentTimeMillis()+10000)) {
+            issue="Выберите время в будущем."
+            return false
+        }
+        val content=MessageFormat.parse(text,submission.formatted)
+        val cid=-Random.nextLong(1,Long.MAX_VALUE/2)
+        val body=fields("cid" to cid,"text" to content.text,"elements" to content.spans,"attaches" to JSONArray())
+        if (fire!=null) body.put("delayedAttributes",fields("timeToFire" to fire,"notifySender" to true))
+        if (reply!=null) body.put("link",fields("type" to "REPLY","chatId" to id,"messageId" to checkNotNull(deletionMessageId(reply.id))))
+        // Recheck the immutable tap scope and target immediately before the
+        // actual UI-actor request. No suspension between validation and queue.
+        if (currentSendScope(id)!=scope || (reply!=null && !canReply(id,reply))) return false
+        val ticket=sendGate.claim(scope) ?: run {
+            issue="Предыдущая отправка ещё не подтверждена. Проверьте историю."
+            return false
+        }
+        sendRevision++
+        var confirmed=false
+        var queued=false
         return try {
-            val content = MessageFormat.parse(text,formatted)
-            val body = fields("cid" to -Random.nextLong(1,Long.MAX_VALUE/2),"text" to content.text,"elements" to content.spans,"attaches" to JSONArray())
-            if (fire != null) {
-                if (fire < System.currentTimeMillis()+10000) { issue = "Выберите время в будущем."; return false }
-                body.put("delayedAttributes",fields("timeToFire" to fire,"notifySender" to true))
+            val result=request(64,fields("chatId" to id,"message" to body,"notify" to !submission.quiet)) {
+                queued=true
+                sendGate.queued(ticket)
             }
-            if (reply != null) body.put("link",fields("type" to "REPLY","chatId" to id,"messageId" to reply.id.toLong()))
-            val result = request(64,fields("chatId" to id,"message" to body,"notify" to !quiet))
-            if (generation != current) return false
-            val row = result.optJSONObject("message") ?: result
-            val proof = if (fire == null) ReceiptScope(self, current, id).confirmed(row, result, body.getLong("cid")) else null
-            val item = line(row, proof)
-            if (row.opt("status") == "REMOVED") {
-                // Never hide another row on a contradictory/malformed SEND
-                // receipt. Reconcile only an authoritative history or event.
-                load(id)
-                issue = "Доставка не подтверждена. Проверьте историю перед повтором."
+            // A correlated receipt can settle while the same authenticated
+            // connection is open even if that conversation view was closed.
+            if (!sendConnectionMatches(scope)) return false
+            val row=AndroidSendWire.confirmedRow(scope,result,cid,fire)
+            if (row==null) {
+                if (fire==null) load(id)
+                issue=if (fire==null) "Доставка не подтверждена. Проверьте историю перед повтором."
+                    else "MAX не подтвердил точное время. Проверьте отложенные и историю перед повтором."
                 return false
             }
-            if (fire != null) {
-                if (item?.fire != fire) issue = "MAX принял запрос. Проверьте время в отложенных и историю до повтора."
-                return true
+            confirmed=true
+            if (fire==null) {
+                val item=checkNotNull(line(row,scope))
+                val eligible=AndroidDeletionWire.matchesOwnPlainSend(row,content.text,item.strictRegularPayload,
+                    scope.owner==self && scope.generation==generation,rooms[id]?.receipt?.scope==scope,
+                    reply==null && content.spans.length()==0)
+                merge(id,listOf(if (eligible) item.copy(deleteProof=scope) else item))
             }
-            if (item == null || proof == null) {
-                load(id)
-                issue = "Доставка не подтверждена. Проверьте историю перед повтором."
-                return false
-            }
-            val eligible = AndroidDeletionWire.matchesOwnPlainSend(row,content.text,item.strictRegularPayload,
-                proof.owner == self && proof.generation == generation,rooms[id]?.receipt?.scope == proof,
-                fire == null && reply == null && content.spans.length() == 0)
-            merge(id,listOf(if (eligible) item.copy(deleteProof=proof) else item))
             true
-        } catch (_:Exception) { if (generation == current) issue = "Отправка не подтверждена. Проверьте историю перед повтором."; false }
+        } catch (_:TimeoutCancellationException) {
+            if (currentSendScope(id)==scope) issue="Отправка не подтверждена. Проверьте историю перед повтором."
+            confirmed
+        } catch (e:CancellationException) {
+            throw e
+        } catch (_:Exception) {
+            if (currentSendScope(id)==scope) issue=when {
+                confirmed -> "Сообщение подтверждено MAX, но историю не удалось обновить."
+                queued -> "Отправка не подтверждена. Проверьте историю перед повтором."
+                else -> "Отправка не началась."
+            }
+            confirmed
+        } finally {
+            sendGate.finish(ticket,confirmed)
+            sendRevision++
+        }
     }
 
     private fun event(frame:MaxFrame) {
