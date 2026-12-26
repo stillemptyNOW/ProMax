@@ -60,18 +60,13 @@ struct MaxHome: View {
                     }
                 } label: { Label("Меню",systemImage:"ellipsis.circle") }
             }
-            .confirmationDialog("Удалить локальную сессию? Сначала отключите Web Push. Удалённую сессию можно завершить в MAX.",isPresented:$signOut,titleVisibility:.visible) {
-                Button("Удалить",role:.destructive) { session.clear(); search = "" }
-            }
+            .confirmLocalSessionRemoval($signOut) { session.clear(); search = "" }
         }
         .sheet(isPresented:$push) { PushSetup() }
         .sheet(isPresented:$notes) { ChatsView() }
         .alert("ProMax",isPresented:Binding(get:{ session.issue != nil },set:{ if !$0 { session.issue = nil } })) {
             Button("Закрыть") { session.issue = nil }
         } message: { Text(session.issue ?? "") }
-        .alert("Входящий звонок MAX",isPresented:$session.incoming) {
-            Button("Закрыть") {}
-        } message: { Text("Для ответа откройте приложение MAX.") }
     }
 
 }

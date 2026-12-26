@@ -16,6 +16,15 @@ struct ProMaxApp: App {
                         MaxCallLog().tabItem { Label("Звонки", systemImage: "phone.fill") }
                         Preferences().tabItem { Label("Настройки", systemImage: "gearshape.fill") }
                     }
+                    .alert(item: $session.callInbox.current) { call in
+                        let name = session.names[call.caller] ?? "MAX \(call.caller)"
+                        return Alert(title: Text("Входящий звонок MAX"), message: Text("\(name). Для ответа откройте MAX."), dismissButton: .default(Text("Закрыть")))
+                    }
+                    .task(id: session.callInbox.current?.id) {
+                        guard let id = session.callInbox.current?.id else { return }
+                        do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                        if session.callInbox.current?.id == id { session.callInbox.current = nil }
+                    }
                 } else {
                     Access()
                         .task { if session.stage == .initial { await session.authenticate() } }

@@ -1,5 +1,16 @@
 import SwiftUI
 
+extension View {
+    func confirmLocalSessionRemoval(_ shown: Binding<Bool>, onRemove: @escaping () -> Void) -> some View {
+        confirmationDialog("Удалить сессию только с этого iPhone?",isPresented:shown,titleVisibility:.visible) {
+            Button("Удалить локальную сессию",role:.destructive,action:onRemove)
+            Button("Отмена",role:.cancel) {}
+        } message: {
+            Text("Web Push и удалённая сессия MAX не отключаются. Если подписка была подключена, уведомления могут продолжить приходить. Сначала отключите Web Push в ProMax. Если вход недоступен, отключите уведомления веб-приложения в настройках iPhone. Сессию можно завершить в MAX.")
+        }
+    }
+}
+
 enum DeviceProfile: String, CaseIterable {
     case standard = "Без подмены"
     case duo = "iPhone Duo"
@@ -19,6 +30,7 @@ struct Access: View {
     @AppStorage("session.profile") private var model = DeviceProfile.standard
     @State private var input = ""
     @State private var confirm = false
+    @State private var confirmReset = false
     private var phone: Bool { session.stage == .initial }
     private var code: Bool { session.stage == .code }
     private var headline: String {
@@ -92,7 +104,10 @@ struct Access: View {
                     Text("Данные отправляются напрямую в MAX. Сессия WEB сохраняется в Связке ключей iPhone.")
                         .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
-                if !phone && !session.busy { Button("Начать заново") { input = ""; session.clear() } }
+                if !phone && !session.busy {
+                    Button("Начать заново") { confirmReset = true }
+                        .confirmLocalSessionRemoval($confirmReset) { input = ""; session.clear() }
+                }
             }.frame(maxWidth:440).padding(.horizontal,22).padding(.bottom,24).frame(maxWidth:.infinity)
         }.scrollDismissesKeyboard(.interactively)
         .background(RadialGradient(colors:[.indigo.opacity(0.19),Color(uiColor:.systemBackground)],center:.top,startRadius:5,endRadius:470).ignoresSafeArea())

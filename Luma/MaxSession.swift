@@ -10,6 +10,9 @@ struct RemoteChat: Identifiable {
     var time: Int
     var unread: Int
     var muted: Bool
+    enum Metadata: Hashable { case title, peer, muted, unread }
+    var knownMetadata: Set<Metadata> = []
+    var liveMetadata: Set<Metadata> = []
 }
 
 struct RemoteMessage: Identifiable {
@@ -70,7 +73,7 @@ enum SessionKey {
     @Published var chats: [Int: RemoteChat] = [:]
     @Published var messages: [Int: [RemoteMessage]] = [:]
     @Published var names: [Int: String] = [:]
-    @Published var incoming = false
+    @Published var callInbox = MaxCallInbox()
     @Published var calls: [MaxCall] = []
     @Published var callsIssue = false
     @Published var loadingCalls = false
@@ -103,6 +106,7 @@ enum SessionKey {
         }
         waiting.removeAll()
         loading.removeAll()
+        callInbox.current = nil
     }
 
     private func lost() {
@@ -121,6 +125,10 @@ enum SessionKey {
 
     #if DEBUG
     var fixture: ((Int, Fields?) throws -> Fields)?
+    func receiveFixture(_ frame: MaxFrame) {
+        guard fixture != nil else { return }
+        event(frame)
+    }
     #endif
 
     private func request(_ op: Int, _ data: Fields? = nil) async throws -> Fields {
@@ -249,7 +257,7 @@ enum SessionKey {
         chats = [:]; names = [:]; messages = [:]; exhausted = []
         calls = []; callsIssue = false; loadingCalls = false
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
-        account = 0; issue = nil; incoming = false; stage = .initial
+        account = 0; issue = nil; callInbox = MaxCallInbox(); stage = .initial
     }
 
     private func storeLogin(_ token:String) throws {
@@ -265,6 +273,7 @@ enum SessionKey {
         guard let profile = response["profile"] as? Fields, let me = profile["contact"] as? Fields,
               let own = me["id"] as? Int, own != 0 else { throw WireError.malformed }
         try storeLogin((response["token"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? token)
+        if account != own { callInbox = MaxCallInbox() }
         account = own
         chats = [:]; names = [:]; messages = [:]; exhausted = []
         calls = []; callsIssue = false; loadingCalls = false
@@ -305,7 +314,7 @@ enum SessionKey {
         } catch { if current == generation { callsIssue = true } }
     }
 
-    private func apply(_ data: Fields) {
+    private func apply(_ data: Fields, live: Bool = false) {
         for contact in data["contacts"] as? [Fields] ?? [] {
             guard let id = contact["id"] as? Int, let labels = contact["names"] as? [Fields],
                   let name = labels.first(where: { $0["type"] as? String == "ONEME" }) ?? labels.first else { continue }
@@ -315,10 +324,37 @@ enum SessionKey {
         for item in data["chats"] as? [Fields] ?? [] {
             guard let id = item["id"] as? Int else { continue }
             let other = (item["participants"] as? Fields)?.keys.compactMap { Int($0) }.first { $0 != account }
-            let title = [item["title"] as? String,other.flatMap { names[$0] }].compactMap { $0 }.first { !$0.isEmpty } ?? "Чат \(id)"
+            let title = [item["title"] as? String,other.flatMap { names[$0] }].compactMap { $0 }.first { !$0.isEmpty }
+            let type = item["type"] as? String
+            let unread = item["newMessages"] as? Int
+            let muted = item["muted"] as? Bool
             let last = item["lastMessage"] as? Fields
-            let entry = RemoteChat(id:id,peer:item["type"] as? String == "DIALOG" ? other : nil,title:title,preview:last?["text"] as? String ?? "",time:last?["time"] as? Int ?? 0,unread:item["newMessages"] as? Int ?? 0,muted:(item["muted"] as? Bool) ?? false)
-            if let current = chats[id], current.time > entry.time { continue }
+            var entry = RemoteChat(id:id,peer:type == "DIALOG" ? other : nil,title:title ?? "Чат \(id)",preview:last?["text"] as? String ?? "",time:last?["time"] as? Int ?? 0,unread:unread ?? 0,muted:muted ?? false)
+            if title != nil { entry.knownMetadata.insert(.title) }
+            if let type, type != "DIALOG" || other != nil { entry.knownMetadata.insert(.peer) }
+            if muted != nil { entry.knownMetadata.insert(.muted) }
+            if unread != nil { entry.knownMetadata.insert(.unread) }
+            if live { entry.liveMetadata = entry.knownMetadata }
+            if let current = chats[id] {
+                // A message timestamp is not a metadata revision. Live updates win even
+                // without a new message; stale snapshots can still fill missing fields.
+                let older = current.time > entry.time
+                var preserve = current.knownMetadata.subtracting(entry.knownMetadata)
+                if !live {
+                    preserve.formUnion(current.liveMetadata)
+                    if older { preserve.formUnion(current.knownMetadata) }
+                }
+                if preserve.contains(.title) { entry.title = current.title }
+                if preserve.contains(.peer) { entry.peer = current.peer }
+                if preserve.contains(.muted) { entry.muted = current.muted }
+                if preserve.contains(.unread) { entry.unread = current.unread }
+                entry.knownMetadata.formUnion(current.knownMetadata)
+                entry.liveMetadata.formUnion(current.liveMetadata)
+                if older {
+                    entry.time = current.time
+                    entry.preview = current.preview
+                }
+            }
             chats[id] = entry
         }
     }
@@ -332,7 +368,7 @@ enum SessionKey {
             let page = try await request(49,["chatId":id,"from":from,"backward":50,"forward":0,"getMessages":true])
             guard generation == current, let rows = page["messages"] as? [Fields] else { throw WireError.malformed }
             let batch = rows.compactMap(RemoteMessage.init)
-            if batch.count < 50 || (older && !batch.contains { $0.time < from }) { exhausted.insert(id) }
+            if rows.count < 50 || (older && !batch.contains { $0.time < from }) { exhausted.insert(id) }
             merge(batch,id)
         } catch { if current == generation { issue = "Не удалось загрузить историю." } }
     }
@@ -379,9 +415,10 @@ enum SessionKey {
         guard stage == .ready || stage == .syncing else { return }
         let data = frame.fields
         var alert = false
-        if frame.opcode == 137 && data["conversationId"] is String && data["callerId"] is Int { incoming = true; alert = true }
+        if frame.opcode == 137 { alert = callInbox.start(data) }
+        if frame.opcode == 128, let message = data["message"] as? Fields { callInbox.finish(message) }
         if frame.opcode == 131, let person = data["contact"] as? Fields { apply(["contacts":[person]]) }
-        if frame.opcode == 135, let chat = data["chat"] as? Fields { apply(["chats":[chat]]) }
+        if frame.opcode == 135, let chat = data["chat"] as? Fields { apply(["chats":[chat]],live:true) }
         if frame.opcode == 128, let id = data["chatId"] as? Int, let raw = data["message"] as? Fields, let row = RemoteMessage(raw) {
             if let fire = row.fire, fire > Int(Date().timeIntervalSince1970*1000) { return }
             if chats[id] == nil { chats[id] = RemoteChat(id:id,title:"Чат \(id)",preview:"",time:0,unread:0,muted:false) }
