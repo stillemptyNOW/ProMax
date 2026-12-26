@@ -29,7 +29,7 @@ import java.util.Date
 
 @Composable internal fun ColumnScope.MaxScreen(client:MaxClient,protect:Boolean,greet:Boolean,local:()->Unit) {
     var value by remember(client.stage) { mutableStateOf("") }
-    var selected by remember(client.self,client.stage) { mutableStateOf<Long?>(null) }
+
     var lookup by remember { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
     var forget by remember { mutableStateOf(false) }
@@ -44,9 +44,9 @@ import java.util.Date
         text = { Text("Для отзыва доступа завершите сеанс в разделе устройств MAX.") },
         confirmButton = { TextButton(onClick = { forget = false; client.clear(); lookup = ""; value = "" }) { Text("Удалить") } },
         dismissButton = { TextButton(onClick = { forget = false }) { Text("Отмена") } })
-    val room = selected?.let { client.rooms[it] }
+    val room = client.openRoom?.let { client.rooms[it] }
     if (room != null) {
-        Conversation(client,room,protect,greet) { selected = null }
+        Conversation(client,room,protect,greet) { client.openRoom = null }
         return
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -56,7 +56,7 @@ import java.util.Date
             IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert,"Меню") }
             DropdownMenu(expanded = menu,onDismissRequest = { menu = false }) {
                 DropdownMenuItem(text = { Text("Локальные заметки") },onClick = { menu = false; local() })
-                DropdownMenuItem(text = { Text(if (client.alerts) "Отключить оповещения" else "Оповещения при подключении") },onClick = {
+                if (client.stage == Stage.READY || client.alerts) DropdownMenuItem(text = { Text(if (client.alerts) "Отключить оповещения" else "Фоновое соединение и оповещения") },onClick = {
                     menu = false
                     if (client.alerts) client.changeAlerts(false)
                     else if (Build.VERSION.SDK_INT >= 33) requestAlerts.launch(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -93,7 +93,7 @@ import java.util.Date
         LazyColumn(Modifier.weight(1f)) {
             if (rooms.isEmpty()) item { Text("Чаты не найдены",color = Color.LightGray) }
             items(rooms,key = { it.id }) { row ->
-                Row(Modifier.fillMaxWidth().clickable { selected = row.id }.padding(vertical = 10.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.fillMaxWidth().clickable { client.openRoom = row.id }.padding(vertical = 10.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(Modifier.size(52.dp).background(Color(0xff5655d2),CircleShape),contentAlignment = Alignment.Center) { Text(row.title.take(1),fontWeight = FontWeight.Bold) }
                     Column(Modifier.weight(1f)) {
                         Text(row.title,fontWeight = FontWeight.Bold,maxLines = 1)

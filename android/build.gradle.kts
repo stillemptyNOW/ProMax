@@ -6,7 +6,7 @@ android {
     namespace = "io.github.stillemptynow.promax"
     compileSdk = 37
     defaultConfig {
-        applicationId = "io.github.stillemptynow.promax"
+        applicationId = "io.github.stillemptynow.promax.preview"
         minSdk = 26
         targetSdk = 37
         versionCode = 5002

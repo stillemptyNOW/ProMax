@@ -21,7 +21,8 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
-internal data class Room(val id:Long,val title:String,val preview:String,val time:Long,val muted:Boolean)
+internal data class Room(val id:Long,val title:String,val preview:String,val time:Long,val muted:Boolean,val peer:Long? = null)
+internal data class CallRecord(val peer:Long,val status:String,val time:Long)
 internal data class Line(val id:String,val sender:Long,val time:Long,val text:String)
 internal enum class Stage { PHONE, CODE, PASSWORD, SYNC, READY, OFFLINE }
 private fun fields(vararg pairs: Pair<String,Any>) = JSONObject().apply { pairs.forEach { put(it.first,it.second) } }
@@ -43,6 +44,11 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     val history = mutableStateMapOf<Long,List<Line>>()
     val exhausted = mutableStateMapOf<Long,Boolean>()
     val fetching = mutableStateMapOf<Long,Boolean>()
+    var openRoom by mutableStateOf<Long?>(null)
+    var calls by mutableStateOf<List<CallRecord>>(emptyList())
+    var callsBusy by mutableStateOf(false)
+    var callError by mutableStateOf(false)
+    private var recovery:Job? = null
     private val vault = Vault(app, "session")
     private val prefs = app.getSharedPreferences("max",0)
     private var challenge = ""
@@ -57,6 +63,17 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         private set
 
     fun changeAlerts(enabled:Boolean) {
+        val service = Intent(app,MessageService::class.java)
+        if (enabled) {
+            if (stage != Stage.READY) { issue = "Сначала войдите в MAX."; return }
+            try { app.startForegroundService(service) } catch (_:Exception) {
+                issue = "Android не разрешил фоновую синхронизацию."; return
+            }
+        } else {
+            recovery?.cancel()
+            app.stopService(service)
+            notifications.cancelAll()
+        }
         prefs.edit().putBoolean("alerts",enabled).apply()
         alerts = enabled
     }
@@ -81,10 +98,29 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         super.onCleared()
     }
 
+    fun resumeSync() {
+        if (busy) return
+        if (stage == Stage.OFFLINE && self != 0L) authenticate("")
+
+    }
+
+    private fun scheduleRetry() {
+        if (!alerts || self == 0L || recovery?.isActive == true) return
+        recovery = viewModelScope.launch {
+            var wait = 5000L
+            while (alerts && stage == Stage.OFFLINE) {
+                delay(wait)
+                if (alerts && !busy && stage == Stage.OFFLINE) authenticate("")
+                wait = minOf(wait * 2,120000L)
+            }
+        }
+    }
+
     private fun lost(ws:WebSocket) {
         if (ws !== socket) return
         close()
         stage = Stage.OFFLINE
+        scheduleRetry()
         issue = "Связь с MAX прервалась. Повторите подключение."
     }
 
@@ -146,6 +182,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         if (busy) return
         close()
         try { vault.save("{}") } catch (_:Exception) { issue = "Не удалось удалить ключ сессии."; return }
+        changeAlerts(false); openRoom = null; calls = emptyList(); callsBusy = false
         challenge = ""; self = 0; names = emptyMap(); rooms = emptyMap()
         history.clear(); exhausted.clear(); notifications.cancelAll()
         issue = null; incoming = false; stage = Stage.PHONE
@@ -188,7 +225,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
             } catch (_:Exception) {
                 if (stage == Stage.SYNC || stage == Stage.READY) stage = Stage.OFFLINE
                 issue = if (stage == Stage.CODE || stage == Stage.PASSWORD) "Не удалось подтвердить вход. Проверьте данные." else "Ошибка подключения или синхронизации MAX."
-            } finally { busy = false }
+            } finally { busy = false; if (stage == Stage.OFFLINE) scheduleRetry() }
         }
     }
 
@@ -202,6 +239,11 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         withContext(Dispatchers.IO) { vault.save(fields("token" to updated).toString()) }
         check(generation == current)
         names = emptyMap(); rooms = emptyMap(); history.clear(); exhausted.clear()
+        if (response.isNull("contacts")) {
+            val contacts = runCatching { request(8,fields("contactsSync" to 0)) }.getOrNull()
+            check(current == generation)
+            if (contacts != null) applyPage(contacts)
+        }
         applyPage(response)
         var marker = response.optLong("chatMarker")
         val seen = mutableSetOf<Long>()
@@ -213,6 +255,31 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
             marker = page.optLong("marker")
         }
         stage = Stage.READY
+        if (alerts && !notifications.areNotificationsEnabled()) changeAlerts(false)
+        else if (alerts) changeAlerts(true)
+    }
+
+    fun loadCalls() {
+        if (callsBusy || stage != Stage.READY) return
+        callsBusy = true; callError = false
+        val current = generation
+        viewModelScope.launch {
+            try {
+                val rows = request(79,JSONObject()).getJSONArray("history").objects()
+                if (generation != current) return@launch
+                calls = rows.mapNotNull { raw ->
+                    val msg = raw.optJSONObject("message") ?: return@mapNotNull null
+                    val attach = msg.optJSONArray("attaches").objects().find { it.optString("_type") == "CALL" } ?: return@mapNotNull null
+                    val sender = msg.optLong("sender")
+                    val outgoing = sender == self
+                    val peer = if (outgoing) attach.optJSONArray("contactIds")?.optLong(0) ?: 0L else sender
+                    val missed = attach.optLong("duration") == 0L || attach.optString("hangupType") in listOf("REJECTED","MISSED","CANCELED")
+                    val status = if (outgoing) { if (missed) "Отменённый" else "Исходящий" } else if (missed) "Пропущенный" else "Входящий"
+                    CallRecord(peer,status,msg.optLong("time"))
+                }
+            } catch (_:Exception) { if (current == generation) callError = true }
+            finally { if (current == generation) callsBusy = false }
+        }
     }
 
     private fun applyPage(page:JSONObject) {
@@ -231,7 +298,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
             val title = (item.opt("title") as? String)?.takeIf { it.isNotBlank() } ?: people[other]?.takeIf { it.isNotBlank() } ?: "Чат $id"
             val last = item.optJSONObject("lastMessage")
             val time = last?.optLong("time") ?: 0L
-            if ((result[id]?.time ?: 0L) <= time) result[id] = Room(id,title,last?.optString("text").orEmpty(),time,item.optBoolean("muted"))
+            if ((result[id]?.time ?: 0L) <= time) result[id] = Room(id,title,last?.optString("text").orEmpty(),time,item.optBoolean("muted"),if (item.optString("type") == "DIALOG") other else null)
         }
         rooms = result
     }
@@ -301,6 +368,6 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         val open = PendingIntent.getActivity(app,0,Intent(app,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(app,"max-events").setSmallIcon(android.R.drawable.sym_action_chat)
             .setContentTitle("ProMax").setContentText(text).setContentIntent(open).setAutoCancel(true).build()
-        try { notifications.notify(id,notification) } catch (_:SecurityException) { changeAlerts(false) }
+        try { notifications.notify("event",id,notification) } catch (_:SecurityException) { changeAlerts(false) }
     }
 }

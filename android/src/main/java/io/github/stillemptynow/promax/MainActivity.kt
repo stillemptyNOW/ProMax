@@ -4,7 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
-import androidx.activity.viewModels
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -37,7 +36,12 @@ private val accent = Color(0xffb0afff)
 private val pill = RoundedCornerShape(24.dp)
 
 class MainActivity : ComponentActivity() {
-    private val client by viewModels<MaxClient>()
+    private val client get() = (application as ProMaxApplication).session
+
+    override fun onResume() {
+        super.onResume()
+        client.resumeSync()
+    }
     private val vault by lazy { Vault(applicationContext) }
 
     override fun onCreate(state: Bundle?) {
@@ -171,6 +175,30 @@ class MainActivity : ComponentActivity() {
                             if (chats.length() == 0) TextButton(onClick = { create = true }) { Text("Создать первый чат") }
                         }
                         1,2 -> {
+                            if (client.stage == Stage.READY && tab == 1) {
+                                Text("Контакты MAX",fontWeight = FontWeight.Bold)
+                                Field(query,{ query = it },"Поиск контактов")
+                                val contacts = client.names.filter { it.key != client.self && it.value.contains(query,true) }.toList().sortedBy { it.second }
+                                val byPeer = client.rooms.values.associateBy { it.peer }
+                                contacts.forEach { (id,name) ->
+                                    val room = byPeer[id]
+                                    TextButton(enabled = room != null,onClick = { client.openRoom = room?.id; tab = 0; query = "" }) { Text(name) }
+                                }
+                            }
+                            if (client.stage == Stage.READY && tab == 2) {
+                                Text("Звонки MAX",fontWeight = FontWeight.Bold)
+                                LaunchedEffect(client.self) { client.loadCalls() }
+                                if (client.callsBusy) CircularProgressIndicator()
+                                else if (client.callError) TextButton(onClick = { client.loadCalls() }) { Text("Повторить загрузку") }
+                                else if (client.calls.isEmpty()) Text("Нет звонков")
+                                client.calls.forEach { item ->
+                                    Column(Modifier.fillMaxWidth().background(panel,pill).padding(14.dp)) {
+                                        Text(client.names[item.peer] ?: if (item.peer == 0L) "Групповой звонок" else "MAX " + item.peer,fontWeight = FontWeight.Bold)
+                                        Text(item.status+" · "+java.text.DateFormat.getDateTimeInstance(3,3).format(java.util.Date(item.time)),color = Color.LightGray,fontSize = 13.sp)
+                                    }
+                                }
+                            }
+                            Text("Системный телефон",fontWeight = FontWeight.Bold)
                             Field(number,{ number = it.filter { ch -> ch in "0123456789+" }.take(16) },"Номер телефона")
                             val valid = number.matches(Regex("[+]?[0-9]{3,15}"))
                             Button(enabled = valid, onClick = { if (root.optBoolean("protect",true)) call = number else open("tel:$number",Intent.ACTION_DIAL) }) { Text("Позвонить") }
@@ -202,7 +230,7 @@ class MainActivity : ComponentActivity() {
             if (chat.isEmpty()) {
                 Row(Modifier.fillMaxWidth().background(panel,CircleShape).padding(5.dp)) {
                     tabs.forEachIndexed { index, label ->
-                        Column(Modifier.weight(1f).background(if (tab==index) Color(0xff363641) else Color.Transparent,CircleShape).clickable { tab = index; local = false; query = "" }.padding(vertical = 8.dp),horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(Modifier.weight(1f).background(if (tab==index) Color(0xff363641) else Color.Transparent,CircleShape).clickable { tab = index; local = false; query = ""; client.openRoom = null }.padding(vertical = 8.dp),horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(symbols[index],null,tint = if (index==tab) accent else Color.White)
                             Text(label,fontSize = 11.sp,maxLines = 1)
                         }
