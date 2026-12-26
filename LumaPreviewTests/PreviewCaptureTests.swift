@@ -38,15 +38,17 @@ final class PreviewCaptureTests: XCTestCase {
         guard !bounds.isNull && !bounds.isEmpty else { return .zero }
         let nav = app.navigationBars.firstMatch
         let search = app.searchFields.firstMatch
-        let send = app.buttons["Отправить в MAX"].firstMatch
+        let input = app.descendants(matching:.any).matching(identifier:"composer-input").firstMatch
         var top = bounds.minY + 8
         var bottom = bounds.maxY - 8
         if nav.exists && nav.frame.intersects(bounds) { top = max(top,nav.frame.maxY+8) }
         if search.exists && search.frame.intersects(bounds) && search.frame.minY < bounds.minY+100 {
             top = max(top,search.frame.maxY+8)
         }
-        if send.exists && send.frame.intersects(bounds) && send.frame.midY > bounds.midY {
-            bottom = min(bottom,send.frame.minY-8)
+        // The empty composer exposes mic/video rather than a send button.
+        // Measure the actual input, not a control absent in empty drafts.
+        if input.exists && input.frame.intersects(bounds) && input.frame.midY > bounds.midY {
+            bottom = min(bottom,input.frame.minY-8)
         }
         return CGRect(x:bounds.minX+2,y:top,width:max(0,bounds.width-4),height:max(0,bottom-top))
     }
@@ -54,7 +56,7 @@ final class PreviewCaptureTests: XCTestCase {
     @MainActor private func revealOlder(_ title:String,cardID:String? = nil,on app:XCUIApplication) {
         let target = cardID.map { app.descendants(matching:.any).matching(identifier:$0).firstMatch }
             ?? app.staticTexts[title].firstMatch
-        let scroll = app.scrollViews.firstMatch
+        let scroll = app.scrollViews.matching(identifier:"conversation-scroll").firstMatch
         wait(scroll)
         var previousMid:CGFloat?
         for _ in 0..<12 {
@@ -83,15 +85,15 @@ final class PreviewCaptureTests: XCTestCase {
 
     @MainActor func testRichMediaConversation() {
         let app = launch("chats")
-        let rich = row(app, "Саша · медиа (демо)")
+        let rich = row(app, "Саша")
         wait(rich)
         rich.tap()
-        waitForConversation("Саша · медиа (демо)",on:app)
+        waitForConversation("Саша",on:app)
         revealOlder("E2EE · запрос согласия",cardID:"rich-card-consent",on:app)
         capture("10-RichChat-Consent")
         revealOlder("Пропущенный звонок · макет",cardID:"rich-card-missedCall",on:app)
         capture("11-RichChat-MissedCall")
-        revealOlder("example.invalid",on:app)
+        revealOlder("example.invalid",cardID:"rich-card-link",on:app)
         capture("12-RichChat-Link")
         revealOlder("Файл · макет",cardID:"rich-card-file",on:app)
         capture("13-RichChat-File")
@@ -107,7 +109,7 @@ final class PreviewCaptureTests: XCTestCase {
 
     @MainActor func testArchiveMock() {
         let app = launch("chats")
-        let archive = row(app,"Архив чатов · макет")
+        let archive = row(app,"Архив чатов")
         wait(archive)
         archive.tap()
         wait(app.navigationBars["Архив чатов"])
@@ -120,20 +122,46 @@ final class PreviewCaptureTests: XCTestCase {
         let tab = app.tabBars.buttons["Контакты"]
         wait(tab)
         tab.tap()
-        let person = row(app,"Саша (демо)")
+        let person = row(app,"Саша")
         wait(person)
         person.tap()
-        wait(app.staticTexts["Аватар и история · макет"])
+        wait(app.staticTexts["Тестовая сцена"])
         wait(app.staticTexts["Дата регистрации"])
         capture("19-ContactProfile")
+        let tabBar = app.tabBars.firstMatch
+        if tabBar.exists { XCTAssertFalse(tabBar.isHittable,"Pushed profile must not overlap the tab bar") }
         let hero = app.descendants(matching:.any).matching(identifier:"profile-hero-toggle").firstMatch
         wait(hero)
         hero.tap()
         let expanded = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@", "Развёрнуто"),object:hero)
         XCTAssertEqual(XCTWaiter.wait(for:[expanded],timeout:5),.completed)
-        hero.tap()
+        let expandedWidth = app.frame.width * 0.82
+        let geometry = XCTNSPredicateExpectation(predicate:NSPredicate { object,_ in
+            guard let element = object as? XCUIElement else { return false }
+            return element.frame.width > expandedWidth && element.frame.height > 180
+        },object:hero)
+        XCTAssertEqual(XCTWaiter.wait(for:[geometry],timeout:5),.completed)
+        capture("21-ContactProfileExpanded")
+        // The lower edge intentionally overlaps the details; tap the visible
+        // upper cover, not the overlapped center of the button's frame.
+        hero.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.2)).tap()
         let compact = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@", "Свёрнуто"),object:hero)
         XCTAssertEqual(XCTWaiter.wait(for:[compact],timeout:5),.completed)
+        let compactWidth = app.frame.width * 0.55
+        let compactGeometry = XCTNSPredicateExpectation(predicate:NSPredicate { object,_ in
+            guard let element = object as? XCUIElement else { return false }
+            return element.frame.width < compactWidth
+        },object:hero)
+        XCTAssertEqual(XCTWaiter.wait(for:[compactGeometry],timeout:5),.completed)
+        let scroll = app.scrollViews.matching(identifier:"profile-scroll").firstMatch
+        wait(scroll)
+        let start = scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.83))
+        let end = scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.24))
+        start.press(forDuration:0.08,thenDragTo:end)
+        let title = app.descendants(matching:.any).matching(identifier:"profile-collapsed-title").firstMatch
+        wait(title)
+        capture("22-ContactProfileCollapsed")
+        XCTAssertTrue(title.isHittable)
     }
 
     @MainActor func testCallHistory() {
@@ -154,19 +182,48 @@ final class PreviewCaptureTests: XCTestCase {
 
     @MainActor func testChatListAndConversation() {
         let app = launch("chats")
-        let alice = row(app, "Алиса (демо)")
+        let alice = row(app, "Алиса")
         wait(alice)
         capture("02-ChatList")
         alice.tap()
-        waitForConversation("Алиса (демо)",on:app)
-        wait(app.staticTexts["Все сообщения здесь вымышленные."].firstMatch)
-        wait(app.staticTexts["До встречи!"].firstMatch)
+        waitForConversation("Алиса",on:app)
+        let last = app.descendants(matching:.any).matching(identifier:"message-115").firstMatch
+        wait(last)
         capture("03-Conversation")
+        let header = app.descendants(matching:.any).matching(identifier:"conversation-header-title").firstMatch
+        XCTAssertLessThan(abs(header.frame.midX-app.frame.midX),18,"Conversation title should be centered")
+        let chatTab = app.tabBars.firstMatch
+        if chatTab.exists { XCTAssertFalse(chatTab.isHittable,"Conversation must not overlap the tab bar") }
+        wait(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "Прочитано собеседником")).firstMatch)
+        wait(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "Отправлено, подтверждено MAX")).firstMatch)
         let contact = app.descendants(matching:.any).matching(identifier:"conversation-contact-profile").firstMatch
         wait(contact)
+        XCTAssertLessThan(contact.frame.width,60,"Avatar toolbar label must not become a wide double capsule")
+        XCTAssertLessThan(abs(contact.frame.height-contact.frame.width),16)
+        XCTAssertTrue(contact.label.contains("Профиль пользователя"))
         contact.tap()
         wait(app.descendants(matching:.any).matching(identifier:"profile-contact-name").firstMatch)
         wait(app.staticTexts["Дата регистрации"])
+    }
+
+    @MainActor func testComposerKeyboardKeepsControlsVisible() {
+        let app = launch("chats")
+        let alice = row(app,"Алиса")
+        wait(alice)
+        alice.tap()
+        waitForConversation("Алиса",on:app)
+        let input = app.descendants(matching:.any).matching(identifier:"composer-input").firstMatch
+        wait(input)
+        input.tap()
+        input.typeText("Уже почти на месте")
+        let send = app.descendants(matching:.any).matching(identifier:"composer-send").firstMatch
+        wait(send)
+        let keyboard = app.keyboards.firstMatch
+        wait(keyboard)
+        capture("23-ComposerKeyboard")
+        XCTAssertTrue(send.isHittable)
+        XCTAssertLessThanOrEqual(send.frame.maxY,keyboard.frame.minY+6)
+        // Do not send: this is a fixture-only typing and safe-area check.
     }
 
     @MainActor func testIncomingCall() {
@@ -195,7 +252,7 @@ final class PreviewCaptureTests: XCTestCase {
         wait(tab)
         tab.tap()
         wait(app.navigationBars["Контакты"])
-        wait(row(app, "Алиса (демо)"))
+        wait(row(app, "Алиса"))
         capture("07-Contacts")
     }
 
@@ -211,7 +268,7 @@ final class PreviewCaptureTests: XCTestCase {
         capture("08-Settings")
         profile.tap()
         wait(app.navigationBars["Мой профиль MAX"])
-        wait(app.staticTexts["Демо Пользователь"])
+        wait(app.staticTexts["Алекс"])
         wait(app.staticTexts["Дата регистрации"])
         XCTAssertFalse(app.staticTexts["Локальная подпись"].exists)
         XCTAssertFalse(app.staticTexts["Имя пользователя"].exists)

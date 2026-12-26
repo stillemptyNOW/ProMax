@@ -26,9 +26,9 @@ enum RichScreenshotDemo {
 
     static func kind(_ chat: Int) -> String? {
         switch chat {
-        case 41,43,45: return "Личный чат · демо"
-        case 42,44: return "Группа · демо"
-        case 46: return "Канал · демо"
+        case 41,43,45: return "Личный чат"
+        case 42,44: return "Группа"
+        case 46: return "Канал"
         default: return nil
         }
     }
@@ -51,39 +51,38 @@ private struct DemoMountain: Shape {
     }
 }
 
-// Original procedural illustration, not a downloaded photograph.
+// Original procedural landscape, not a real or downloaded person/photo.
+// One simple composition can fill either the photo or round-video mask.
 private struct DemoLandscape: View {
-    var video = false
     var body: some View {
-        ZStack {
-            LinearGradient(colors: [Color(red:0.19,green:0.23,blue:0.52),Color(red:0.95,green:0.46,blue:0.29)], startPoint: .top, endPoint: .bottom)
-            Circle().fill(Color(red:1,green:0.75,blue:0.39)).frame(width: 45, height: 45).offset(x: 55, y: -16)
-            DemoMountain(second:true).fill(Color(red:0.24,green:0.27,blue:0.40))
-            DemoMountain(second:false).fill(Color(red:0.08,green:0.14,blue:0.23))
-            if video {
-                Image(systemName:"play.circle.fill").font(.system(size:44)).foregroundStyle(.white.opacity(0.9))
+        GeometryReader { g in
+            ZStack {
+                LinearGradient(colors:[Color(red:0.14,green:0.23,blue:0.35),
+                                       Color(red:0.64,green:0.57,blue:0.52),
+                                       Color(red:0.32,green:0.42,blue:0.48)],startPoint:.top,endPoint:.bottom)
+                Circle().fill(Color(red:0.95,green:0.80,blue:0.64))
+                    .frame(width:g.size.width*0.16,height:g.size.width*0.16)
+                    .offset(x:g.size.width*0.24,y:-g.size.height*0.20)
+                DemoMountain(second:true).fill(Color(red:0.24,green:0.36,blue:0.41))
+                DemoMountain(second:false).fill(Color(red:0.09,green:0.20,blue:0.24))
+                VStack {
+                    Spacer()
+                    LinearGradient(colors:[Color(red:0.31,green:0.44,blue:0.48).opacity(0.58),
+                                           Color(red:0.05,green:0.15,blue:0.19)],
+                                   startPoint:.top,endPoint:.bottom)
+                        .frame(height:g.size.height*0.26)
+                }
             }
         }
-        .frame(height: 106)
-        .clipShape(RoundedRectangle(cornerRadius:12))
-        .accessibilityLabel("Синтетическая иллюстрация гор")
+        .accessibilityLabel("Иллюстрация гор и озера")
     }
 }
 
+// These are DEBUG-only media design scenes. A single fixture header labels
+// the conversation; do not repeat demo captions or draw fake transport state.
 struct RichDemoMediaCard: View {
     let kind: RichScreenshotDemo.Media
-    private var title: String {
-        switch kind {
-        case .photo: return "Фото · макет"
-        case .voice: return "Голосовое · макет"
-        case .sticker: return "Стикер · макет"
-        case .video: return "Видео · макет"
-        case .file: return "Файл · макет"
-        case .missedCall: return "Пропущенный звонок · макет"
-        case .consent: return "E2EE · запрос согласия"
-        }
-    }
-
+    let width: CGFloat
     private var captureIdentifier: String {
         switch kind {
         case .photo: return "rich-card-photo"
@@ -97,81 +96,99 @@ struct RichDemoMediaCard: View {
     }
 
     var body: some View {
-        VStack(alignment:.leading,spacing:7) {
-            Text(title).font(.caption.bold())
+        Group {
             switch kind {
-            case .photo:
-                DemoLandscape()
-                Text("Синтетическая иллюстрация").font(.caption2)
-            case .voice:
-                HStack(spacing:7) {
-                    Image(systemName:"play.circle.fill").font(.system(size:29))
-                    HStack(spacing:3) {
-                        ForEach(0..<24,id:\.self) { i in
-                            Capsule().fill(Color.primary.opacity(i < 7 ? 0.9 : 0.45))
-                                .frame(width:3,height:CGFloat(6 + ((i*11+5)%27)))
-                        }
-                    }
-                    Text("0:12").font(.caption.monospacedDigit())
-                }
-                Text("Воспроизведение не подключено").font(.caption2)
-            case .sticker:
-                Text("🦊").font(.system(size:62))
-            case .video:
-                DemoLandscape(video:true)
-                HStack { Text("0:24"); Spacer(); Text("Воспроизведение не подключено") }.font(.caption2)
-            case .file:
-                HStack {
-                    Image(systemName:"doc.fill").font(.system(size:33))
-                    VStack(alignment:.leading,spacing:3) {
-                        Text("Список_дел_демо.pdf").font(.subheadline.bold()).lineLimit(1)
-                        Text("PDF · 128 КБ · без загрузки").font(.caption2)
-                    }
-                }
+            case .photo: photo
+            case .voice: voice
+            case .sticker: Text("🦊").font(.system(size:72)).padding(3).accessibilityLabel("Стикер лисы")
+            case .video: roundVideo
+            case .file: file
             case .missedCall:
-                Label("Пропущен аудиозвонок",systemImage:"phone.down.fill").foregroundStyle(.red)
-            case .consent:
-                Label("Шифрование не установлено",systemImage:"lock.open").font(.headline)
-                Text("Для защищённого чата потребуется согласие обеих сторон и проверка ключей. Это макет, а не защищённая сессия.").font(.caption)
-                HStack {
-                    Button("Отклонить") {}.buttonStyle(.bordered)
-                    Button("Принять") {}.buttonStyle(.borderedProminent)
-                }.disabled(true)
+                Label("Пропущенный звонок",systemImage:"phone.down.fill")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(.red)
+                    .padding(.vertical,4)
+            case .consent: consent
             }
         }
-        .frame(maxWidth:255,alignment:.leading)
-        .padding(9)
-        .background(Color.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:12))
-        // Preserve the label's children while giving capture tests the bounds
-        // of the entire synthetic card, not merely its title.
         .accessibilityElement(children:.contain)
         .accessibilityIdentifier(captureIdentifier)
     }
-}
 
-struct RichDemoContactHeader: View {
-    var body: some View {
-        VStack(spacing:10) {
-            ZStack {
-                Circle().stroke(AngularGradient(colors:[.pink,.indigo,.cyan,.pink],center:.center),lineWidth:3)
-                    .frame(width:106,height:106)
-                Circle().fill(LinearGradient(colors:[.indigo,.purple],startPoint:.topLeading,endPoint:.bottomTrailing))
-                    .frame(width:94,height:94)
-                Text("С").font(.system(size:48,weight:.semibold,design:.rounded)).foregroundStyle(.white)
-            }.accessibilityLabel("Демо аватар, кольцо истории (макет)")
-            Text("Аватар и история · макет").font(.caption).foregroundStyle(.orange)
-        }.frame(maxWidth:.infinity)
+    private var photo: some View {
+        let w = min(224,width)
+        return DemoLandscape().frame(width:w,height:w*0.66)
+            .clipShape(RoundedRectangle(cornerRadius:10,style:.continuous))
+    }
+
+    private var voice: some View {
+        HStack(spacing:9) {
+            Image(systemName:"play.fill").font(.system(size:16,weight:.semibold))
+                .foregroundStyle(Color.black).frame(width:36,height:36).background(Color.white,in:Circle())
+            VStack(alignment:.leading,spacing:4) {
+                Canvas { context,size in
+                    let count = 43
+                    let step = size.width/CGFloat(count)
+                    for i in 0..<count {
+                        let sample = CGFloat(3 + ((i*17+i*i*3)%23))
+                        let h = min(size.height,max(2,sample))
+                        let bar = CGRect(x:CGFloat(i)*step,y:(size.height-h)/2,width:max(1,step-1.6),height:h)
+                        context.fill(Path(roundedRect:bar,cornerRadius:1.5),with:.color(.white.opacity(0.76)))
+                    }
+                }.frame(width:min(146,max(45,width-48)),height:27).accessibilityHidden(true)
+                Text("0:12").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityLabel("Голосовое сообщение, 12 секунд, воспроизведение недоступно")
+    }
+
+    private var roundVideo: some View {
+        let diameter = min(174,width)
+        return ZStack {
+            DemoLandscape().clipShape(Circle())
+            Image(systemName:"play.fill").font(.system(size:24,weight:.semibold))
+                .foregroundStyle(.white).frame(width:44,height:44).background(.black.opacity(0.56),in:Circle())
+            VStack {
+                Spacer()
+                Text("0:24").font(.caption2.monospacedDigit()).foregroundStyle(.white)
+                    .padding(.horizontal,7).padding(.vertical,4).background(.black.opacity(0.60),in:Capsule())
+                    .padding(.bottom,10)
+            }
+        }.frame(width:diameter,height:diameter).clipShape(Circle())
+            .overlay { Circle().strokeBorder(.white.opacity(0.22),lineWidth:0.8) }
+            .accessibilityLabel("Видеокружок, 24 секунды, воспроизведение недоступно")
+    }
+
+    private var file: some View {
+        HStack(spacing:9) {
+            Image(systemName:"doc.fill").font(.system(size:19,weight:.medium))
+                .foregroundStyle(Color.black).frame(width:36,height:36).background(Color.white,in:Circle())
+            VStack(alignment:.leading,spacing:3) {
+                Text("Планы_на_неделю.pdf").font(.subheadline.weight(.semibold))
+                    .lineLimit(1).truncationMode(.middle)
+                Text("PDF · 128 КБ").font(.caption2).foregroundStyle(.secondary)
+            }
+        }.padding(.vertical,3)
+            .accessibilityLabel("Планы на неделю, PDF, 128 КБ, загрузка недоступна")
+    }
+
+    private var consent: some View {
+        VStack(alignment:.leading,spacing:7) {
+            Label("Запрос E2EE",systemImage:"lock.open").font(.subheadline.weight(.semibold))
+            Text("Шифрование не установлено.").font(.caption).foregroundStyle(.secondary)
+            HStack(spacing:8) {
+                Button("Отклонить") {}.buttonStyle(.bordered)
+                Button("Принять") {}.buttonStyle(.bordered)
+            }.disabled(true).font(.caption)
+        }.padding(.vertical,3)
     }
 }
 
 struct RichDemoContactDetails: View {
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
-            LabeledContent("О себе",value:"Люблю музыку и путешествия (демо)")
+            LabeledContent("О себе",value:"Люблю музыку и путешествия")
             LabeledContent("Номер",value:"+0 000 000-00-00")
-            Text("Все данные синтетические. Аватар, история, био и номер — макет.")
-                .font(.caption2).foregroundStyle(.secondary)
-        }
+        }.font(.subheadline)
     }
 }
 
@@ -179,21 +196,21 @@ struct RichDemoArchive: View {
     var body: some View {
         List {
             Section {
-                Label("Архив чатов · макет",systemImage:"archivebox").proMaxRow()
-                Text("Это демонстрация интерфейса. Архивирование чатов MAX ещё не подключено.")
+                Label("Архив чатов",systemImage:"archivebox").proMaxRow()
+                Text("Архивирование чатов MAX ещё не подключено.")
                     .font(.footnote).foregroundStyle(.secondary).proMaxRow()
             }
-            Section("Синтетические записи") {
-                row("Старые проекты","Группа · демо","Проект завершён","person.2.fill")
-                row("Планы на лето","Личный чат · демо","До встречи!","person.fill")
-                row("Объявления","Канал · демо","Последний пост","megaphone.fill")
+            Section("Тестовая сцена") {
+                row("Старые проекты","Группа","Проект завершён","person.2.fill")
+                row("Планы на лето","Личный чат","До встречи!","person.fill")
+                row("Объявления","Канал","Последний пост","megaphone.fill")
             }
         }.proMaxList().proMaxBars().navigationTitle("Архив чатов")
     }
     private func row(_ title: String,_ type: String,_ message: String,_ symbol: String) -> some View {
         HStack(spacing:12) {
-            Image(systemName:symbol).foregroundStyle(.indigo).frame(width:46,height:46)
-                .background(.indigo.opacity(0.15),in:Circle())
+            Image(systemName:symbol).foregroundStyle(Color.primary).frame(width:40,height:40)
+                .background(Color.primary.opacity(0.08),in:Circle())
             VStack(alignment:.leading,spacing:4) {
                 Text(title).font(.headline)
                 Text(type).font(.caption)

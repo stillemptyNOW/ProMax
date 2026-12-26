@@ -71,25 +71,36 @@ enum ScreenshotFixture {
     }()
 
     private static let time = 1767268800000
+    // Fictional, everyday messages; enough history to exercise the intrinsic
+    // bubble layout, grouped tails, quote author and both server receipt states.
     private static let rows: [Fields] = [
-        ["id":101,"time":time,"sender":2,"text":"Привет! Это демонстрационный чат."],
-        ["id":102,"time":time+60000,"sender":1,"text":"Проверяем новый интерфейс ProMax."],
-        ["id":103,"time":time+120000,"sender":2,"text":"Все сообщения здесь вымышленные."],
-        ["id":104,"time":time+180000,"sender":1,"text":"Скриншот сделан на симуляторе iPhone.",
-         "link":["message":["text":"Все сообщения здесь вымышленные."] as Fields] as Fields],
-        ["id":105,"time":time+240000,"sender":2,"text":"Готово!"],
-        ["id":106,"time":time+250000,"sender":2,"text":"До встречи!"]
+        ["id":101,"time":time,"sender":2,"text":"Привет! Ты уже вышел?"],
+        ["id":102,"time":time+30000,"sender":1,"text":"Привет :)"],
+        ["id":103,"time":time+40000,"sender":1,"text":"Да, еду"],
+        ["id":104,"time":time+60000,"sender":2,"text":"Не спеши"],
+        ["id":105,"time":time+70000,"sender":2,"text":"Я как раз чай поставила"],
+        ["id":106,"time":time+100000,"sender":1,"text":"По дороге заберу заказ"],
+        ["id":107,"time":time+140000,"sender":2,"text":"Хорошо"],
+        ["id":108,"time":time+160000,"sender":2,"text":"Напиши, когда будешь рядом"],
+        ["id":109,"time":time+200000,"sender":1,"text":"Буду минут через пять",
+         "link":["type":"REPLY","chatId":41,"message":["id":108,"sender":2,"text":"Напиши, когда будешь рядом"] as Fields] as Fields],
+        ["id":110,"time":time+235000,"sender":2,"text":"Окей"],
+        ["id":111,"time":time+280000,"sender":1,"text":"Я уже возле дома"],
+        ["id":112,"time":time+320000,"sender":2,"text":"Сейчас выйду"],
+        ["id":113,"time":time+330000,"sender":2,"text":"Подожди у входа"],
+        ["id":114,"time":time+350000,"sender":1,"text":"Хорошо, жду"],
+        ["id":115,"time":time+380000,"sender":1,"text":"До встречи!"]
     ]
 
     private static let richRows: [Fields] = [
-        ["id":201,"time":time,"sender":4,"text":"Демо фото"],
-        ["id":202,"time":time+60000,"sender":1,"text":"Демо голосовое сообщение"],
-        ["id":203,"time":time+120000,"sender":4,"text":"Демо стикер"],
-        ["id":204,"time":time+180000,"sender":1,"text":"Демо видео"],
-        ["id":205,"time":time+240000,"sender":4,"text":"Демо документ"],
+        ["id":201,"time":time,"sender":4,"text":"Как тебе этот вид?"],
+        ["id":202,"time":time+60000,"sender":1,"text":""],
+        ["id":203,"time":time+120000,"sender":4,"text":""],
+        ["id":204,"time":time+180000,"sender":1,"text":""],
+        ["id":205,"time":time+240000,"sender":4,"text":"Планы на неделю.pdf"],
         ["id":206,"time":time+300000,"sender":1,"text":"https://example.invalid/demo"],
-        ["id":207,"time":time+360000,"sender":4,"text":"Демо события звонка"],
-        ["id":208,"time":time+420000,"sender":4,"text":"Предложение защиты (демо)"]
+        ["id":207,"time":time+360000,"sender":4,"text":"Пропущенный звонок"],
+        ["id":208,"time":time+420000,"sender":4,"text":"Запрос E2EE"]
     ]
 
     private static func response(_ op: Int, _ data: Fields?) throws -> Fields {
@@ -98,29 +109,29 @@ enum ScreenshotFixture {
         case 18: return ["tokenAttrs":["LOGIN":["token":"preview-only"]]]
         case 19:
             let contacts: [Fields] = [
-                ["id":1, "names":[["type":"ONEME","name":"Демо Пользователь"] as Fields]],
-                ["id":2, "names":[["type":"ONEME","name":"Алиса (демо)"] as Fields]],
-                ["id":3, "names":[["type":"ONEME","name":"Миша (демо)"] as Fields]],
-                ["id":4, "names":[["type":"ONEME","name":"Саша (демо)"] as Fields]]
+                ["id":1, "names":[["type":"ONEME","name":"Алекс"] as Fields]],
+                ["id":2, "names":[["type":"ONEME","name":"Алиса"] as Fields]],
+                ["id":3, "names":[["type":"ONEME","name":"Миша"] as Fields]],
+                ["id":4, "names":[["type":"ONEME","name":"Саша"] as Fields]]
             ]
             let chats: [Fields] = [
-                ["id":41,"type":"DIALOG","participants":["1":true,"2":true] as Fields,
-                 "lastMessage":["text":"До встречи!","time":time+250000] as Fields,"newMessages":2],
-                ["id":42,"title":"Команда (демо)","type":"CHAT",
+                ["id":41,"type":"DIALOG","participants":["1":time+380000,"2":time+300000] as Fields,
+                 "lastMessage":["text":"До встречи!","time":time+380000] as Fields,"newMessages":2],
+                ["id":42,"title":"Команда","type":"CHAT",
                  "lastMessage":["text":"Встреча в пятницу","time":time+60000] as Fields,"newMessages":4,"muted":true],
                 ["id":43,"type":"DIALOG","participants":["1":true,"3":true] as Fields,
                  "lastMessage":["text":"Спасибо за помощь!","time":time] as Fields],
-                ["id":44,"title":"Заметки (демо)","type":"CHAT",
+                ["id":44,"title":"Заметки","type":"CHAT",
                  "lastMessage":["text":"Список дел на неделю","time":time-60000] as Fields],
-                ["id":45,"title":"Саша · медиа (демо)","type":"DIALOG","participants":["1":true,"4":true] as Fields,
-                 "lastMessage":["text":"Предложение защиты (демо)","time":time+420000] as Fields,"newMessages":1],
-                ["id":46,"title":"Новости (демо)","type":"CHANNEL",
+                ["id":45,"title":"Саша","type":"DIALOG","participants":["1":time+420000,"4":time+210000] as Fields,
+                 "lastMessage":["text":"Запрос E2EE","time":time+420000] as Fields,"newMessages":1],
+                ["id":46,"title":"Новости","type":"CHANNEL",
                  "lastMessage":["text":"Новый пост","time":time+120000] as Fields,"newMessages":6]
             ]
             return ["profile":["contact":["id":1]],"contacts":contacts,"chats":chats]
         case 32:
             guard let ids = data?["contactIds"] as? [Int], ids.count == 1, let id = ids.first else { throw WireError.malformed }
-            let names = [1:"Демо Пользователь",2:"Алиса (демо)",3:"Миша (демо)",4:"Саша (демо)"]
+            let names = [1:"Алекс",2:"Алиса",3:"Миша",4:"Саша"]
             guard let name = names[id] else { return ["contacts":[Fields]()] }
             return ["contacts":[["id":id,"registrationTime":1750000000000,
                                  "names":[["type":"ONEME","name":name] as Fields]] as Fields]]

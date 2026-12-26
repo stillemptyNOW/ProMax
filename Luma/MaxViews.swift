@@ -23,7 +23,9 @@ struct MaxHome: View {
                     List {
                         #if DEBUG && targetEnvironment(simulator)
                         if ScreenshotFixture.active && search.isEmpty {
-                            NavigationLink { RichDemoArchive() } label: { Label("Архив чатов · макет",systemImage:"archivebox") }
+                            Text("Тестовая сцена").font(.caption2).foregroundStyle(.secondary)
+                                .listRowSeparator(.hidden).proMaxRow()
+                            NavigationLink { RichDemoArchive() } label: { Label("Архив чатов",systemImage:"archivebox") }
                                 .proMaxRow()
                         }
                         #endif
@@ -33,9 +35,9 @@ struct MaxHome: View {
                         ForEach(list) { chat in
                         NavigationLink { MaxConversation(chat:chat) } label: {
                             HStack(spacing:12) {
-                                Text(String(chat.title.prefix(1))).font(.title2.bold()).frame(width:52,height:52).background(.indigo.gradient,in:Circle()).foregroundStyle(.white)
-                                VStack(alignment:.leading,spacing:4) {
-                                    Text(chat.title).font(.headline).lineLimit(1)
+                                ContactInitialAvatar(name:chat.title,size:44)
+                                VStack(alignment:.leading,spacing:3) {
+                                    Text(chat.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                                     #if DEBUG && targetEnvironment(simulator)
                                     if ScreenshotFixture.active, let kind = RichScreenshotDemo.kind(chat.id) {
                                         Text(kind).font(.caption2).foregroundStyle(.secondary)
@@ -58,6 +60,7 @@ struct MaxHome: View {
                 }
             }
             .navigationTitle(session.stage == .ready ? "Чаты" : "")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 Menu {
                     Button("Локальные заметки") { notes = true }
@@ -85,52 +88,75 @@ struct MaxHome: View {
 
 }
 
+// A fallback is derived only from actual displayed letters, never from
+// punctuation (e.g. "Алиса (…)" must not become "А(").
+enum ContactDisplayInitials {
+    static func make(_ name:String) -> String {
+        let letters = name.split(whereSeparator:{ $0.isWhitespace }).compactMap { word -> Character? in
+            guard let first = word.first, first.isLetter else { return nil }
+            return first
+        }
+        let value = letters.prefix(2).map { String($0) }.joined().uppercased()
+        return String(value.prefix(2))
+    }
+}
+
+private struct ContactInitialAvatar: View {
+    @Environment(\.proMaxAppearance) private var appearance
+    let name:String
+    let size:CGFloat
+    private var initials:String { ContactDisplayInitials.make(name) }
+    var body: some View {
+        ZStack {
+            Circle().fill(appearance == .oled ? Color(white:0.11) : Color(uiColor:.tertiarySystemFill))
+            if initials.isEmpty { Image(systemName:"person.fill").font(.system(size:size*0.40,weight:.medium)) }
+            else { Text(initials).font(.system(size:size*0.40,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.7) }
+        }
+        .foregroundStyle(Color.primary).frame(width:size,height:size).accessibilityHidden(true)
+    }
+}
+
 private struct ConversationHeaderTitle: View {
+    @Environment(\.proMaxAppearance) private var appearance
     let name: String
     var body: some View {
-        // Presence is not available in the parsed MAX model. Do not invent a
-        // status line from message dates or local UI activity.
-        Text(name).font(.headline.weight(.semibold))
-            .lineLimit(1).truncationMode(.tail).minimumScaleFactor(0.75)
-            .padding(.horizontal,14).padding(.vertical,7)
-            .chatGlass()
-            .accessibilityLabel(Text(name))
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("conversation-header-title")
+        VStack(spacing:1) {
+            Text(name).font(.subheadline.weight(.semibold))
+                .lineLimit(1).truncationMode(.tail).minimumScaleFactor(0.8)
+            #if DEBUG && targetEnvironment(simulator)
+            if ScreenshotFixture.active {
+                Text("Тестовая сцена").font(.caption2).foregroundStyle(.secondary)
+            }
+            #endif
+        }
+        .padding(.horizontal,13).padding(.vertical,4)
+        .background(appearance == .oled ? Color.white.opacity(0.065) : Color.primary.opacity(0.055),in:Capsule())
+        .accessibilityElement(children:.combine)
+        .accessibilityLabel(Text(name))
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("conversation-header-title")
     }
 }
 
 private struct ConversationHeaderAvatar: View {
-    @Environment(\.proMaxAppearance) private var appearance
-    let name: String
-    private var initials: String {
-        name.split(whereSeparator: { $0.isWhitespace }).prefix(2)
-            .map { String($0.prefix(1)) }.joined().uppercased()
-    }
+    let name:String
+    private var initials:String { ContactDisplayInitials.make(name) }
     var body: some View {
-        // No avatar is parsed by the native contact model yet. Display neutral
-        // initials rather than a synthetic contact photograph or story badge.
-        ZStack {
-            Circle().fill(appearance == .oled ? ProMaxOLEDPalette.elevated : Color(uiColor:.tertiarySystemFill))
-            if appearance == .oled {
-                Circle().strokeBorder(ProMaxOLEDPalette.controlOutline,lineWidth:1)
-            }
-            if initials.isEmpty {
-                Image(systemName:"person.fill").font(.subheadline)
-            } else {
-                Text(initials).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.55)
-            }
+        // The native toolbar already supplies the surrounding glass button
+        // and hit target. A second stroked circle created the double capsule.
+        Group {
+            if initials.isEmpty { Image(systemName:"person.fill").font(.subheadline.weight(.medium)) }
+            else { Text(initials).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75) }
         }
         .foregroundStyle(Color.primary)
-        .frame(width:36,height:36)
-        .frame(minWidth:44,minHeight:44)
-        .contentShape(Rectangle())
+        .frame(width:24,height:24)
     }
 }
 
 struct MaxConversation: View {
     @EnvironmentObject var session: MaxSession
     @Environment(\.proMaxAppearance) private var appearance
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let chat: RemoteChat
     @State private var text = ""
     @State private var search = ""
@@ -141,6 +167,7 @@ struct MaxConversation: View {
     @State private var when = Date().addingTimeInterval(3600)
     @State private var draftKey = ""
     @State private var sending = false
+    @State private var sendUnconfirmed = false
     @StateObject private var recording = ComposerRecordingModel()
     @Environment(\.scenePhase) private var scenePhase
     @State private var reply: RemoteMessage?
@@ -152,11 +179,12 @@ struct MaxConversation: View {
     @AppStorage("confirmFirst") private var protect = true
     @AppStorage("showGreeting") private var greeting = false
     private var rows: [RemoteMessage] { session.messages[chat.id] ?? [] }
+    private var bubbleWidth: CGFloat { horizontalSizeClass == .regular ? 390 : 288 }
     private var filtered: [RemoteMessage] { results ?? rows.filter { search.isEmpty || $0.text.localizedCaseInsensitiveContains(search) } }
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing:appearance == .oled ? 4 : 7) {
+                LazyVStack(spacing:appearance == .oled ? 3 : 7) {
                     if searching { ProgressView() }
                     else if searchError { Text("Поиск MAX недоступен. Показаны загруженные сообщения.").font(.caption) }
                     else if let results { Text("Результаты MAX · \(results.count) (до 50)").font(.caption) }
@@ -172,10 +200,12 @@ struct MaxConversation: View {
                         let previous = group && index > 0 && OutlineBubbleGrouping.canJoin(visible[index-1],item)
                         let next = group && index+1 < visible.count && OutlineBubbleGrouping.canJoin(item,visible[index+1])
                         ConversationBubble(item:item,chat:chat.id,reply:$reply,
-                                           joinsPrevious:previous,joinsNext:next,directPeer:chat.peer).id(item.id)
+                                           joinsPrevious:previous,joinsNext:next,directPeer:chat.peer,
+                                           maxBubbleWidth:bubbleWidth).id(item.id)
                     }
-                }.padding(.horizontal,12)
+                }.padding(.horizontal,10).padding(.vertical,5)
             }
+            .accessibilityIdentifier("conversation-scroll")
             .proMaxCanvas().defaultScrollAnchor(.bottom)
             .overlay {
                 if greeting && rows.isEmpty && session.exhausted.contains(chat.id) && text.isEmpty {
@@ -187,12 +217,18 @@ struct MaxConversation: View {
         .safeAreaInset(edge:.bottom) {
             VStack(spacing:4) {
                 if let reply {
-                    HStack {
-                        Image(systemName:"arrowshape.turn.up.left")
-                        Text(reply.text).lineLimit(1)
-                        Spacer()
-                        Button("Отмена") { self.reply = nil }.disabled(sending)
-                    }.padding(12).chatGlass().padding(.horizontal,12)
+                    HStack(spacing:8) {
+                        Capsule().fill(Color.accentColor).frame(width:2,height:34)
+                        VStack(alignment:.leading,spacing:2) {
+                            if reply.sender == session.account { Text("Вы").font(.caption.bold()).foregroundStyle(Color.accentColor) }
+                            else if let author = session.names[reply.sender] { Text(author).font(.caption.bold()).foregroundStyle(Color.accentColor) }
+                            Text(reply.text).font(.subheadline).lineLimit(1)
+                        }
+                        Spacer(minLength:4)
+                        Button { self.reply = nil } label: {
+                            Image(systemName:"xmark").frame(width:44,height:44)
+                        }.disabled(sending).accessibilityLabel("Отменить ответ")
+                    }.padding(.horizontal,12).padding(.vertical,3).padding(.horizontal,12)
                 }
                 if let url = MessageFormat.link(text) { LinkCard(url:url).id(url).padding(.horizontal,12) }
                 if formatted {
@@ -204,8 +240,12 @@ struct MaxConversation: View {
                     DatePicker("Отправить",selection:$when,in:Date()...,displayedComponents:[.date,.hourAndMinute]).padding(.horizontal)
                 }
                 recordingPanel
+                if sendUnconfirmed {
+                    Label("MAX не подтвердил отправку. Проверьте историю.",systemImage:"exclamationmark.circle")
+                        .font(.caption2).foregroundStyle(.orange).padding(.horizontal,12)
+                }
                 composer
-            }.proMaxCanvas()
+            }.accessibilityIdentifier("conversation-composer").proMaxCanvas()
         }
         .onChange(of:search) { _,_ in
             queryID = UUID()
@@ -215,9 +255,9 @@ struct MaxConversation: View {
         }
         .onSubmit(of:.search) { searchServer() }
         .navigationTitle(chat.title).navigationBarTitleDisplayMode(.inline)
-        // Keep the system back button and interactive pop gesture. The editor
-        // toolbar role removes redundant back-title text on supported iOS.
-        .toolbarRole(.editor)
+        // The default navigation toolbar centers principal content; the
+        // editor role previously shifted the capsule to the leading edge.
+        // Keep the system back button and interactive pop gesture.
         .toolbar {
             ToolbarItem(placement:.principal) {
                 ConversationHeaderTitle(name:chat.title)
@@ -246,6 +286,7 @@ struct MaxConversation: View {
             }
         }
         .onChange(of:text) { _,value in
+            if !sending { sendUnconfirmed = false }
             if !draftKey.isEmpty { try? SessionKey.set(value.isEmpty ? nil : value,draftKey) }
             if !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { recording.cancel() }
         }
@@ -258,7 +299,10 @@ struct MaxConversation: View {
         .alert("Отправить в «\(chat.title)»?",isPresented:$confirm) {
             Button("Отправить") { submit() }
             Button("Отмена",role:.cancel) {}
-        } message: { Text((planning ? when.formatted() + " · " : "") + String(text.prefix(160))) }
+        } message: {
+            Text((sendUnconfirmed ? "Предыдущая отправка не подтверждена. Проверьте историю перед повтором.\n\n" : "") +
+                 (planning ? when.formatted() + " · " : "") + String(text.prefix(160)))
+        }
     }
 
     private func searchServer() {
@@ -316,6 +360,7 @@ struct MaxConversation: View {
             options
             HStack(alignment:.bottom,spacing:4) {
                 TextField("Сообщение",text:$text,axis:.vertical)
+                    .accessibilityIdentifier("composer-input")
                     .lineLimit(1...6).padding(.leading,14).padding(.vertical,10)
                     .disabled(sending || recording.busy)
                 Menu {
@@ -330,10 +375,11 @@ struct MaxConversation: View {
                 .overlay(RoundedRectangle(cornerRadius:23).strokeBorder(composerBorder,lineWidth:1))
             if hasText {
                 Button {
-                    if planning || (protect && rows.isEmpty) { confirm = true } else { submit() }
-                } label: { composerIcon(planning ? "clock" : "arrow.up",filled:true) }
+                    if sendUnconfirmed || planning || (protect && rows.isEmpty) { confirm = true } else { submit() }
+                } label: { composerIcon(sending || planning ? "clock" : sendUnconfirmed ? "exclamationmark" : "arrow.up",filled:!sending && !sendUnconfirmed) }
                 .disabled(sending || recording.busy)
-                .accessibilityLabel("Отправить в MAX").accessibilityIdentifier("composer-send")
+                .accessibilityLabel(sending ? "Отправляется" : sendUnconfirmed ? "Отправка не подтверждена" : "Отправить в MAX")
+                .accessibilityIdentifier("composer-send")
             } else {
                 ComposerModeControl(
                     mode:recording.mode, enabled:!sending,
@@ -398,12 +444,17 @@ struct MaxConversation: View {
     private func submit() {
         guard !sending else { return }
         sending = true
+        sendUnconfirmed = false
         Task {
             let scheduled = planning
             if await session.send(text,to:chat.id,reply:reply,formatted:formatted,at:scheduled ? when : nil,notify:!quiet) {
                 try? SessionKey.set(nil,draftKey)
                 text = ""; reply = nil; search = ""; formatted = false; quiet = false; planning = false
                 if scheduled && session.issue == nil { delayedList = true }
+            } else {
+                // There is no optimistic pending row in the native wire model.
+                // Keep the actual composer text on failure and never fake ACK.
+                sendUnconfirmed = true
             }
             sending = false
         }
@@ -445,17 +496,22 @@ struct MaxDirectory: View {
             List {
                 Button { local = true } label: { Label("Контакты на устройстве",systemImage:"iphone") }
                 if session.stage == .ready {
-                    Section("MAX") {
+                    Section(ScreenshotFixture.active ? "MAX · тестовая сцена" : "MAX") {
                         if let id = MaxContactMetadata.parseID(query) {
                             Button("Найти пользователя MAX по ID \(id)") { lookupContact = ContactLookupID(id:id) }
                         }
                         ForEach(matches,id:\.self) { id in
                             let label = session.names[id] ?? String(id)
-                            NavigationLink { MaxContactProfile(id:id,knownName:label) } label: { Label(label,systemImage:"person.circle.fill") }.proMaxRow()
+                            NavigationLink { MaxContactProfile(id:id,knownName:label) } label: {
+                                HStack(spacing:10) {
+                                    ContactInitialAvatar(name:label,size:38)
+                                    Text(label).font(.subheadline.weight(.medium))
+                                }
+                            }.proMaxRow()
                         }
                     }
                 } else { Text("Для загрузки контактов войдите в MAX в разделе «Чаты».") }
-            }.proMaxList().proMaxBars(tabBar:true).navigationTitle("Контакты").searchable(text:$query,prompt:"Имя или ID")
+            }.proMaxList().proMaxBars(tabBar:true).navigationTitle("Контакты").navigationBarTitleDisplayMode(.inline).searchable(text:$query,prompt:"Имя или ID")
             .onSubmit(of:.search) {
                 if session.stage == .ready, let id = MaxContactMetadata.parseID(query) { lookupContact = ContactLookupID(id:id) }
             }
@@ -472,7 +528,7 @@ struct MaxCallLog: View {
             List {
                 Button { local = true } label: { Label("Обычные звонки с iPhone",systemImage:"phone") }
                 ConferenceLink()
-                Section("История MAX") {
+                Section(ScreenshotFixture.active ? "История MAX · тестовая сцена" : "История MAX") {
                     if session.stage != .ready { Text("Войдите в MAX в разделе «Чаты».") }
                     else if session.loadingCalls { ProgressView() }
                     else if session.callsIssue { Button("Повторить загрузку") { Task { await session.loadCalls() } } }
@@ -491,7 +547,7 @@ struct MaxCallLog: View {
                         }
                     }
                 }
-            }.proMaxList().proMaxBars(tabBar:true).navigationTitle("Звонки")
+            }.proMaxList().proMaxBars(tabBar:true).navigationTitle("Звонки").navigationBarTitleDisplayMode(.inline)
             .task(id:session.stage) { await session.loadCalls() }
             .refreshable { await session.loadCalls() }
         }.sheet(isPresented:$local) { CallsView().proMaxPresentation() }

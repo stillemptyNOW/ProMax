@@ -75,6 +75,7 @@ struct ConversationBubble: View {
     var joinsPrevious = false
     var joinsNext = false
     var directPeer: Int? = nil
+    var maxBubbleWidth: CGFloat = 288
     @State private var draft = ""
     @State private var editing = false
     @State private var local = false
@@ -86,7 +87,34 @@ struct ConversationBubble: View {
     private var storage: String { "edit.\(session.account).\(chat).\(item.id)" }
     private var value: String { overrideText ?? item.text }
     private var oled: Bool { appearance == .oled }
-    private var quoteAccent: Color { Color(red:0.63,green:0.70,blue:1) }
+    private var quoteAccent: Color { Color(red:0.59,green:0.72,blue:0.92) }
+    private var quoteAuthor: String? {
+        guard let sender = item.quoteSender else { return nil }
+        return sender == session.account ? "Вы" : session.names[sender]
+    }
+    private var receipt: MaxReadReceiptPolicy.Status? {
+        MaxReadReceiptPolicy.status(item,in:session.chats[chat],owner:session.account)
+    }
+    private var receiptDescription: String {
+        switch receipt {
+        case .read: return "Прочитано собеседником"
+        case .sent: return "Отправлено, подтверждено MAX"
+        case nil: return ""
+        }
+    }
+    private var receiptSymbol: String {
+        switch receipt {
+        case .read: return "✓✓"
+        case .sent: return "✓"
+        case nil: return ""
+        }
+    }
+    private var receiptColor: Color {
+        receipt == .read ? quoteAccent : Color.white.opacity(0.65)
+    }
+    private var timeString: String {
+        OutlineBubbleGrouping.messageDate(item.time)?.formatted(date:.omitted,time:.shortened) ?? ""
+    }
     private var messageText: Text { Text(MessageFormat.render(value,overrideText == nil ? item.spans : [])) }
     private var link: URL? { MessageFormat.link(value) }
     private var hasDemoMedia: Bool {
@@ -97,16 +125,39 @@ struct ConversationBubble: View {
         #endif
     }
 
-    var body: some View {
-        HStack {
-            if own { Spacer(minLength:38) }
-            Group {
-                if oled { outlineBubble }
-                else { standardBubble }
-            }.contextMenu { actions }
-            if !own { Spacer(minLength:38) }
+    private var standaloneDemo: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        guard let kind = RichScreenshotDemo.media(chat:chat,id:item.id) else { return false }
+        switch kind {
+        case .video,.sticker: return true
+        default: return false
         }
-        .padding(.top,oled && !joinsPrevious ? 3 : 0)
+        #else
+        return false
+        #endif
+    }
+    private var showsDemoCaption: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        if let kind = RichScreenshotDemo.media(chat:chat,id:item.id), case .photo = kind { return true }
+        #endif
+        return false
+    }
+
+    var body: some View {
+        HStack(spacing:4) {
+            if own { Spacer(minLength:oled ? 26 : 38) }
+            Group {
+                if oled {
+                    Group {
+                        if standaloneDemo { standaloneMedia }
+                        else { outlineBubble }
+                    }.frame(maxWidth:maxBubbleWidth,alignment:own ? .trailing : .leading)
+                } else { standardBubble }
+            }.contextMenu { actions }
+            if !own { Spacer(minLength:oled ? 26 : 38) }
+        }
+        .padding(.top,oled && !joinsPrevious ? 2 : 0)
+        .accessibilityIdentifier("message-\(item.id)")
         .onAppear { overrideText = try? SessionKey.get(storage) }
         .alert(local ? "Изменить только на iPhone" : "Изменить в MAX",isPresented:$editing) {
             TextField("Текст",text:$draft)
@@ -122,7 +173,7 @@ struct ConversationBubble: View {
     @ViewBuilder private var demoMedia: some View {
         #if DEBUG && targetEnvironment(simulator)
         if let media = RichScreenshotDemo.media(chat:chat,id:item.id) {
-            RichDemoMediaCard(kind:media)
+            RichDemoMediaCard(kind:media,width:max(100,maxBubbleWidth-24))
         }
         #endif
     }
@@ -137,10 +188,13 @@ struct ConversationBubble: View {
         VStack(alignment:.leading,spacing:4) {
             if !own, let name = session.names[item.sender] { Text(name).font(.caption.bold()).foregroundStyle(.indigo) }
             if let quote = item.quote {
-                Text(quote).lineLimit(2).font(.caption).padding(7).background(.primary.opacity(0.1),in:RoundedRectangle(cornerRadius:9))
+                VStack(alignment:.leading,spacing:2) {
+                    if let quoteAuthor { Text(quoteAuthor).font(.caption.bold()) }
+                    Text(quote).lineLimit(2).font(.caption)
+                }.padding(7).background(.primary.opacity(0.1),in:RoundedRectangle(cornerRadius:9))
             }
             demoMedia
-            messageText
+            if !hasDemoMedia || showsDemoCaption { messageText }
             linkPreview
             HStack(spacing:5) {
                 if update { ProgressView().controlSize(.small) }
@@ -148,6 +202,10 @@ struct ConversationBubble: View {
                 if overrideText != nil { Label("Локально",systemImage:"iphone") }
                 if let date = OutlineBubbleGrouping.messageDate(item.time) {
                     Text(date,style:.time).opacity(own ? 1 : 0.7)
+                }
+                if receipt != nil {
+                    Text(receiptSymbol).font(.caption2.weight(.semibold))
+                        .accessibilityLabel(Text(receiptDescription))
                 }
             }.font(.caption2)
         }.padding(12)
@@ -157,55 +215,87 @@ struct ConversationBubble: View {
 
     private var outlineBubble: some View {
         let shape = OutlineBubbleShape(own:own,joinsPrevious:joinsPrevious,joinsNext:joinsNext)
-        return VStack(alignment:.leading,spacing:4) {
+        return VStack(alignment:.leading,spacing:3) {
             if !own && directPeer != item.sender && !joinsPrevious, let name = session.names[item.sender] {
                 Text(name).font(.caption.bold()).foregroundStyle(quoteAccent)
             }
-            if let quote = item.quote {
-                Text(quote).lineLimit(2).font(.caption)
-                    .padding(.leading,11).padding(.trailing,8).padding(.vertical,6)
-                    .foregroundStyle(Color.white.opacity(0.83))
-                    .background(quoteAccent.opacity(0.10),in:RoundedRectangle(cornerRadius:8))
-                    .overlay(alignment:.leading) {
-                        Capsule().fill(quoteAccent).frame(width:2).padding(.vertical,4).offset(x:3)
+            if let quote = item.quote { quoteBlock(quote) }
+            if hasDemoMedia {
+                VStack(alignment:.trailing,spacing:3) {
+                    VStack(alignment:.leading,spacing:3) {
+                        demoMedia
+                        if showsDemoCaption { messageText.fixedSize(horizontal:false,vertical:true) }
                     }
-            }
-            if hasDemoMedia || link != nil || value.rangeOfCharacter(from:.newlines) != nil {
-                demoMedia
-                messageText.fixedSize(horizontal:false,vertical:true)
-                linkPreview
-                outlineFooter.frame(maxWidth:.infinity,alignment:.trailing)
-            } else {
-                // Use the compact inline time only if the entire message and
-                // status fit. Multiline or accessibility sizes wrap normally.
-                ViewThatFits(in:.horizontal) {
-                    HStack(alignment:.lastTextBaseline,spacing:8) {
-                        messageText.lineLimit(1).fixedSize(horizontal:true,vertical:false)
-                        outlineFooter.fixedSize()
-                    }
-                    VStack(alignment:.trailing,spacing:4) {
-                        messageText.fixedSize(horizontal:false,vertical:true)
-                            .frame(maxWidth:.infinity,alignment:.leading)
-                        outlineFooter
-                    }
+                    outlineFooter
                 }
+            } else if link != nil || update || reaction != nil || overrideText != nil {
+                VStack(alignment:.trailing,spacing:3) {
+                    VStack(alignment:.leading,spacing:3) {
+                        messageText.fixedSize(horizontal:false,vertical:true)
+                        linkPreview
+                    }
+                    outlineFooter
+                }
+            } else {
+                // Appending inline metadata to the formatted text lets it
+                // occupy the final line, not invariably create a second row.
+                // The short timestamp + checks stay together via NBSP.
+                inlineMessage
             }
         }
-        .padding(.horizontal,10).padding(.vertical,7)
+        .padding(.horizontal,9).padding(.vertical,5)
         .padding(own ? .trailing : .leading,6)
         .foregroundStyle(Color.white)
         .background { shape.fill(ProMaxOLEDPalette.canvas) }
         .overlay {
-            shape.stroke(Color.white.opacity(own ? 0.58 : 0.47),lineWidth:1)
+            shape.stroke(Color.white.opacity(own ? 0.52 : 0.40),lineWidth:0.8)
                 .allowsHitTesting(false)
         }
         .contentShape(shape)
     }
 
+    private func quoteBlock(_ quote:String) -> some View {
+        VStack(alignment:.leading,spacing:2) {
+            if let quoteAuthor { Text(quoteAuthor).font(.caption.weight(.semibold)).foregroundStyle(quoteAccent) }
+            Text(quote).font(.caption).lineLimit(2).foregroundStyle(Color.white.opacity(0.80))
+        }
+        .padding(.leading,10).padding(.trailing,7).padding(.vertical,4)
+        .background(quoteAccent.opacity(0.07),in:RoundedRectangle(cornerRadius:6))
+        .overlay(alignment:.leading) {
+            Capsule().fill(quoteAccent).frame(width:2).padding(.vertical,3).offset(x:2)
+        }
+    }
+
+    private var metadataText: Text {
+        let time = Text(timeString).font(.caption2).foregroundColor(Color.white.opacity(0.60))
+        if receipt != nil {
+            return time + Text("\u{00A0}" + receiptSymbol).font(.caption2.weight(.medium)).foregroundColor(receiptColor)
+        }
+        return time
+    }
+
+    private var metadataAccessibility: String {
+        [timeString,receiptDescription].filter { !$0.isEmpty }.joined(separator:", ")
+    }
+
+    private var inlineMessage: some View {
+        let body = timeString.isEmpty ? messageText : (messageText + Text("\u{00A0}\u{00A0}") + metadataText)
+        return body.fixedSize(horizontal:false,vertical:true)
+            .accessibilityLabel(Text([value,metadataAccessibility].filter { !$0.isEmpty }.joined(separator:", ")))
+    }
+
+    private var standaloneMedia: some View {
+        VStack(alignment:own ? .trailing : .leading,spacing:4) {
+            demoMedia
+            outlineFooter.padding(.horizontal,6).padding(.vertical,3)
+                .background(Color.white.opacity(0.07),in:Capsule())
+        }.foregroundStyle(Color.white)
+    }
+
     @ViewBuilder private var outlineStatus: some View {
         if update { ProgressView().controlSize(.small) }
         // This is only the user's confirmed reaction in this view. The wire
-        // model does not yet include reaction counts or read receipts.
+        // model does not include aggregate reaction counts.
         if let reaction {
             Text(reaction).padding(.horizontal,6).padding(.vertical,2)
                 .background(ProMaxOLEDPalette.elevated,in:Capsule())
@@ -216,8 +306,8 @@ struct ConversationBubble: View {
     }
 
     @ViewBuilder private var outlineTime: some View {
-        if let date = OutlineBubbleGrouping.messageDate(item.time) {
-            Text(date,style:.time).monospacedDigit().foregroundStyle(Color.white.opacity(0.68))
+        if !timeString.isEmpty {
+            metadataText.accessibilityLabel(Text(metadataAccessibility))
         }
     }
 

@@ -85,32 +85,49 @@ struct LinkCard:View {
     @State private var provider:LPMetadataProvider?
     var body:some View {
         if !hidden {
-            HStack {
-                Image(systemName:"link").foregroundStyle(.indigo)
+            HStack(alignment:.center,spacing:9) {
+                Capsule().fill(Color.accentColor.opacity(0.85)).frame(width:2,height:38)
                 VStack(alignment:.leading,spacing:3) {
-                    Text(url.host ?? "").font(.subheadline.bold()).lineLimit(1)
-                    Text(title ?? url.absoluteString).font(.caption).lineLimit(2)
-                    if pending { ProgressView() }
-                    else if title == nil && url.scheme == "https" {
-                        Button("Запросить заголовок у сайта") {
-                            let loader = LPMetadataProvider()
-                            provider = loader
-                            pending = true
-                            loader.shouldFetchSubresources = false
-                            loader.timeout = 7
-                            Task {
-                                let info = try? await loader.startFetchingMetadata(for:url)
-                                title = info?.title ?? "Заголовок недоступен"
-                                pending = false
-                                provider = nil
-                            }
-                        }.font(.caption)
+                    if let title { Text(title).font(.subheadline.weight(.semibold)).lineLimit(2) }
+                    Text(url.host ?? "").font(title == nil ? .subheadline.weight(.semibold) : .caption)
+                        .foregroundStyle(title == nil ? Color.primary : Color.secondary).lineLimit(1)
+                    if title == nil && !url.path.isEmpty && url.path != "/" {
+                        Text(url.path).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
-                Spacer()
-                Button("Скрыть предпросмотр",systemImage:"xmark.circle.fill") { hidden = true }.labelStyle(.iconOnly)
-            }.padding(12).proMaxCard(radius:18)
-                .onDisappear { provider?.cancel() }
+                Spacer(minLength:2)
+                if pending { ProgressView().controlSize(.small) }
+                Menu {
+                    if title == nil && url.scheme == "https" && !pending {
+                        Button("Запросить заголовок у сайта",systemImage:"link") { fetchTitle() }
+                    }
+                    Button("Скрыть предпросмотр",systemImage:"xmark") { hidden = true }
+                } label: {
+                    Image(systemName:"ellipsis").font(.subheadline.weight(.semibold))
+                        .frame(width:44,height:44).contentShape(Rectangle())
+                }.accessibilityLabel("Параметры ссылки")
+            }
+            .padding(.leading,7).padding(.trailing,3).padding(.vertical,2)
+            // A subtle reply-style spine instead of a second heavy card.
+            .background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:7))
+            .accessibilityElement(children:.contain)
+            .accessibilityIdentifier("rich-card-link")
+            .onDisappear { provider?.cancel() }
+        }
+    }
+
+    private func fetchTitle() {
+        guard url.scheme == "https", title == nil, !pending, !ScreenshotFixture.active else { return }
+        let loader = LPMetadataProvider()
+        provider = loader
+        pending = true
+        loader.shouldFetchSubresources = false
+        loader.timeout = 7
+        Task {
+            let info = try? await loader.startFetchingMetadata(for:url)
+            title = info?.title ?? "Заголовок недоступен"
+            pending = false
+            provider = nil
         }
     }
 }

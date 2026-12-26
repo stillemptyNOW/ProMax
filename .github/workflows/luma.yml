@@ -86,7 +86,8 @@ jobs:
                       "10-RichChat-Consent", "11-RichChat-MissedCall", "12-RichChat-Link",
                       "13-RichChat-File", "14-RichChat-Video", "15-RichChat-Sticker",
                       "16-RichChat-Voice", "17-RichChat-Photo", "18-ArchiveMock",
-                      "19-ContactProfile", "20-CallHistory"]
+                      "19-ContactProfile", "20-CallHistory", "21-ContactProfileExpanded",
+                      "22-ContactProfileCollapsed", "23-ComposerKeyboard"]
           def entries(value):
               if isinstance(value, dict):
                   if "exportedFileName" in value and "suggestedHumanReadableName" in value:
@@ -117,7 +118,7 @@ jobs:
                         "visual_mockups": ["10-RichChat-Consent", "11-RichChat-MissedCall",
                                            "13-RichChat-File", "14-RichChat-Video", "15-RichChat-Sticker",
                                            "16-RichChat-Voice", "17-RichChat-Photo", "18-ArchiveMock",
-                                           "19-ContactProfile"],
+                                           "19-ContactProfile", "21-ContactProfileExpanded", "22-ContactProfileCollapsed"],
                         "appearance_requested": os.environ["PROMAX_PREVIEW_APPEARANCE"],
                         "appearance": "oled" if "08-Settings" in captured else "unverified",
                         "appearance_verified": "08-Settings" in captured,

@@ -10,7 +10,8 @@ struct RemoteChat: Identifiable {
     var time: Int
     var unread: Int
     var muted: Bool
-    enum Metadata: Hashable { case title, peer, muted, unread }
+    var peerReadMark: Int? = nil
+    enum Metadata: Hashable { case title, peer, muted, unread, peerReadMark }
     var knownMetadata: Set<Metadata> = []
     var liveMetadata: Set<Metadata> = []
 }
@@ -21,19 +22,56 @@ struct RemoteMessage: Identifiable {
     let sender: Int
     var text: String
     let quote: String?
+    let quoteSender: Int?
     let editable: Bool
     let fire:Int?
     let spans:[Fields]
     init?(_ raw: Fields) {
-        guard let id = raw["id"], id is String || id is Int, let time = raw["time"] as? Int else { return nil }
+        guard let id = raw["id"], !(id is Bool), id is String || id is Int,
+              let time = MaxReadReceiptPolicy.integer(raw["time"]) else { return nil }
         self.id = String(describing: id)
         self.time = time
         fire = (raw["delayedAttributes"] as? Fields)?["timeToFire"] as? Int
         spans = raw["elements"] as? [Fields] ?? []
-        quote = ((raw["link"] as? Fields)?["message"] as? Fields)?["text"] as? String
+        let link = raw["link"] as? Fields
+        let quoted = link?["message"] as? Fields
+        quote = quoted?["text"] as? String
+        // Legacy MAX reply documents link.type=REPLY, link.message.sender.
+        // Forwarded/unknown links never imply an author of a reply.
+        if (link?["type"] as? String)?.uppercased() == "REPLY",
+           let value = quoted?["sender"], !(value is Bool), let author = value as? Int, author > 0 {
+            quoteSender = author
+        } else { quoteSender = nil }
         editable = raw["text"] is String && (raw["attaches"] as? [Any] ?? []).isEmpty && (raw["elements"] as? [Any] ?? []).isEmpty
-        sender = raw["sender"] as? Int ?? 0
+        sender = MaxReadReceiptPolicy.integer(raw["sender"]) ?? 0
         text = (raw["text"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Вложение или событие"
+    }
+}
+
+// MAX DIALOG participants map user ID to a read-through timestamp. The
+// legacy client also consumes NOTIF_MARK 130 with chatId/userId/mark.
+// Unknown or malformed marks never become a double check.
+enum MaxReadReceiptPolicy {
+    enum Status: Equatable { case sent, read }
+
+    static func integer(_ raw: Any?) -> Int? {
+        guard let raw, !(raw is Bool) else { return nil }
+        return raw as? Int
+    }
+
+    static func mark(_ raw: Any?) -> Int? {
+        guard let mark = integer(raw), (1...253_402_300_799_999).contains(mark) else { return nil }
+        return mark
+    }
+
+    static func status(_ item:RemoteMessage, in chat:RemoteChat?, owner:Int) -> Status? {
+        guard owner > 0, item.sender == owner, item.fire == nil,
+              let id = Int(item.id), id > 0, mark(item.time) != nil else { return nil }
+        // Displayed rows originate from server history/events or a confirmed
+        // SEND response; there are no optimistic local messages in this model.
+        if let peer = chat?.peer, peer > 0, peer != owner,
+           let value = chat?.peerReadMark, let peerMark = mark(value), peerMark >= item.time { return .read }
+        return .sent
     }
 }
 
@@ -363,19 +401,34 @@ enum SessionKey {
         }
         for item in data["chats"] as? [Fields] ?? [] {
             guard let id = item["id"] as? Int else { continue }
-            let other = (item["participants"] as? Fields)?.keys.compactMap { Int($0) }.first { $0 != account }
+            let participants = item["participants"] as? Fields
+            let other = participants?.keys.compactMap { Int($0) }.first { $0 != account }
             let title = [item["title"] as? String,other.flatMap { names[$0] }].compactMap { $0 }.first { !$0.isEmpty }
             let type = item["type"] as? String
             let unread = item["newMessages"] as? Int
             let muted = item["muted"] as? Bool
             let last = item["lastMessage"] as? Fields
-            var entry = RemoteChat(id:id,peer:type == "DIALOG" ? other : nil,title:title ?? "Чат \(id)",preview:last?["text"] as? String ?? "",time:last?["time"] as? Int ?? 0,unread:unread ?? 0,muted:muted ?? false)
+            // Only an exact DIALOG participant pair for this account may
+            // establish a direct peer. Partial updates preserve a known peer.
+            let dialogPeer: Int?
+            if type == "DIALOG", account > 0, let participants, participants.count == 2,
+               participants[String(account)] != nil, let other, other > 0,
+               participants[String(other)] != nil {
+                dialogPeer = other
+            } else { dialogPeer = nil }
+            var entry = RemoteChat(id:id,peer:dialogPeer,title:title ?? "Чат \(id)",preview:last?["text"] as? String ?? "",time:last?["time"] as? Int ?? 0,unread:unread ?? 0,muted:muted ?? false)
             if title != nil { entry.knownMetadata.insert(.title) }
-            if let type, type != "DIALOG" || other != nil { entry.knownMetadata.insert(.peer) }
+            if let type, type != "DIALOG" || dialogPeer != nil { entry.knownMetadata.insert(.peer) }
+            if let peer = dialogPeer, let mark = MaxReadReceiptPolicy.mark(participants?[String(peer)]) {
+                entry.knownMetadata.insert(.peerReadMark)
+                entry.peerReadMark = mark
+            }
             if muted != nil { entry.knownMetadata.insert(.muted) }
             if unread != nil { entry.knownMetadata.insert(.unread) }
             if live { entry.liveMetadata = entry.knownMetadata }
             if let current = chats[id] {
+                let reportedPeer = entry.peer
+                let suppliedMark = entry.knownMetadata.contains(.peerReadMark)
                 // A message timestamp is not a metadata revision. Live updates win even
                 // without a new message; stale snapshots can still fill missing fields.
                 let older = current.time > entry.time
@@ -386,14 +439,40 @@ enum SessionKey {
                 }
                 if preserve.contains(.title) { entry.title = current.title }
                 if preserve.contains(.peer) { entry.peer = current.peer }
+                if entry.peer == current.peer {
+                    // A valid peer watermark is monotonic. Missing, malformed
+                    // or older snapshots cannot roll it back.
+                    if reportedPeer != entry.peer {
+                        entry.peerReadMark = current.peerReadMark
+                    } else if let oldMark = current.peerReadMark {
+                        entry.peerReadMark = max(oldMark, entry.peerReadMark ?? 0)
+                    }
+                } else if reportedPeer != entry.peer {
+                    entry.peerReadMark = nil
+                }
                 if preserve.contains(.muted) { entry.muted = current.muted }
                 if preserve.contains(.unread) { entry.unread = current.unread }
                 entry.knownMetadata.formUnion(current.knownMetadata)
                 entry.liveMetadata.formUnion(current.liveMetadata)
+                // A replacement peer cannot inherit old MARK data or live
+                // authority from another participant.
+                if current.peer != entry.peer {
+                    entry.knownMetadata.remove(.peerReadMark)
+                    entry.liveMetadata.remove(.peerReadMark)
+                    if suppliedMark && reportedPeer == entry.peer {
+                        entry.knownMetadata.insert(.peerReadMark)
+                        if live { entry.liveMetadata.insert(.peerReadMark) }
+                    } else { entry.peerReadMark = nil }
+                }
                 if older {
                     entry.time = current.time
                     entry.preview = current.preview
                 }
+            }
+            if entry.peer == nil || entry.peerReadMark == nil {
+                entry.peerReadMark = nil
+                entry.knownMetadata.remove(.peerReadMark)
+                entry.liveMetadata.remove(.peerReadMark)
             }
             chats[id] = entry
         }
@@ -458,6 +537,17 @@ enum SessionKey {
         if frame.opcode == 137 { alert = callInbox.start(data) }
         if frame.opcode == 128, let message = data["message"] as? Fields { callInbox.finish(message) }
         if frame.opcode == 131, let person = data["contact"] as? Fields { apply(["contacts":[person]]) }
+        if frame.opcode == 130, account > 0,
+           (data["setAsUnread"] == nil || data["setAsUnread"] as? Bool == false),
+           let id = MaxReadReceiptPolicy.integer(data["chatId"]),
+           let reader = MaxReadReceiptPolicy.integer(data["userId"]),
+           reader > 0, reader != account, let mark = MaxReadReceiptPolicy.mark(data["mark"]),
+           var chat = chats[id], chat.peer == reader {
+            chat.peerReadMark = max(chat.peerReadMark ?? 0,mark)
+            chat.knownMetadata.insert(.peerReadMark)
+            chat.liveMetadata.insert(.peerReadMark)
+            chats[id] = chat
+        }
         if frame.opcode == 135, let chat = data["chat"] as? Fields { apply(["chats":[chat]],live:true) }
         if frame.opcode == 128, let id = data["chatId"] as? Int, let raw = data["message"] as? Fields, let row = RemoteMessage(raw) {
             if let fire = row.fire, fire > Int(Date().timeIntervalSince1970*1000) { return }
