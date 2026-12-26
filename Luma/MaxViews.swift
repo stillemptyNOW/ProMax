@@ -17,16 +17,22 @@ struct MaxHome: View {
     @State private var signOut = false
     @State private var notes = false
     @State private var push = false
+    @State private var lookupContact: ContactLookupID?
     @AppStorage("max.alerts") private var alerts = false
     private var list: [RemoteChat] {
-        session.chats.values.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || $0.preview.localizedCaseInsensitiveContains(search) }.sorted { $0.time > $1.time }
+        let id = MaxContactMetadata.parseID(search)
+        return session.chats.values.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || $0.preview.localizedCaseInsensitiveContains(search) || (id != nil && $0.peer == id) }.sorted { $0.time > $1.time }
     }
 
     var body: some View {
         NavigationStack {
             Group {
                 if session.stage == .ready {
-                    List(list) { chat in
+                    List {
+                        if let id = MaxContactMetadata.parseID(search) {
+                            Button("Найти пользователя MAX по ID \(id)") { lookupContact = ContactLookupID(id:id) }
+                        }
+                        ForEach(list) { chat in
                         NavigationLink { MaxConversation(chat:chat) } label: {
                             HStack(spacing:12) {
                                 Text(String(chat.title.prefix(1))).font(.title2.bold()).frame(width:52,height:52).background(.indigo.gradient,in:Circle()).foregroundStyle(.white)
@@ -38,9 +44,13 @@ struct MaxHome: View {
                                 if chat.unread > 0 { Text("\(chat.unread)").font(.caption.bold()).padding(6).background(.indigo,in:Capsule()).foregroundStyle(.white) }
                             }
                         }
+                        }
                     }.listStyle(.plain)
-                    .overlay { if list.isEmpty { ContentUnavailableView("Чаты не найдены",systemImage:"magnifyingglass") } }
-                    .searchable(text:$search,prompt:"Чаты и последние сообщения")
+                    .overlay { if list.isEmpty && MaxContactMetadata.parseID(search) == nil { ContentUnavailableView("Чаты не найдены",systemImage:"magnifyingglass") } }
+                    .searchable(text:$search,prompt:"Чаты, сообщения или ID")
+                    .onSubmit(of:.search) {
+                        if let id = MaxContactMetadata.parseID(search) { lookupContact = ContactLookupID(id:id) }
+                    }
                     .refreshable { await session.authenticate() }
                 }
             }
@@ -62,6 +72,7 @@ struct MaxHome: View {
             }
             .confirmLocalSessionRemoval($signOut) { session.clear(); search = "" }
         }
+        .sheet(item:$lookupContact) { MaxContactLookupSheet(id:$0.id) }
         .sheet(isPresented:$push) { PushSetup() }
         .sheet(isPresented:$notes) { ChatsView() }
         .alert("ProMax",isPresented:Binding(get:{ session.issue != nil },set:{ if !$0 { session.issue = nil } })) {
@@ -147,6 +158,15 @@ struct MaxConversation: View {
         }
         .onSubmit(of:.search) { searchServer() }
         .navigationTitle(chat.title).navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let peer = chat.peer {
+                ToolbarItem(placement:.topBarTrailing) {
+                    NavigationLink { MaxContactProfile(id:peer,knownName:session.names[peer] ?? chat.title,showChat:false) } label: {
+                        Image(systemName:"person.crop.circle").accessibilityLabel("Профиль пользователя")
+                    }
+                }
+            }
+        }
         .searchable(text:$search,prompt:"Поиск по чату · Enter для MAX")
         .toolbar(.hidden,for:.tabBar)
         .sheet(isPresented:$delayedList) { DelayedList(chat:chat.id) }
@@ -251,9 +271,11 @@ struct MaxDirectory: View {
     @EnvironmentObject var session: MaxSession
     @State private var query = ""
     @State private var local = false
+    @State private var lookupContact: ContactLookupID?
     private var matches: [Int] {
-        session.names.keys.filter { id in
-            id != session.account && (query.isEmpty || session.names[id]?.localizedCaseInsensitiveContains(query) == true)
+        let searchedID = MaxContactMetadata.parseID(query)
+        return session.names.keys.filter { id in
+            id != session.account && (query.isEmpty || session.names[id]?.localizedCaseInsensitiveContains(query) == true || id == searchedID)
         }.sorted { (session.names[$0] ?? "").localizedCaseInsensitiveCompare(session.names[$1] ?? "") == .orderedAscending }
     }
     var body: some View {
@@ -262,16 +284,21 @@ struct MaxDirectory: View {
                 Button { local = true } label: { Label("Контакты на устройстве",systemImage:"iphone") }
                 if session.stage == .ready {
                     Section("MAX") {
+                        if let id = MaxContactMetadata.parseID(query) {
+                            Button("Найти пользователя MAX по ID \(id)") { lookupContact = ContactLookupID(id:id) }
+                        }
                         ForEach(matches,id:\.self) { id in
                             let label = session.names[id] ?? String(id)
-                            if let chat = session.chats.values.first(where: { $0.peer == id }) {
-                                NavigationLink { MaxConversation(chat:chat) } label: { Label(label,systemImage:"person.circle.fill") }
-                            } else { Label(label,systemImage:"person.circle") }
+                            NavigationLink { MaxContactProfile(id:id,knownName:label) } label: { Label(label,systemImage:"person.circle.fill") }
                         }
                     }
                 } else { Text("Для загрузки контактов войдите в MAX в разделе «Чаты».") }
-            }.navigationTitle("Контакты").searchable(text:$query,prompt:"Имя")
+            }.navigationTitle("Контакты").searchable(text:$query,prompt:"Имя или ID")
+            .onSubmit(of:.search) {
+                if session.stage == .ready, let id = MaxContactMetadata.parseID(query) { lookupContact = ContactLookupID(id:id) }
+            }
         }.sheet(isPresented:$local) { PeopleView() }
+         .sheet(item:$lookupContact) { MaxContactLookupSheet(id:$0.id) }
     }
 }
 

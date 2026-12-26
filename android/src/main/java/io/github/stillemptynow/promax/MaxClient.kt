@@ -391,6 +391,16 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         }
     }
 
+    suspend fun contactMetadata(id: Long): ContactMetadata? {
+        check(stage == Stage.READY && self > 0 && id > 0)
+        if (offlineUi != null) return names[id]?.let { ContactMetadata(id,it,null) }
+        val owner = self
+        val current = generation
+        val response = request(32, fields("contactIds" to JSONArray().put(id)))
+        check(ContactMetadata.accepts(owner,current,self,generation,stage == Stage.READY))
+        return ContactMetadata.exact(response,id)
+    }
+
     suspend fun search(id:Long,term:String):List<Line> {
         check(stage == Stage.READY && rooms.containsKey(id))
         val current = generation

@@ -2,6 +2,15 @@ package io.github.stillemptynow.promax
 
 import android.content.Intent
 import android.net.Uri
+import android.graphics.Color as AndroidColor
+import android.os.Build
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -38,14 +47,117 @@ private val pill = RoundedCornerShape(24.dp)
 class MainActivity : ComponentActivity() {
     private val client get() = (application as ProMaxApplication).session
 
+    private var privacyResumed = false
+    private var privacyCover: FrameLayout? = null
+    private var privacySecureFlagAdded = false
+    private var privacyAccessibilityTarget: View? = null
+    private var previousAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+
     override fun onResume() {
         super.onResume()
+        privacyResumed = true
+        revealIfForeground()
         client.resumeSync()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) revealIfForeground()
+    }
+
+    override fun onUserLeaveHint() {
+        coverForBackground()
+        super.onUserLeaveHint()
+    }
+
+    override fun onPause() {
+        privacyResumed = false
+        coverForBackground()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        coverForBackground()
+        super.onStop()
+    }
+
+    private fun coverForBackground() {
+        // Android 13+ has a dedicated recents-snapshot API. On older Android,
+        // additionally protect the inactive window with a temporary secure flag.
+        // Never set the flag permanently: active screenshots stay available.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU &&
+            (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) == 0) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            privacySecureFlagAdded = true
+        }
+
+        val decor = window.decorView as? ViewGroup ?: return
+        val shield = privacyCover ?: makePrivacyCover().also { privacyCover = it }
+        if (shield.parent !== decor) {
+            (shield.parent as? ViewGroup)?.removeView(shield)
+            decor.addView(shield, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            ))
+        }
+        shield.bringToFront()
+        shield.invalidate()
+
+        if (privacyAccessibilityTarget == null) {
+            findViewById<View>(android.R.id.content)?.let { content ->
+                privacyAccessibilityTarget = content
+                previousAccessibility = content.importantForAccessibility
+                content.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            }
+        }
+    }
+
+    private fun revealIfForeground() {
+        // onResume may run before the window actually returns to the user.
+        if (!privacyResumed || !hasWindowFocus()) return
+        privacyCover?.let { cover -> (cover.parent as? ViewGroup)?.removeView(cover) }
+        privacyCover = null
+        privacyAccessibilityTarget?.importantForAccessibility = previousAccessibility
+        privacyAccessibilityTarget = null
+        if (privacySecureFlagAdded) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            privacySecureFlagAdded = false
+        }
+    }
+
+    private fun makePrivacyCover() = FrameLayout(this).apply {
+        setBackgroundColor(AndroidColor.BLACK)
+        isClickable = true
+        isFocusable = true
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        contentDescription = "Содержимое ProMax скрыто"
+
+        val labels = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            addView(TextView(this@MainActivity).apply {
+                text = "ProMax"
+                textSize = 26f
+                setTextColor(AndroidColor.WHITE)
+                gravity = Gravity.CENTER
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "Содержимое скрыто"
+                textSize = 16f
+                setTextColor(AndroidColor.LTGRAY)
+                gravity = Gravity.CENTER
+            })
+        }
+        addView(labels, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
+        ))
     }
     private val vault by lazy { Vault(applicationContext) }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        // Disable task-switcher snapshots without disabling foreground screenshots.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(false)
         enableEdgeToEdge()
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = accent, background = Color.Black, surface = panel)) {
@@ -84,6 +196,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         var tab by remember { mutableIntStateOf(0) }
+        var selectedProfile by remember(client.self) { mutableStateOf<Long?>(null) }
         var chat by remember { mutableStateOf("") }
         var query by remember { mutableStateOf("") }
         var draft by remember { mutableStateOf("") }
@@ -109,6 +222,12 @@ class MainActivity : ComponentActivity() {
                     if (confirm) send() else { open("tel:$call", Intent.ACTION_DIAL); call = "" }
                 }) { Text(if (confirm) "Сохранить" else "Открыть телефон") } },
                 dismissButton = { TextButton(onClick = { call = ""; confirm = false }) { Text("Отмена") } })
+        }
+        selectedProfile?.let { id ->
+            val known = client.names[id] ?: if (id == client.self) "Мой профиль MAX" else null
+            ContactProfileDialog(client,id,known,{ selectedProfile = null },{ roomID ->
+                selectedProfile = null; client.openRoom = roomID; tab = 0; query = ""
+            })
         }
         if (create) {
             var name by remember { mutableStateOf("") }
@@ -177,12 +296,17 @@ class MainActivity : ComponentActivity() {
                         1,2 -> {
                             if (client.stage == Stage.READY && tab == 1) {
                                 Text("Контакты MAX",fontWeight = FontWeight.Bold)
-                                Field(query,{ query = it },"Поиск контактов")
-                                val contacts = client.names.filter { it.key != client.self && it.value.contains(query,true) }.toList().sortedBy { it.second }
+                                Field(query,{ query = it },"Имя или ID")
+                                val searchedID = ContactMetadata.parseID(query)
+                                if (searchedID != null) TextButton(onClick = { selectedProfile = searchedID }) { Text("Найти пользователя MAX по ID $searchedID") }
+                                val contacts = client.names.filter { it.key != client.self && (it.value.contains(query,true) || it.key == searchedID) }.toList().sortedBy { it.second }
                                 val byPeer = client.rooms.values.associateBy { it.peer }
                                 contacts.forEach { (id,name) ->
                                     val room = byPeer[id]
-                                    TextButton(enabled = room != null,onClick = { client.openRoom = room?.id; tab = 0; query = "" }) { Text(name) }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        TextButton(onClick = { selectedProfile = id },modifier = Modifier.weight(1f)) { Text(name) }
+                                        if (room != null) IconButton(onClick = { client.openRoom = room.id; tab = 0; query = "" }) { Icon(Icons.Default.Email,"Открыть чат") }
+                                    }
                                 }
                             }
                             if (client.stage == Stage.READY && tab == 2) {
@@ -217,12 +341,28 @@ class MainActivity : ComponentActivity() {
                         else -> {
                             Image(painterResource(R.drawable.fox),"ProMax",Modifier.size(100.dp).align(Alignment.CenterHorizontally))
                             Text("ProMax 0.1.0 Beta",fontSize = 22.sp,fontWeight = FontWeight.Bold)
+                            if (client.self > 0) TextButton(onClick = { selectedProfile = client.self }) { Text("Мой профиль MAX · ID ${client.self}") }
                             for ((key,label) in listOf("greet" to "Приветственный стикер","first" to "Подтверждать первую запись","protect" to "Подтверждать звонки")) {
                                 Row(Modifier.fillMaxWidth().background(panel,pill).padding(horizontal = 16.dp,vertical = 6.dp),verticalAlignment = Alignment.CenterVertically) {
                                     Text(label,Modifier.weight(1f))
                                     Switch(root.optBoolean(key,key!="greet"),{ enabled -> save({ it.put(key,enabled) }) }, enabled = !busy)
                                 }
                             }
+                            NativeSettingsTransfer(
+                                current = NativeSettingsPatch(
+                                    showGreeting = root.optBoolean("greet",false),
+                                    confirmFirst = root.optBoolean("first",true),
+                                    confirmCalls = root.optBoolean("protect",true)
+                                ),
+                                busy = busy,
+                                onApply = { patch, done ->
+                                    save({ values ->
+                                        patch.showGreeting?.let { values.put("greet",it) }
+                                        patch.confirmFirst?.let { values.put("first",it) }
+                                        patch.confirmCalls?.let { values.put("protect",it) }
+                                    }, done)
+                                }
+                            )
                             TextButton(onClick = { open("https://proma-x.xyz/") }) { Text("Сайт ProMax ↗") }
                         }
                     }

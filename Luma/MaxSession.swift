@@ -533,6 +533,17 @@ extension MaxSession {
         updated.text = text
         merge([updated],chat)
     }
+    func contactMetadata(_ id: Int) async throws -> MaxContactMetadata? {
+        guard stage == .ready, account > 0, id > 0 else { throw WireError.missing }
+        let owner = account, current = generation
+        try Task.checkCancellation()
+        let response = try await request(32, ["contactIds": [id]])
+        try Task.checkCancellation()
+        guard MaxContactMetadata.accepts(account: owner, generation: current, currentAccount: account,
+                                         currentGeneration: generation, ready: stage == .ready) else { throw WireError.disconnected }
+        return MaxContactMetadata.exact(response, id: id)
+    }
+
     func searchMessages(_ text:String,in chat:Int) async throws -> [RemoteMessage] {
         guard stage == .ready, chats[chat] != nil, !text.isEmpty else { throw WireError.missing }
         let current = generation

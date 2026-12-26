@@ -68,6 +68,11 @@ def capture():
         raise RuntimeError("Only run this capture on a disposable Android emulator.")
     if adb("shell", "pm", "path", PKG).startswith("package:") is False:
         raise RuntimeError("Install the isolated screenshots APK first.")
+    # On a verified disposable emulator, use the requested dark system appearance.
+    adb("shell", "cmd", "uimode", "night", "yes")
+    night_mode = adb("shell", "cmd", "uimode", "night")
+    if night_mode != "Night mode: yes":
+        raise RuntimeError(f"Could not enable dark system appearance: {night_mode!r}")
     OUT.mkdir(parents=True, exist_ok=True)
     records, hashes = [], set()
     for scene, marker, tab in SCENES:
@@ -96,6 +101,7 @@ def capture():
         print(f"Captured {scene}: {w}x{h}", flush=True)
     manifest = dict(commit=os.environ.get("GITHUB_SHA"), source="Android Emulator / adb screencap",
                     package=PKG, data="synthetic / no network permission",
+                    appearance="dark", system_night_mode=night_mode,
                     api=adb("shell","getprop","ro.build.version.sdk"),
                     model=adb("shell","getprop","ro.product.model"), images=records)
     (OUT / "manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding="utf-8")

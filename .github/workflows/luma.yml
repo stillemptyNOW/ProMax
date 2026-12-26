@@ -45,8 +45,10 @@ jobs:
       - name: Capture native login
         continue-on-error: true
         run: |
+          set -euo pipefail
           xcrun simctl boot "$PHONE" || true
           xcrun simctl bootstatus "$PHONE" -b
+          xcrun simctl ui "$PHONE" appearance dark
           xcrun simctl install "$PHONE" build/Build/Products/Debug-iphonesimulator/ProMax.app
           xcrun simctl terminate "$PHONE" io.github.stillemptynow.promax || true
           xcrun simctl launch "$PHONE" io.github.stillemptynow.promax --promax-preview login
@@ -60,9 +62,11 @@ jobs:
       - name: Capture interface on iOS Simulator (synthetic fixtures)
         continue-on-error: true
         run: |
-          set -o pipefail
+          set -euo pipefail
           xcrun simctl boot "$PHONE" || true
           xcrun simctl bootstatus "$PHONE" -b
+          xcrun simctl ui "$PHONE" appearance dark
+          echo "PROMAX_PREVIEW_APPEARANCE=dark" >> "$GITHUB_ENV"
           xcrun simctl status_bar "$PHONE" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100 || true
           xcodebuild -project ProMax.xcodeproj -scheme ProMax -configuration Debug -destination "platform=iOS Simulator,id=$PHONE" -derivedDataPath build -parallel-testing-enabled NO -only-testing:ProMaxPreviewTests -resultBundlePath PreviewResults.xcresult test
       - name: Export verified interface screenshots
@@ -106,6 +110,7 @@ jobs:
                          for d in group if d["udid"] == phone), {"udid": phone})
           provenance = {"commit": os.environ["GITHUB_SHA"], "run_id": os.environ["GITHUB_RUN_ID"],
                         "fixture_data": True, "device": device,
+                        "appearance": os.environ["PROMAX_PREVIEW_APPEARANCE"],
                         "xcode": subprocess.check_output(["xcodebuild", "-version"], text=True).strip(),
                         "captured": sorted(captured), "missing": [x for x in expected if x not in captured]}
           (output / "provenance.json").write_text(json.dumps(provenance, indent=2))

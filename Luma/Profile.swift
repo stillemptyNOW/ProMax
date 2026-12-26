@@ -47,6 +47,8 @@ private struct Identity: Codable {
 
 struct MyProfile: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var session: MaxSession
+    @State private var serverMetadata: MaxContactMetadata?
     @State private var info = Identity()
     @State private var draft = Identity()
     @State private var editing = false
@@ -119,6 +121,13 @@ struct MyProfile: View {
                 stories = try SavedStory.load().items
             } catch { self.error = true }
         }
+        .task(id: session.account) {
+            serverMetadata = nil
+            let id = session.account
+            guard session.stage == .ready, id > 0 else { return }
+            let result = try? await session.contactMetadata(id)
+            if session.account == id && !Task.isCancelled { serverMetadata = result }
+        }
         .task(id: selection) {
             guard let selection else { return }
             loading = true
@@ -165,6 +174,10 @@ struct MyProfile: View {
         VStack(spacing: 14) {
             Text(info.name).font(.title.bold())
             Text("Локальный профиль").font(.subheadline).opacity(0.75)
+            if session.stage == .ready && session.account > 0 {
+                MaxContactMetadataRows(id:session.account,registeredAt:serverMetadata?.id == session.account ? serverMetadata?.registeredAt : nil)
+                    .padding().background(.black.opacity(0.75),in: RoundedRectangle(cornerRadius:22))
+            }
             VStack(alignment: .leading,spacing: 10) {
                 if !info.phone.isEmpty { Label(info.phone,systemImage:"phone") }
                 if !info.handle.isEmpty { Label(info.handle,systemImage:"at") }

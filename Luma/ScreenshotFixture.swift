@@ -88,6 +88,12 @@ enum ScreenshotFixture {
                  "lastMessage":["text":"Список дел на неделю","time":time-60000] as Fields]
             ]
             return ["profile":["contact":["id":1]],"contacts":contacts,"chats":chats]
+        case 32:
+            guard let ids = data?["contactIds"] as? [Int], ids.count == 1, let id = ids.first else { throw WireError.malformed }
+            let names = [1:"Демо Пользователь",2:"Алиса (демо)",3:"Миша (демо)"]
+            guard let name = names[id] else { return ["contacts":[Fields]()] }
+            return ["contacts":[["id":id,"registrationTime":1750000000000,
+                                 "names":[["type":"ONEME","name":name] as Fields]] as Fields]]
         case 49:
             return ["messages":data?["chatId"] as? Int == 41 ? rows : [Fields]()]
         case 79: return ["history":[Fields]()]

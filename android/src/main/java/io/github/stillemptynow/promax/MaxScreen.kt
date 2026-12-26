@@ -31,6 +31,7 @@ import java.util.Date
     var value by remember(client.stage) { mutableStateOf("") }
 
     var lookup by remember { mutableStateOf("") }
+    var lookupContact by remember(client.self) { mutableStateOf<Long?>(null) }
     var menu by remember { mutableStateOf(false) }
     var forget by remember { mutableStateOf(false) }
     val requestAlerts = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { client.changeAlerts(it) }
@@ -44,6 +45,11 @@ import java.util.Date
         text = { Text("Для отзыва доступа завершите сеанс в разделе устройств MAX.") },
         confirmButton = { TextButton(onClick = { forget = false; client.clear(); lookup = ""; value = "" }) { Text("Удалить") } },
         dismissButton = { TextButton(onClick = { forget = false }) { Text("Отмена") } })
+    lookupContact?.let { id ->
+        ContactProfileDialog(client,id,client.names[id],{ lookupContact = null },{ chat ->
+            lookupContact = null; client.openRoom = chat
+        })
+    }
     val room = client.openRoom?.let { client.rooms[it] }
     if (room != null && client.stage == Stage.READY) {
         Conversation(client,room,protect,greet) { client.openRoom = null }
@@ -109,8 +115,10 @@ import java.util.Date
             }
         }
     } else {
-        OutlinedTextField(lookup,{lookup = it},Modifier.fillMaxWidth(),shape = CircleShape,singleLine = true,placeholder = { Text("Чаты и последние сообщения") })
-        val rooms = client.rooms.values.filter { it.title.contains(lookup,true) || it.preview.contains(lookup,true) }.sortedByDescending { it.time }
+        OutlinedTextField(lookup,{lookup = it},Modifier.fillMaxWidth(),shape = CircleShape,singleLine = true,placeholder = { Text("Чаты, сообщения или ID") })
+        val id = ContactMetadata.parseID(lookup)
+        if (id != null) TextButton(onClick = { lookupContact = id }) { Text("Найти пользователя MAX по ID $id") }
+        val rooms = client.rooms.values.filter { it.title.contains(lookup,true) || it.preview.contains(lookup,true) || (id != null && it.peer == id) }.sortedByDescending { it.time }
         LazyColumn(Modifier.weight(1f)) {
             if (rooms.isEmpty()) item { Text("Чаты не найдены",color = Color.LightGray) }
             items(rooms,key = { it.id }) { row ->
@@ -171,6 +179,7 @@ import java.util.Date
     var running by remember { mutableStateOf(false) }
     var query by remember(room.id) { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
+    var showProfile by remember(room.id, client.self) { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
     val rows = client.history[room.id].orEmpty()
@@ -194,10 +203,16 @@ import java.util.Date
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },title = { Text("Отправить в «${room.title}»?") },
         text = { Text((fire?.let { DateFormat.getDateTimeInstance().format(Date(it)) + " · " } ?: "") + draft.take(160)) },confirmButton = { TextButton(onClick = { send() }) { Text("Отправить") } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("Отмена") } })
+    if (showProfile) room.peer?.let { peer ->
+        ContactProfileDialog(client,peer,client.names[peer] ?: room.title,{ showProfile = false })
+    }
     Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(10.dp),verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = exit,enabled = !sending,modifier = Modifier.background(panel,CircleShape)) { Icon(Icons.Default.ArrowBack,"Назад") }
         if (searching) OutlinedTextField(query,{query = it},Modifier.weight(1f),shape = CircleShape,singleLine = true,placeholder = { Text("Поиск по чату") })
-        else Box(Modifier.weight(1f).background(panel,CircleShape).padding(12.dp),contentAlignment = Alignment.Center) { Text(room.title,maxLines = 1,fontWeight = FontWeight.Bold) }
+        else {
+            Box(Modifier.weight(1f).background(panel,CircleShape).padding(12.dp),contentAlignment = Alignment.Center) { Text(room.title,maxLines = 1,fontWeight = FontWeight.Bold) }
+            if (room.peer != null) IconButton(onClick = { showProfile = true }) { Icon(Icons.Default.Person,"Профиль пользователя") }
+        }
         IconButton(onClick = { searching = !searching; query = "" },modifier = Modifier.background(panel,CircleShape)) { Icon(if (searching) Icons.Default.Close else Icons.Default.Search,"Поиск") }
     }
     if (searching && query.isNotBlank()) TextButton(enabled = !running,onClick = {
