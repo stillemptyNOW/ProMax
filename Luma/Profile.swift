@@ -96,7 +96,7 @@ struct MyProfile: View {
 }
 
 // Existing local data and editor remain on this iPhone, independent of MAX.
-private struct LocalProfile: View {
+struct LocalProfile: View {
     @Environment(\.dismiss) private var dismiss
     @State private var info = Identity()
     @State private var draft = Identity()
