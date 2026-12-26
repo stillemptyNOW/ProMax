@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
+import androidx.activity.viewModels
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -36,6 +37,7 @@ private val accent = Color(0xffb0afff)
 private val pill = RoundedCornerShape(24.dp)
 
 class MainActivity : ComponentActivity() {
+    private val client by viewModels<MaxClient>()
     private val vault by lazy { Vault(applicationContext) }
 
     override fun onCreate(state: Bundle?) {
@@ -116,7 +118,10 @@ class MainActivity : ComponentActivity() {
                 }) { Text("Создать") } }, dismissButton = { TextButton(onClick = { create = false }) { Text("Отмена") } })
         }
         Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (chat.isNotEmpty()) {
+            var local by remember { mutableStateOf(false) }
+            if (tab == 0 && !local) {
+                MaxScreen(client,root.optBoolean("first",true),root.optBoolean("greet")) { local = true }
+            } else if (chat.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     IconButton(onClick = { leave() }, enabled = !busy, modifier = Modifier.background(panel,CircleShape)) { Icon(Icons.Default.Close,"Назад") }
                     Column(Modifier.weight(1f,false).background(panel,pill).padding(horizontal = 20.dp, vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -148,14 +153,14 @@ class MainActivity : ComponentActivity() {
                 }
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(tabs[tab], Modifier.weight(1f), fontSize = 30.sp,fontWeight = FontWeight.Bold)
+                    Text(if (tab == 0) "Заметки" else tabs[tab], Modifier.weight(1f), fontSize = 30.sp,fontWeight = FontWeight.Bold)
                     if (tab == 0) IconButton(onClick = { create = true }) { Icon(Icons.Default.Add,"Создать чат") }
                 }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     when(tab) {
                         0 -> {
                             Field(query,{ query = it },"Поиск в записях")
-                            Button(onClick = { open("https://web.max.ru/") }) { Text("Открыть MAX Web ↗") }
+                            TextButton(onClick = { local = false }) { Text("Вернуться в MAX") }
                             Text("Локальные записи сохраняются только здесь. Синхронизации с MAX нет.",color = Color.LightGray)
                             chats.keys().asSequence().filter { it.contains(query,true) || chats.getJSONArray(it).toString().contains(query,true) }.forEach { title ->
                                 Row(Modifier.fillMaxWidth().background(panel,pill).clickable { chat = title; query = "" }.padding(16.dp)) {
@@ -193,9 +198,11 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
+            if (chat.isEmpty()) {
                 Row(Modifier.fillMaxWidth().background(panel,CircleShape).padding(5.dp)) {
                     tabs.forEachIndexed { index, label ->
-                        Column(Modifier.weight(1f).background(if (tab==index) Color(0xff363641) else Color.Transparent,CircleShape).clickable { tab = index; query = "" }.padding(vertical = 8.dp),horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(Modifier.weight(1f).background(if (tab==index) Color(0xff363641) else Color.Transparent,CircleShape).clickable { tab = index; local = false; query = "" }.padding(vertical = 8.dp),horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(symbols[index],null,tint = if (index==tab) accent else Color.White)
                             Text(label,fontSize = 11.sp,maxLines = 1)
                         }

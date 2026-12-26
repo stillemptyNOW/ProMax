@@ -30,9 +30,9 @@ internal object Envelope {
     }
 }
 
-internal class Vault(context: Context) {
-    private val file = AtomicFile(context.noBackupFilesDir.resolve("promax-native.enc"))
-    private val alias = "ProMax.Local.v1"
+internal class Vault(context: Context, scope:String = "native") {
+    private val file = AtomicFile(context.noBackupFilesDir.resolve("promax-$scope.enc"))
+    private val alias = if (scope == "native") "ProMax.Local.v1" else "ProMax.Session.v1"
     private val key by lazy {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         store.getKey(alias, null) as? SecretKey ?: run {
