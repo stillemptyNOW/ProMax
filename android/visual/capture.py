@@ -41,16 +41,105 @@ def adb(*args, raw=False):
     return data if raw else data.decode("utf-8", errors="replace").strip()
 
 
-def visible_nodes():
+# Only one recovery is permitted for the entire disposable AVD run.
+# Run #16 diagnostics showed the actual ProMax login resumed behind a
+# background Pixel Launcher ANR, not a ProMax crash or missing login UI.
+launcher_recoveries = 0
+
+
+def read_hierarchy():
     adb("shell", "uiautomator", "dump", DUMP)
-    root = ET.fromstring(adb("exec-out", "cat", DUMP, raw=True))
+    return ET.fromstring(adb("exec-out", "cat", DUMP, raw=True))
+
+
+def bounds(n):
+    coords = list(map(int, re.findall(r"-?\d+", n.get("bounds", ""))))
+    if len(coords) != 4 or coords[2] <= coords[0] or coords[3] <= coords[1]:
+        return None
+    return coords
+
+
+def focus_state():
+    window = adb("shell", "dumpsys", "window").splitlines()
+    activity = adb("shell", "dumpsys", "activity", "activities").splitlines()
+
+    def single(lines, key):
+        selected = [line.strip() for line in lines if line.strip().startswith(key)]
+        return selected[0] if len(selected) == 1 else ""
+
+    return (single(window, "mCurrentFocus="), single(window, "mFocusedApp="),
+            single(activity, "topResumedActivity="))
+
+
+def target_resumed(state):
+    exact_activity = r"\bu0 " + re.escape(ACTIVITY) + r"(?=[ }])"
+    return bool(re.search(exact_activity, state[1]) and re.search(exact_activity, state[2]))
+
+
+def target_foreground(state):
+    exact_package = r"\bu0 " + re.escape(PKG) + r"(?=[/ }])"
+    return target_resumed(state) and bool(re.search(exact_package, state[0]))
+
+
+def launcher_anr_focus(state):
+    exact_launcher = r"\bu0 Application Not Responding: com\.google\.android\.apps\.nexuslauncher(?=[ }])"
+    return target_resumed(state) and bool(re.search(exact_launcher, state[0]))
+
+
+def recover_launcher_anr(root, state=None):
+    global launcher_recoveries
+    # Match the actual Android system dialog, not a generic "Close app" label,
+    # and never click a ProMax ANR, permission dialog, or another system app.
+    title = [n for n in root.iter("node") if n.get("package") == "android"
+             and n.get("resource-id") == "android:id/alertTitle"
+             and n.get("text") == "Pixel Launcher isn't responding" and bounds(n)]
+    close = [n for n in root.iter("node") if n.get("package") == "android"
+             and n.get("resource-id") == "android:id/aerr_close"
+             and n.get("text") == "Close app" and n.get("clickable") == "true"
+             and n.get("enabled") == "true" and bounds(n)]
+    if len(title) != 1 or len(close) != 1:
+        return False
+    if state is None:
+        state = focus_state()
+    if not launcher_anr_focus(state):
+        return False
+    if adb("shell", "getprop", "ro.kernel.qemu") != "1":
+        raise RuntimeError("Launcher recovery refused outside a disposable emulator.")
+    if launcher_recoveries != 0:
+        raise RuntimeError("Pixel Launcher ANR repeated after the single allowed recovery.")
+    # Recheck the focused process immediately before the exact system action.
+    if not launcher_anr_focus(focus_state()):
+        return False
+    l, t, r, b = bounds(close[0])
+    launcher_recoveries += 1
+    adb("shell", "input", "tap", str((l+r)//2), str((t+b)//2))
+    print("Dismissed exact background Pixel Launcher ANR on disposable AVD; requiring real ProMax focus and UI.", flush=True)
+    return True
+
+
+def ensure_foreground():
+    deadline = time.monotonic() + 35
+    state = ("", "", "")
+    while time.monotonic() < deadline:
+        try:
+            state = focus_state()
+            if target_foreground(state):
+                return
+            if launcher_anr_focus(state):
+                recover_launcher_anr(read_hierarchy(), state)
+        except (ET.ParseError, subprocess.SubprocessError):
+            pass
+        time.sleep(0.5)
+    raise RuntimeError(f"Expected screenshot MainActivity foreground, observed {state!r}")
+
+
+def visible_nodes():
+    root = read_hierarchy()
+    if recover_launcher_anr(root):
+        return
     for n in root.iter("node"):
-        if n.get("package") != PKG:
-            continue
-        coords = list(map(int, re.findall(r"-?\d+", n.get("bounds", ""))))
-        if len(coords) != 4 or coords[2] <= coords[0] or coords[3] <= coords[1]:
-            continue
-        yield n
+        if n.get("package") == PKG and bounds(n):
+            yield n
 
 
 def matches(n, label, allow_merged=False):
@@ -156,6 +245,8 @@ def channel_filter():
 
 
 def capture():
+    global launcher_recoveries
+    launcher_recoveries = 0
     if adb("shell", "getprop", "ro.kernel.qemu") != "1":
         raise RuntimeError("Only run this capture on a disposable Android emulator.")
     if adb("shell", "pm", "path", PKG).startswith("package:") is False:
@@ -173,6 +264,7 @@ def capture():
                      "--es", "visual_scene",scene)
         if "Status: ok" not in launch:
             raise RuntimeError(f"{scene}: activity did not start: {launch}")
+        ensure_foreground()
         if tab:
             node("Мира", allow_merged=True)
             tap(tab)
@@ -216,8 +308,11 @@ def capture():
             open_archive()
             long_press("Семейный чат")
             node("Вернуть", allow_merged=True)
-        node(marker, allow_merged=True)  # Match semantic text in the actual app, not a fixed sleep.
+        ensure_foreground()
+        node(marker, allow_merged=True)  # Require genuine visible app semantics after any recovery.
         png = adb("exec-out","screencap","-p",raw=True)
+        if not target_foreground(focus_state()):
+            raise RuntimeError(f"{scene}: foreground changed during screenshot")
         if png[:8] != b"\x89PNG\r\n\x1a\n" or png[12:16] != b"IHDR":
             raise RuntimeError(f"{scene}: invalid PNG")
         w, h = struct.unpack(">II", png[16:24])
@@ -234,6 +329,7 @@ def capture():
         print(f"Captured {scene}: {w}x{h}", flush=True)
     manifest = dict(commit=os.environ.get("GITHUB_SHA"), source="Android Emulator / adb screencap",
                     package=PKG, data="synthetic / no network permission",
+                    launcher_anr_recoveries=launcher_recoveries,
                     folder_fixture="Synthetic GET272 via actual FolderWire; account-scoped in-memory archive; restore/rearchive and filter interactions asserted",
                     appearance="oled", theme_source="screenshots-only persisted OLED Black preference; actual settings appearance label",
                     system_night_mode=night_mode,
