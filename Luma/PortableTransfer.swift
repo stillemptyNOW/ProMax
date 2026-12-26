@@ -284,7 +284,9 @@ enum DeletedArchiveCodec {
     }
 
     private static func valid(_ row: DeletedArchiveRecord, account: String) -> Bool {
-        guard row.accountId == account, positive(row.senderId),
+        // Own deleted messages are never valid archive records. This is only
+        // a structural exclusion; v1 does not prove receipt or protection.
+        guard row.accountId == account, positive(row.senderId), row.senderId != account,
               let chat = Int64(row.chatId), chat != 0, String(chat) == row.chatId,
               positive(row.time), let time = Int64(row.time), time <= 253_402_300_799_999,
               !row.messageId.isEmpty, row.messageId.utf8.count <= 128,

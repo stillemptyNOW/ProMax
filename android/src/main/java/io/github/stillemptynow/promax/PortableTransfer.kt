@@ -234,7 +234,9 @@ internal object DeletedArchiveCodec {
     private fun valid(row: DeletedArchiveRecord, account: String): Boolean {
         val chat = row.chatId.toLongOrNull() ?: return false
         val time = row.time.toLongOrNull() ?: return false
-        return row.accountId == account && positive(row.senderId) && chat != 0L && chat.toString() == row.chatId &&
+        // Own deleted messages are never valid archive records. This is only
+        // a structural exclusion; v1 does not prove receipt or protection.
+        return row.accountId == account && positive(row.senderId) && row.senderId != account && chat != 0L && chat.toString() == row.chatId &&
             positive(row.time) && time <= 253_402_300_799_999L && ids.matches(row.messageId) &&
             Charsets.UTF_8.newEncoder().canEncode(row.text) && row.text.toByteArray().size <= MAX_TEXT_BYTES && !row.text.contains('\u0000')
     }

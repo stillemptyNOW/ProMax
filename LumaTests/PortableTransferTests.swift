@@ -69,8 +69,29 @@ final class PortableTransferTests: XCTestCase {
         XCTAssertThrowsError(try NativeSettingsLink.preview(link(#"{"format":"ProMax","version":1,"settings":{"app_theme_mode":"system","app_amoled":true}}"#,prefix:"v1."),supportsAppearance:true))
     }
 
-    private func row(_ id: String = "10", account: String = "42", text: String = "test note") -> DeletedArchiveRecord {
-        DeletedArchiveRecord(accountId:account,chatId:"-5",messageId:id,senderId:"100",time:"1730000000000",text:text)
+    private func row(_ id: String = "10", account: String = "42", text: String = "test note", sender: String = "100") -> DeletedArchiveRecord {
+        DeletedArchiveRecord(accountId:account,chatId:"-5",messageId:id,senderId:sender,time:"1730000000000",text:text)
+    }
+
+    func testDeletedPayloadRejectsOwnRecordAtEveryCodecBoundary() throws {
+        let incoming = DeletedArchivePayload(accountId:"42", messages:[row()])
+        let own = DeletedArchivePayload(accountId:"42", messages:[row("11", sender:"42")])
+        let mixed = DeletedArchivePayload(accountId:"42", messages:incoming.messages + own.messages)
+
+        // A structurally valid incoming record still round-trips; this says
+        // nothing about whether an actual received message may be retained.
+        let bytes = try DeletedArchiveCodec.encodeForEncryption(incoming,currentAccount:"42")
+        XCTAssertEqual(try DeletedArchiveCodec.decodeAfterDecryption(bytes,currentAccount:"42"),incoming)
+        XCTAssertThrowsError(try DeletedArchiveCodec.encodeForEncryption(own,currentAccount:"42"))
+        XCTAssertThrowsError(try DeletedArchiveCodec.encodeForEncryption(mixed,currentAccount:"42"))
+
+        // Check a preexisting/synthetic v1 byte payload directly, because the
+        // corrected encoder itself must refuse to create these bytes.
+        let invalid = #"{"format":"ProMaxDeletedPayload","version":1,"accountId":"42","messages":[{"accountId":"42","chatId":"-5","messageId":"11","senderId":"42","time":"1730000000000","text":"fixture","deleted":true}]}"#
+        XCTAssertThrowsError(try DeletedArchiveCodec.decodeAfterDecryption(Data(invalid.utf8),currentAccount:"42"))
+        XCTAssertThrowsError(try DeletedArchiveCodec.merged(incoming,mixed,currentAccount:"42"))
+        XCTAssertThrowsError(try DeletedArchiveCodec.merged(own,incoming,currentAccount:"42"))
+        XCTAssertEqual(incoming.messages,[row()])
     }
 
     func testDeletedPayloadAccountAndMerge() throws {

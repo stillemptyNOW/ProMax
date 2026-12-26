@@ -72,8 +72,28 @@ class PortableTransferTest {
         assertEquals(NativeSettingsPatch(confirmFirst=false),review.patch)
     }
 
-    private fun row(id:String="10",account:String="42",text:String="test note") =
-        DeletedArchiveRecord(account,"-5",id,"100","1730000000000",text)
+    private fun row(id:String="10",account:String="42",text:String="test note",sender:String="100") =
+        DeletedArchiveRecord(account,"-5",id,sender,"1730000000000",text)
+
+    @Test fun deletedPayloadRejectsOwnRecordAtEveryCodecBoundary() {
+        val incoming = DeletedArchivePayload("42",listOf(row()))
+        val own = DeletedArchivePayload("42",listOf(row("11",sender="42")))
+        val mixed = DeletedArchivePayload("42",incoming.messages + own.messages)
+
+        // A structurally valid incoming record can round-trip; this does not
+        // establish retention permission for real received messages.
+        val bytes = DeletedArchiveCodec.encodeForEncryption(incoming,"42")
+        assertEquals(incoming,DeletedArchiveCodec.decodeAfterDecryption(bytes,"42"))
+        assertThrows(IllegalArgumentException::class.java) { DeletedArchiveCodec.encodeForEncryption(own,"42") }
+        assertThrows(IllegalArgumentException::class.java) { DeletedArchiveCodec.encodeForEncryption(mixed,"42") }
+
+        // Exercise raw v1 input since the corrected encoder refuses the row.
+        val invalid = """{"format":"ProMaxDeletedPayload","version":1,"accountId":"42","messages":[{"accountId":"42","chatId":"-5","messageId":"11","senderId":"42","time":"1730000000000","text":"fixture","deleted":true}]}"""
+        assertThrows(IllegalArgumentException::class.java) { DeletedArchiveCodec.decodeAfterDecryption(invalid.toByteArray(),"42") }
+        assertThrows(IllegalArgumentException::class.java) { DeletedArchiveCodec.merged(incoming,mixed,"42") }
+        assertThrows(IllegalArgumentException::class.java) { DeletedArchiveCodec.merged(own,incoming,"42") }
+        assertEquals(listOf(row()),incoming.messages)
+    }
 
     @Test fun deletedPayloadAccountAndMerge() {
         val existing = DeletedArchivePayload("42",listOf(row()))
