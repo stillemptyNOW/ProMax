@@ -309,14 +309,60 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
     var showProfile by remember(room.id, client.self) { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
+    val selectionScope = client.currentDeleteScope(room.id)
+    var selectedDeletes by remember(owner,room.id,selectionScope) { mutableStateOf<Set<String>>(emptySet()) }
+    var deleteConfirmation by remember(owner,room.id,selectionScope) { mutableStateOf<DeleteConfirmation?>(null) }
+    var deleteForEveryone by remember(selectionScope) { mutableStateOf(false) }
+    var deleting by remember(selectionScope) { mutableStateOf(false) }
+    val selectionMode = selectedDeletes.isNotEmpty() || deleting
     val rows = client.history[room.id].orEmpty()
+    fun selectDelete(row: Line) {
+        if (!deleting && row.id in selectedDeletes) selectedDeletes = selectedDeletes - row.id
+        else if (!deleting && !searching && !sending && client.canDeleteOwn(room.id,row)) {
+            if (selectedDeletes.size < MAX_DELETE_BATCH) {
+                recording.cancel()
+                selectedDeletes = selectedDeletes + row.id
+            } else client.issue = "Можно выбрать не более $MAX_DELETE_BATCH сообщений за раз."
+        }
+    }
+    fun deleteConfirmed(confirmation: DeleteConfirmation) {
+        if (deleting || confirmation.scope != selectionScope || client.currentDeleteScope(room.id) != confirmation.scope) {
+            deleteConfirmation = null
+            return
+        }
+        val everyone = deleteForEveryone
+        deleteConfirmation = null
+        deleting = true
+        scope.launch {
+            try {
+                val result = client.deleteOwn(confirmation,everyone)
+                if (client.currentDeleteScope(room.id) == confirmation.scope) {
+                    if (result == null) client.issue = "Выбранные записи больше не подтверждены или недоступны для удаления."
+                    else {
+                        selectedDeletes = selectedDeletes - result.confirmed.map { it.toString() }.toSet()
+                        if (result.remaining.isNotEmpty()) client.issue =
+                            "MAX подтвердил удаление ${result.confirmed.size} из ${result.requested.size}. Остальные не подтверждены. Проверьте историю; их повторное удаление здесь отключено."
+                    }
+                }
+            } finally { deleting = false }
+        }
+    }
+    val replyVisible = reply?.let { client.canShowMessage(room.id,it) } ?: true
+    val currentSearchResults = results?.filter { client.canShowMessage(room.id,it) }
+    LaunchedEffect(rows,replyVisible,currentSearchResults) {
+        val existing = rows.map { it.id }.toSet()
+        selectedDeletes = selectedDeletes.intersect(existing)
+        if (!replyVisible) reply = null
+        if (results != currentSearchResults) results = currentSearchResults
+    }
     val listState = rememberLazyListState()
     val receiptHost = remember(context) { receiptActivity(context) }
     val receiptRows = rememberUpdatedState(remember(rows) { rows.associateBy { it.id } })
     val receiptViewAllowed = LocalWindowInfo.current.isWindowFocused && !client.antiRead &&
         client.stage == Stage.READY && !client.incoming && client.issue == null &&
         !searching && query.isBlank() && results == null && !running && !sending && !confirm &&
-        !showProfile && queue == null && !options && !emojiMenu && !recording.busy
+        !showProfile && queue == null && !options && !emojiMenu && !recording.busy &&
+        !selectionMode && deleteConfirmation == null
     val currentReceiptViewAllowed = rememberUpdatedState(receiptViewAllowed)
     fun visibleReceiptRows(): List<Line> {
         val layout = listState.layoutInfo
@@ -345,7 +391,12 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
     val clock = remember { java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()) }
     LaunchedEffect(room.id) { client.load(room.id) }
     LaunchedEffect(query) { results = null }
-    BackHandler { if (searching) { searching = false; query = "" } else if (!sending) exit() }
+    BackHandler {
+        if (deleting) return@BackHandler
+        if (selectedDeletes.isNotEmpty()) selectedDeletes = emptySet()
+        else if (searching) { searching = false; query = "" }
+        else if (!sending) exit()
+    }
     fun send() {
         if (sending) return
         confirm = false; sending = true
@@ -357,6 +408,23 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
             sending = false
         }
     }
+    deleteConfirmation?.let { confirmation ->
+        AlertDialog(onDismissRequest={ deleteConfirmation=null },title={Text("Удалить сообщений: ${confirmation.requested.size}?")},
+            text={
+                Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        RadioButton(selected=!deleteForEveryone,onClick={deleteForEveryone=false})
+                        Text("Только у меня в MAX",Modifier.clickable { deleteForEveryone=false })
+                    }
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        RadioButton(selected=deleteForEveryone,onClick={deleteForEveryone=true})
+                        Text("У всех участников",Modifier.clickable { deleteForEveryone=true })
+                    }
+                    Text("Действие нельзя отменить. Исчезнут только записи, удаление которых подтвердит MAX.")
+                }
+            },confirmButton={TextButton(onClick={deleteConfirmed(confirmation)}) { Text("Удалить",color=MaterialTheme.colorScheme.error) }},
+            dismissButton={TextButton(onClick={deleteConfirmation=null}) { Text("Отмена") }})
+    }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },title = { Text("Отправить в «${room.title}»?") },
         text = { Text((fire?.let { DateFormat.getDateTimeInstance().format(Date(it)) + " · " } ?: "") + draft.take(160)) },confirmButton = { TextButton(onClick = { send() }) { Text("Отправить") } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("Отмена") } })
@@ -364,8 +432,13 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
         ContactProfileDialog(client,peer,client.names[peer] ?: room.title,{ showProfile = false })
     }
     Row(Modifier.fillMaxWidth().heightIn(min=48.dp),horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically) {
-        IconButton(onClick=exit,enabled=!sending,modifier=Modifier.size(48.dp)) { Icon(Icons.Default.ArrowBack,"Назад",modifier=Modifier.size(22.dp)) }
-        if (searching) ProMaxCompactSearch(query,{query=it},"Поиск по чату",Modifier.weight(1f))
+        IconButton(onClick={ if (selectionMode) selectedDeletes=emptySet() else exit() },
+            enabled=!sending && !deleting,modifier=Modifier.size(48.dp)) {
+            Icon(if (selectionMode) Icons.Default.Close else Icons.Default.ArrowBack,
+                if (selectionMode) "Отменить выбор" else "Назад",modifier=Modifier.size(22.dp))
+        }
+        if (selectionMode) Text("Выбрано: ${selectedDeletes.size}",Modifier.weight(1f),fontSize=18.sp,fontWeight=FontWeight.SemiBold)
+        else if (searching) ProMaxCompactSearch(query,{query=it},"Поиск по чату",Modifier.weight(1f))
         else {
             ProMaxAvatar(room.id,room.title,36.dp)
             Text(room.title,Modifier.weight(1f).padding(start=4.dp),fontSize=18.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -373,7 +446,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
                 Icon(Icons.Default.Person,"Открыть пользователя",modifier=Modifier.size(22.dp))
             }
         }
-        IconButton(onClick={ searching = !searching; query = "" },modifier=Modifier.size(48.dp)) {
+        if (!selectionMode) IconButton(onClick={ searching = !searching; query = "" },modifier=Modifier.size(48.dp)) {
             Icon(if (searching) Icons.Default.Close else Icons.Default.Search,if (searching) "Закрыть поиск" else "Поиск",modifier=Modifier.size(22.dp))
         }
     }
@@ -393,7 +466,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
     }) { Text(results?.let { "Результаты MAX · " + it.size + " (до 50)" } ?: "Искать на сервере MAX") }
     BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
         val design = client.designPreview?.takeIf { it.scene == OfflineDesignScene.MEDIA || it.scene == OfflineDesignScene.SECURITY }
-        val visibleRows = results ?: rows.filter { it.text.contains(query,true) }
+        val visibleRows = (results ?: rows.filter { it.text.contains(query,true) }).filter { client.canShowMessage(room.id,it) }
         val maxBubbleWidth = minOf(maxWidth * 0.84f, 320.dp)
         if (visibleRows.isEmpty() && design == null) {
             when {
@@ -413,8 +486,30 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
             if (design != null) item(key="demo-visual-${design.scene}") { design.Content() }
             items(visibleRows.asReversed(),key={it.id}) { row ->
                 val own = row.sender == client.self
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=if (own) Arrangement.End else Arrangement.Start) {
-                    LineBubble(client,room.id,row,own,room.peer == null,clock,maxBubbleWidth) { reply = row }
+                val selectable = !searching && results == null && !deleting && !sending && !recording.busy &&
+                    client.canDeleteOwn(room.id,row)
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=if (own) Arrangement.End else Arrangement.Start,
+                    verticalAlignment=Alignment.CenterVertically) {
+                    if (selectionMode) {
+                        if (selectable || row.id in selectedDeletes) {
+                            val checked = row.id in selectedDeletes
+                            Box(Modifier.size(44.dp).clickable(enabled=!deleting) { selectDelete(row) }.semantics {
+                                contentDescription=if (checked) "Выбрано" else "Выбрать сообщение"
+                            },contentAlignment=Alignment.Center) {
+                                Box(Modifier.size(24.dp).clip(CircleShape)
+                                    .background(if (checked) ProMaxPalette.accent else Color.Transparent)
+                                    .border(1.dp,if (checked) ProMaxPalette.accent else composerEdge,CircleShape),
+                                    contentAlignment=Alignment.Center) {
+                                    if (checked) Icon(Icons.Default.Check,null,Modifier.size(15.dp),tint=Color.Black)
+                                }
+                            }
+                        } else Spacer(Modifier.width(44.dp))
+                        if (own) Spacer(Modifier.weight(1f))
+                    }
+                    val width = if (selectionMode) minOf(maxBubbleWidth,(maxWidth-48.dp).coerceAtLeast(0.dp)) else maxBubbleWidth
+                    LineBubble(client,room.id,row,own,room.peer == null,clock,width,
+                        selectionMode,selectable,{selectDelete(row)}) { reply = row }
+                    if (selectionMode && !own) Spacer(Modifier.weight(1f))
                 }
             }
             if (client.fetching[room.id] == true) item {
@@ -425,7 +520,25 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
         }
     }
 
-    reply?.let {
+    if (selectionMode) {
+        val enabled = selectionScope != null && !deleting && selectedDeletes.isNotEmpty() && selectedDeletes.all { key ->
+            rows.any { it.id == key && client.canDeleteOwn(room.id,it) }
+        }
+        Row(Modifier.fillMaxWidth().padding(4.dp),verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            if (deleting) CircularProgressIndicator(Modifier.size(22.dp))
+            Text(if (deleting) "Ждём подтверждение MAX" else "Выбрано: ${selectedDeletes.size}",Modifier.weight(1f))
+            TextButton(enabled=enabled,onClick={
+                deleteForEveryone=false
+                deleteConfirmation=selectionScope?.let { client.prepareOwnDeletion(it,selectedDeletes) }
+                if (deleteConfirmation == null) client.issue = "Выбранные записи больше не подтверждены."
+            }) {
+                Icon(Icons.Default.Delete,null,tint=MaterialTheme.colorScheme.error)
+                Text("Удалить",color=MaterialTheme.colorScheme.error)
+            }
+        }
+    } else {
+    reply?.takeIf { client.canShowMessage(room.id,it) }?.let {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("↩ " + it.text,Modifier.weight(1f),maxLines=1,fontSize=13.sp,overflow=TextOverflow.Ellipsis)
             IconButton(onClick = { reply = null }) { Icon(Icons.Default.Close,"Отмена ответа") }
@@ -508,6 +621,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
                 })
         }
     }
+    }
 }
 
 @Composable internal fun Conference(client: MaxClient, open:(String)->Unit) {
@@ -542,7 +656,8 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
 }
 
 @OptIn(ExperimentalFoundationApi::class)
-@Composable private fun LineBubble(client:MaxClient,chat:Long,item:Line,own:Boolean,showSender:Boolean,clock:DateFormat,maxBubbleWidth:Dp,reply:()->Unit) {
+@Composable private fun LineBubble(client:MaxClient,chat:Long,item:Line,own:Boolean,showSender:Boolean,clock:DateFormat,maxBubbleWidth:Dp,
+    selectingDelete:Boolean,selectableDelete:Boolean,onSelect:()->Unit,reply:()->Unit) {
     val key = "${client.self}:$chat:${item.id}"
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -555,7 +670,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
     var busy by remember { mutableStateOf(false) }
     LaunchedEffect(key) { local = runCatching { client.localText(key) }.getOrNull() }
     fun perform(block:suspend ()->Unit) {
-        if (busy) return
+        if (busy || selectingDelete || !client.canShowMessage(chat,item)) return
         menu = false
         busy = true
         scope.launch {
@@ -581,7 +696,9 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
         val inline = outlined && item.quote == null && !hasAddress && reaction.isBlank()
         Column(Modifier.widthIn(max=maxBubbleWidth).clip(corners).background(fill)
             .then(if (outlined) Modifier.border(1.dp,ProMaxPalette.oledMessageOutline,corners) else Modifier)
-            .combinedClickable(enabled=!busy,onLongClick={menu=true},onClick={})
+            .combinedClickable(enabled=!busy && (!selectingDelete || selectableDelete),
+                onLongClick={ if (selectingDelete) onSelect() else if (client.canShowMessage(chat,item)) menu=true },
+                onClick={ if (selectingDelete) onSelect() })
             .padding(horizontal=12.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
             if (!own && showSender) client.names[item.sender]?.let {
                 Text(it,color=ProMaxPalette.accent,fontSize=12.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -618,7 +735,10 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
             }
         }
 
-        DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
+        DropdownMenu(expanded=menu && !selectingDelete && client.canShowMessage(chat,item),onDismissRequest={menu=false}) {
+            if (own && client.liveAccounts) DropdownMenuItem(
+                text={Text(if (selectableDelete) "Выбрать для удаления" else "Удаление недоступно для этой записи")},
+                enabled=selectableDelete,onClick={menu=false;onSelect()})
             if (item.id.toLongOrNull() != null) {
                 Row {
                     listOf("👍","❤️","😂","🔥","😢").forEach { emoji ->
@@ -630,7 +750,8 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
                 if (own && item.editable && local == null) DropdownMenuItem(text={ Text("Изменить в MAX") },onClick={ menu=false; deviceOnly=false; draft=item.text; edit=true })
             }
             DropdownMenuItem(text={Text("Копировать")},onClick={
-                context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("ProMax",local ?: item.text))
+                if (client.canShowMessage(chat,item)) context.getSystemService(android.content.ClipboardManager::class.java)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("ProMax",local ?: item.text))
                 menu=false
             })
             DropdownMenuItem(text={Text("Изменить локально")},onClick={ menu=false; deviceOnly=true; draft=local ?: item.text; edit=true })

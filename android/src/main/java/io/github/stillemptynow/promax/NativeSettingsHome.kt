@@ -136,6 +136,10 @@ internal fun NativeSettingsHome(
                                 receiptSettingError = !client.changeAntiRead(it)
                             }
                             SettingsFootnote("Действует для этого аккаунта в ProMax. Не меняет настройки других клиентов MAX.")
+                            ProMaxDivider()
+                            ProMaxSettingToggle("Сохранять удалённые собеседником",false,false) {}
+                            SettingsFootnote("Пока недоступно: нужна проверка защищённых чатов, сроков хранения и шифротекста. Удалённые записи не сохраняются в чате.")
+                            SettingsFootnote("Удаление в MAX сейчас доступно только для обычных собственных текстов, подтверждённых в этом сеансе ProMax.")
                             if (receiptSettingError) SettingsFootnote("Настройку не удалось сохранить. Отметки пока отключены; после перезапуска проверьте настройку.")
                         }
                     }

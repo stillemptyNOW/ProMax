@@ -23,7 +23,9 @@ import kotlin.random.Random
 
 internal data class CallRecord(val peer:Long,val status:String,val time:Long)
 internal data class Line(val id:String,val sender:Long,val time:Long,val text:String,val quote:String?,val editable:Boolean,val spans:JSONArray,val fire:Long,
-                         val confirmed:ReceiptScope? = null)
+                         val confirmed:ReceiptScope? = null,
+                         val strictRegularPayload:Boolean = false,
+                         val deleteProof:ReceiptScope? = null)
 internal enum class Stage { PHONE, CODE, PASSWORD, SYNC, READY, OFFLINE }
 private fun fields(vararg pairs: Pair<String,Any>) = JSONObject().apply { pairs.forEach { put(it.first,it.second) } }
 private fun JSONArray?.objects() = if (this==null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
@@ -50,6 +52,9 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     val callsBusy: Boolean get() = callsLoad.busy
     var callError by mutableStateOf(false)
     private val readMarks = ReadReceiptGate()
+    private val deletions = AndroidDeletionLedger()
+    private val historyBefore = mutableMapOf<Long,Long>()
+    private var deletionRevision by mutableIntStateOf(0)
     private val receiptSettingsFailures = mutableSetOf<Long>()
     var antiRead by mutableStateOf(true)
         private set
@@ -149,6 +154,9 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         folders = null
         callsLoad = callsLoad.reset()
         readMarks.reset()
+        deletions.disconnect()
+        historyBefore.clear()
+        deletionRevision++
         antiRead = true
         socket?.cancel()
         socket = null
@@ -250,6 +258,8 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
 
     private fun hideAccount() {
         close()
+        deletions.forget()
+        deletionRevision++
         // Never allow a storage failure to keep the previous account on screen.
         stage = Stage.PHONE; self = 0; openRoom = null; challenge = ""
         names = emptyMap(); rooms = emptyMap(); history.clear(); exhausted.clear()
@@ -389,6 +399,8 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         choices = emptyList()
         verifiedGeneration = current
         self = verifiedOwner
+        deletions.bind(verifiedOwner,current)
+        deletionRevision++
         alerts = runCatching { prefs.getBoolean("alerts.$verifiedOwner",false) }.getOrDefault(false)
         antiRead = receiptSettingsFailures.contains(verifiedOwner) ||
             runCatching { prefs.getBoolean("antiRead.$verifiedOwner", false) }.getOrDefault(true)
@@ -450,34 +462,161 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         }
         names = people
         val result = rooms.toMutableMap()
+        val updatedChats = mutableSetOf<Long>()
+        val removedChats = mutableSetOf<Long>()
         for (item in page.optJSONArray("chats").objects()) {
             if (item.hasWireError()) continue
             val id = item.wireLong("id") ?: continue
-            result[id] = mergeRoom(result[id], item, people, self, live, generation)
+            updatedChats.add(id)
+            // A server snapshot can explicitly describe a deleted last message.
+            item.optJSONObject("lastMessage")?.takeIf { it.opt("status") == "REMOVED" }?.let { row ->
+                AndroidDeletionWire.removedMessage(fields("chatId" to id,"message" to row),RemovalSource.SNAPSHOT)?.let { (_,ids) ->
+                    if (deletions.observe(deleteScope(id),ids)) {
+                        deletionRevision++
+                        removedChats.add(id)
+                    }
+                }
+            }
+            val updated = mergeRoom(result[id], item, people, self, live, generation)
+            result[id] = if (item.optJSONObject("lastMessage")?.opt("status") == "REMOVED")
+                updated.copy(preview="",previewMessageId=null) else updated
         }
         rooms = result
+        if (deletions.requiresResync) reconcileDeletedViews()
+        else for (chat in updatedChats) {
+            if (chat in removedChats) reconcileDeletedViews(chat)
+            else repairDeletedPreview(chat)
+        }
     }
 
     fun delivery(chat: Long, row: Line): Delivery? {
-        if (stage != Stage.READY || offlineUi != null || row.sender != self || row.fire != 0L) return null
+        if (stage != Stage.READY || offlineUi != null || row.sender != self || row.fire != 0L || !canShowMessage(chat,row)) return null
         val room = rooms[chat] ?: return null
         return ReceiptScope(self, generation, chat).delivery(row.confirmed, row.time, room.receipt)
     }
 
     private fun line(item:JSONObject, confirmed: ReceiptScope? = null):Line? {
-        if (item.isNull("id") || item.isNull("time")) return null
+        if (item.isNull("id") || item.isNull("time") || item.opt("status") == "REMOVED") return null
         return Line(item.optString("id"),item.optLong("sender"),item.optLong("time"),item.optString("text").ifBlank { "Вложение или событие" },
             item.optJSONObject("link")?.optJSONObject("message")?.optString("text"),
             !item.isNull("text") && (item.optJSONArray("attaches")?.length() ?: 0)==0 && (item.optJSONArray("elements")?.length() ?: 0)==0,
-            item.optJSONArray("elements") ?: JSONArray(),item.optJSONObject("delayedAttributes")?.optLong("timeToFire") ?: 0L, confirmed)
+            item.optJSONArray("elements") ?: JSONArray(),item.optJSONObject("delayedAttributes")?.optLong("timeToFire") ?: 0L, confirmed,
+            strictRegularPayload = AndroidDeletionWire.regularShape(item))
+    }
+
+    private fun deleteScope(chat: Long) = DeleteScope(self,generation,chat)
+
+    fun canShowMessage(chat: Long, row: Line): Boolean {
+        @Suppress("UNUSED_VARIABLE") val observedRevision = deletionRevision
+        return offlineUi != null || deletions.visible(deleteScope(chat),deletionMessageId(row.id))
+    }
+
+    private fun repairDeletedPreview(chat: Long) {
+        val room = rooms[chat] ?: return
+        if (deletions.visible(deleteScope(chat),room.previewMessageId)) return
+        val last = history[chat]?.lastOrNull()
+        rooms = rooms + (chat to room.copy(preview=last?.text.orEmpty(),time=last?.time ?: room.time,
+            previewMessageId=deletionMessageId(last?.id)))
+    }
+
+    private fun reconcileDeletedViews(affectedChat: Long? = null) {
+        if (offlineUi != null) return
+        if (deletions.requiresResync) {
+            history.clear()
+            rooms = rooms.mapValues { (_,room) -> room.copy(preview="",previewMessageId=null) }
+            issue = "История скрыта: достигнут предел событий удаления. Войдите заново для свежей истории."
+            return
+        }
+        for (chat in affectedChat?.let { listOf(it) } ?: history.keys.toList()) {
+            val current = history[chat].orEmpty()
+            val visible = current.filter { canShowMessage(chat,it) }
+            if (visible.size != current.size) history[chat] = visible
+        }
+        for (chat in affectedChat?.let { listOf(it) } ?: rooms.keys.toList()) repairDeletedPreview(chat)
+    }
+
+    private fun observeDeleted(chat: Long, ids: Set<Long>) {
+        if (deletions.observe(deleteScope(chat),ids)) {
+            deletionRevision++
+            reconcileDeletedViews(chat)
+        }
     }
 
     private fun merge(id:Long, rows:List<Line>) {
-        val updated = (history[id].orEmpty()+rows).associateBy { it.id }.values.sortedWith(compareBy({ it.time },{ it.id }))
+        val merged = history[id].orEmpty().filter { canShowMessage(id,it) }.associateBy { it.id }.toMutableMap()
+        for (row in rows) {
+            if (!canShowMessage(id,row)) continue
+            val previous = merged[row.id]
+            // Carry local SEND proof only for the exact unchanged ordinary
+            // message on this verified connection, not other history rows.
+            val carry = previous != null && previous.deleteProof != null && previous.deleteProof == row.confirmed &&
+                previous.sender == row.sender && previous.time == row.time && previous.text == row.text &&
+                row.strictRegularPayload
+            merged[row.id] = if (row.deleteProof == null && carry) row.copy(deleteProof=previous?.deleteProof) else row
+        }
+        val updated = merged.values.sortedWith(compareBy({ it.time },{ it.id }))
         history[id] = updated
-        val last = updated.lastOrNull() ?: return
+        val last = updated.lastOrNull()
         val room = rooms[id] ?: Room(id,"Чат $id","",0,false)
-        if (last.time >= room.time) rooms = rooms + (id to room.copy(preview = last.text,time = last.time))
+        if (last != null && last.time >= room.time) rooms = rooms + (id to room.copy(preview = last.text,time = last.time,
+            previewMessageId=deletionMessageId(last.id)))
+        repairDeletedPreview(id)
+    }
+
+    fun canDeleteOwn(chat: Long, row: Line): Boolean {
+        @Suppress("UNUSED_VARIABLE") val observedRevision = deletionRevision
+        if (offlineUi != null || stage != Stage.READY || busy || verifiedGeneration != generation || self <= 0 ||
+            openRoom != chat || row.sender != self || row.fire != 0L || !row.strictRegularPayload) return false
+        val scope = ReceiptScope(self,generation,chat)
+        val id = deletionMessageId(row.id) ?: return false
+        return row.deleteProof == scope && row.confirmed == scope && rooms[chat]?.receipt?.scope == scope &&
+            deletions.canRequest(deleteScope(chat),id)
+    }
+
+    fun currentDeleteScope(chat: Long): DeleteScope? {
+        @Suppress("UNUSED_VARIABLE") val observedRevision = deletionRevision
+        return deleteScope(chat).takeIf {
+            offlineUi == null && stage == Stage.READY && !busy && self > 0L &&
+            verifiedGeneration == generation && openRoom == chat && rooms.containsKey(chat)
+        }
+    }
+
+    private fun eligibleOwnDeletionRows(chat: Long): Set<Long> =
+        history[chat].orEmpty().filter { canDeleteOwn(chat,it) }.mapNotNull { deletionMessageId(it.id) }.toSet()
+
+    fun prepareOwnDeletion(expected: DeleteScope, selected: Set<String>): DeleteConfirmation? {
+        if (currentDeleteScope(expected.chat) != expected) return null
+        return DeleteConfirmation.capture(expected,selected,eligibleOwnDeletionRows(expected.chat))
+    }
+
+    // Only the explicit UI confirm callback invokes this, with the original
+    // account/generation/chat and current own rows revalidated before op66.
+    suspend fun deleteOwn(confirmation: DeleteConfirmation, forEveryone: Boolean): DeleteResult? {
+        val scope = confirmation.scope
+        val chat = scope.chat
+        if (currentDeleteScope(chat) != scope) return null
+        val eligible = eligibleOwnDeletionRows(chat)
+        if (!confirmation.matches(currentDeleteScope(chat),eligible)) return null
+        val requested = confirmation.requested
+        val payload = AndroidDeletionWire.request(chat,requested,forEveryone) ?: return null
+        val ticket = deletions.begin(scope,requested,eligible) ?: return null
+        val result = try {
+            val ack = request(DELETE_MESSAGE_OPCODE,payload)
+            deletions.finish(ticket,AndroidDeletionWire.confirmed(ack,chat,requested))
+        } catch (_: TimeoutCancellationException) {
+            deletions.finish(ticket,null)
+        } catch (e: CancellationException) {
+            deletions.finish(ticket,null)
+            if (scope == deleteScope(chat)) { deletionRevision++; reconcileDeletedViews(chat) }
+            throw e
+        } catch (_: Exception) {
+            deletions.finish(ticket,null)
+        }
+        if (result != null && scope == deleteScope(chat)) {
+            deletionRevision++
+            reconcileDeletedViews(chat)
+        }
+        return result
     }
 
     fun load(id:Long,older:Boolean = false) {
@@ -486,12 +625,24 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         fetching[id] = true
         viewModelScope.launch {
             try {
-                val from = if (older) history[id]?.firstOrNull()?.time ?: System.currentTimeMillis() else System.currentTimeMillis()+60000
+                val from = if (older) historyBefore[id] ?: history[id]?.firstOrNull()?.time ?: System.currentTimeMillis() else System.currentTimeMillis()+60000
                 val result = request(49,fields("chatId" to id,"from" to from,"backward" to 50,"forward" to 0,"getMessages" to true))
                 if (generation != current) return@launch
+                check(verifiedGeneration == current && !result.hasWireError() &&
+                    (!result.has("chatId") || result.wireLong("chatId") == id))
                 val scope = ReceiptScope(self, current, id)
-                val batch = result.getJSONArray("messages").objects().mapNotNull { line(it, scope.serverRow(it, result)) }
-                if (batch.size < 50 || (older && batch.none { it.time < from })) exhausted[id] = true
+                val received = result.getJSONArray("messages").objects()
+                val times = received.filter { row -> !row.hasWireError() &&
+                    (!row.has("chatId") || row.wireLong("chatId") == id) }
+                    .mapNotNull { row -> row.wireLong("time")?.takeIf { it in 1L..253_402_300_799_999L } }
+                times.minOrNull()?.let { historyBefore[id] = minOf(historyBefore[id] ?: it,it) }
+                val batch = received.mapNotNull { row ->
+                    if (row.opt("status") == "REMOVED") {
+                        AndroidDeletionWire.removedMessage(fields("chatId" to id,"message" to row),RemovalSource.HISTORY)?.let { (_,ids) -> observeDeleted(id,ids) }
+                        null
+                    } else line(row, scope.serverRow(row, result))
+                }
+                if (received.size < 50 || (older && times.none { it < from })) exhausted[id] = true
                 merge(id,batch)
             } catch (_:Exception) { if (generation == current) issue = "Не удалось загрузить историю." }
             finally { if (generation == current) fetching.remove(id) }
@@ -517,7 +668,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     }
 
     fun incomingTarget(chat: Long, row: Line): ReadReceiptTarget? {
-        if (row.confirmed != ReceiptScope(self, generation, chat)) return null
+        if (row.confirmed != ReceiptScope(self, generation, chat) || !canShowMessage(chat,row)) return null
         return readReceiptTarget(self, chat, row.id, row.sender, row.time, row.fire)
     }
 
@@ -613,23 +764,28 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         val scope = ReceiptScope(self, current, id)
         return data.getJSONArray("result").objects().mapNotNull {
             val row = it.optJSONObject("message") ?: it
-            line(row, scope.confirmed(row, it))
+            if (row.opt("status") == "REMOVED") {
+                if (!it.hasWireError() && (!it.has("chatId") || it.wireLong("chatId") == id)) {
+                    AndroidDeletionWire.removedMessage(fields("chatId" to id,"message" to row),RemovalSource.SEARCH)?.let { (_,ids) -> observeDeleted(id,ids) }
+                }
+                null
+            } else line(row, scope.confirmed(row, it))?.takeIf { canShowMessage(id,it) }
         }
             .distinctBy { it.id }.sortedBy { it.time }
     }
 
     suspend fun react(id:Long,item:Line,emoji:String?) {
-        check(stage == Stage.READY && rooms.containsKey(id))
+        check(stage == Stage.READY && rooms.containsKey(id) && canShowMessage(id,item))
         val body = fields("chatId" to id,"messageId" to item.id.toLong())
         if (emoji != null) body.put("reaction",fields("reactionType" to "EMOJI","id" to emoji))
         request(if (emoji == null) 179 else 178,body)
     }
     suspend fun edit(id:Long,item:Line,text:String) {
-        check(stage == Stage.READY && rooms.containsKey(id) && item.sender == self && item.editable && text.isNotBlank())
+        check(stage == Stage.READY && rooms.containsKey(id) && item.sender == self && item.editable && text.isNotBlank() && canShowMessage(id,item))
         val current = generation
         request(67,fields("chatId" to id,"messageId" to item.id.toLong(),"text" to text,"elements" to JSONArray()))
         check(generation == current)
-        merge(id,listOf(item.copy(text=text)))
+        merge(id,listOf(item.copy(text=text,deleteProof=null,strictRegularPayload=false)))
     }
 
     suspend fun delayed(id:Long):List<Line> {
@@ -643,6 +799,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
 
     suspend fun send(id:Long,text:String,reply:Line? = null,formatted:Boolean=false,fire:Long?=null,quiet:Boolean=false):Boolean {
         if (stage != Stage.READY || !rooms.containsKey(id) || text.isBlank()) return false
+        if (reply != null && !canShowMessage(id,reply)) { issue = "Запись ответа удалена. Выберите другую."; return false }
         val current = generation
         return try {
             val content = MessageFormat.parse(text,formatted)
@@ -657,6 +814,13 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
             val row = result.optJSONObject("message") ?: result
             val proof = if (fire == null) ReceiptScope(self, current, id).confirmed(row, result, body.getLong("cid")) else null
             val item = line(row, proof)
+            if (row.opt("status") == "REMOVED") {
+                // Never hide another row on a contradictory/malformed SEND
+                // receipt. Reconcile only an authoritative history or event.
+                load(id)
+                issue = "Доставка не подтверждена. Проверьте историю перед повтором."
+                return false
+            }
             if (fire != null) {
                 if (item?.fire != fire) issue = "MAX принял запрос. Проверьте время в отложенных и историю до повтора."
                 return true
@@ -666,7 +830,10 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
                 issue = "Доставка не подтверждена. Проверьте историю перед повтором."
                 return false
             }
-            merge(id,listOf(item))
+            val eligible = AndroidDeletionWire.matchesOwnPlainSend(row,content.text,item.strictRegularPayload,
+                proof.owner == self && proof.generation == generation,rooms[id]?.receipt?.scope == proof,
+                fire == null && reply == null && content.spans.length() == 0)
+            merge(id,listOf(if (eligible) item.copy(deleteProof=proof) else item))
             true
         } catch (_:Exception) { if (generation == current) issue = "Отправка не подтверждена. Проверьте историю перед повтором."; false }
     }
@@ -683,11 +850,22 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
                 viewModelScope.launch { current.refresh(notification = true) }
             }
             137 -> { incoming = true; notifyUser("Входящий звонок MAX",137) }
+            DELETE_MESSAGE_EVENT -> {
+                val removal = AndroidDeletionWire.notification(f)
+                if (removal != null) observeDeleted(removal.first,removal.second)
+                else AndroidDeletionWire.oversizedNotification(f)?.let { chat ->
+                    if (deletions.requireResync(deleteScope(chat))) { deletionRevision++; reconcileDeletedViews() }
+                }
+            }
             128 -> {
                 val id = f.wireLong("chatId") ?: return
                 val row = f.optJSONObject("message") ?: return
+                if (row.opt("status") == "REMOVED") {
+                    AndroidDeletionWire.removedMessage(f,RemovalSource.NOTIFICATION)?.let { (chat,ids) -> observeDeleted(chat,ids) }
+                    return
+                }
                 val item = line(row, ReceiptScope(self, generation, id).serverRow(row, f)) ?: return
-                if (item.fire > System.currentTimeMillis()) return
+                if (item.fire > System.currentTimeMillis() || !canShowMessage(id,item)) return
                 if (item.sender != self && rooms[id]?.muted != true && history[id]?.none { it.id == item.id } != false)
                     notifyUser("Новое сообщение MAX",id.hashCode())
                 merge(id,listOf(item))

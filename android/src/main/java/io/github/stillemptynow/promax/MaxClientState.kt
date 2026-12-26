@@ -6,7 +6,8 @@ internal data class Room(
     val id: Long, val title: String, val preview: String, val time: Long, val muted: Boolean,
     val peer: Long? = null, val hasLiveMute: Boolean = false,
     val receipt: PeerReceipt? = null, val liveIdentity: Boolean = false,
-    val folderType: String? = null
+    val folderType: String? = null,
+    val previewMessageId: Long? = null
 )
 
 // NOTIF_CHAT can carry metadata without a last message. Message timestamps
@@ -21,6 +22,12 @@ internal fun mergeRoom(
     val last = item.optJSONObject("lastMessage")
     val time = (last?.opt("time") as? Number)?.toLong()
     val freshPreview = time != null && time >= current.time
+    val lastId = deletionMessageId(last?.opt("id"))
+    val lastText = last?.opt("text") as? String
+    // A partial row with a different ID but equal timestamp must not relabel
+    // old preview text as another message, bypassing a deletion tombstone.
+    val preservePreview = !freshPreview || (lastText == null && time == current.time &&
+        (lastId == null || lastId == current.previewMessageId))
     val freshMetadata = live || previous == null || time == null || freshPreview
     val other = item.optJSONObject("participants")?.keys()?.asSequence()
         ?.mapNotNull { it.toLongOrNull() }?.firstOrNull { it != owner }
@@ -40,8 +47,9 @@ internal fun mergeRoom(
     val acceptMute = mute != null && (live || (!current.hasLiveMute && freshMetadata))
     return current.copy(
         title = if (freshMetadata) title ?: current.title else current.title,
-        preview = if (freshPreview) (last?.opt("text") as? String) ?: if (time == current.time) current.preview else "" else current.preview,
+        preview = if (preservePreview) current.preview else lastText.orEmpty(),
         time = if (freshPreview) time!! else current.time,
+        previewMessageId = if (preservePreview) current.previewMessageId else lastId.takeIf { lastText != null },
         muted = if (acceptMute) mute!! else current.muted,
         folderType = if (applyIdentity && item.has("type")) type else current.folderType,
         peer = peer,
