@@ -17,7 +17,8 @@ import androidx.compose.ui.unit.dp
 internal fun NativeSettingsTransfer(
     current: NativeSettingsPatch,
     busy: Boolean,
-    onApply: (NativeSettingsPatch, () -> Unit) -> Unit
+    onApply: (NativeSettingsPatch, () -> Unit) -> Unit,
+    alwaysExpanded: Boolean = false
 ) {
     val context = LocalContext.current
     val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
@@ -42,14 +43,14 @@ internal fun NativeSettingsTransfer(
         }
     }
 
-    TextButton(onClick = {
+    if (!alwaysExpanded) TextButton(onClick = {
         opened = !opened
         if (!opened) { exported = ""; input = ""; invalidatePreview(); status = null }
     }, enabled = !busy) {
         Text(if (opened) "Закрыть перенос настроек" else "Настройки по ссылке")
     }
 
-    if (!opened) return
+    if (!alwaysExpanded && !opened) return
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             Text("Экспорт",style=MaterialTheme.typography.titleMedium)

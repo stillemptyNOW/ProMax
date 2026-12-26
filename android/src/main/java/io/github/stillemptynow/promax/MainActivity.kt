@@ -278,6 +278,28 @@ class MainActivity : ComponentActivity() {
                         if (entries.length() == 0 && root.optBoolean("first",true)) confirm = true else send()
                     }) { Icon(Icons.Default.Send,"Сохранить") }
                 }
+            } else if (tab == 3) {
+                NativeSettingsHome(
+                    client=client,
+                    current=NativeSettingsPatch(
+                        showGreeting = root.optBoolean("greet",false),
+                        confirmFirst = root.optBoolean("first",true),
+                        confirmCalls = root.optBoolean("protect",true),
+                        appearance = appearance
+                    ),
+                    busy=busy,
+                    onOpenProfile={ if (client.self > 0) selectedProfile=client.self },
+                    onOpenWebsite={ open("https://proma-x.xyz/") },
+                    onApply={ patch,done ->
+                        save({ values ->
+                            patch.showGreeting?.let { values.put("greet",it) }
+                            patch.confirmFirst?.let { values.put("first",it) }
+                            patch.confirmCalls?.let { values.put("protect",it) }
+                            patch.appearance?.takeIf { it in NativeAppearance.androidSupported }?.let { values.put("appearance",it.name) }
+                        },done)
+                    },
+                    modifier=Modifier.weight(1f)
+                )
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     ProMaxPageTitle(if (tab == 0) "Заметки" else tabs[tab],Modifier.weight(1f))
@@ -361,62 +383,7 @@ class MainActivity : ComponentActivity() {
                             }
                             Text("Звонки через системный телефон. Оператор может взимать плату.",color = Color.LightGray)
                         }
-                        else -> {
-                            Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically,
-                                horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                                Image(painterResource(R.drawable.fox),"ProMax",Modifier.size(40.dp))
-                                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
-                                    Text("ProMax 0.1.0 Beta",fontSize=18.sp,fontWeight=FontWeight.SemiBold)
-                                    Text("На этом устройстве",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                            if (client.self > 0) TextButton(onClick={selectedProfile=client.self},modifier=Modifier.fillMaxWidth()) {
-                                Icon(Icons.Default.Person,null,modifier=Modifier.size(20.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Мой профиль MAX · ID ${client.self}",Modifier.weight(1f))
-                            }
-                            ProMaxSectionTitle("Чаты и звонки")
-                            Column {
-                                listOf("greet" to "Приветственный стикер","first" to "Подтверждать первое сообщение","protect" to "Подтверждать звонки")
-                                    .forEachIndexed { index,(key,label) ->
-                                        if (index > 0) ProMaxDivider()
-                                        ProMaxSettingToggle(label,root.optBoolean(key,key!="greet"),!busy) { enabled -> save({ it.put(key,enabled) }) }
-                                    }
-                            }
-                            ProMaxSectionTitle("Оформление")
-                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                FilterChip(selected=appearance == NativeAppearance.dark,
-                                    onClick={ save({ it.put("appearance",NativeAppearance.dark.name) }) },
-                                    label={ Text("Тёмное") },enabled=!busy,modifier=Modifier.weight(1f).heightIn(min=48.dp))
-                                FilterChip(selected=appearance == NativeAppearance.oled,
-                                    onClick={ save({ it.put("appearance",NativeAppearance.oled.name) }) },
-                                    label={ Text("OLED Black") },enabled=!busy,modifier=Modifier.weight(1f).heightIn(min=48.dp))
-                            }
-                            if (appearance == NativeAppearance.oled) {
-                                Text("Фон приложения #000000. Цвет клавиатуры задаётся выбранной клавиатурой и настройками Android.",
-                                    style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            ProMaxSectionTitle("Перенос и сведения")
-
-                            NativeSettingsTransfer(
-                                current = NativeSettingsPatch(
-                                    showGreeting = root.optBoolean("greet",false),
-                                    confirmFirst = root.optBoolean("first",true),
-                                    confirmCalls = root.optBoolean("protect",true),
-                                    appearance = appearance
-                                ),
-                                busy = busy,
-                                onApply = { patch, done ->
-                                    save({ values ->
-                                        patch.showGreeting?.let { values.put("greet",it) }
-                                        patch.confirmFirst?.let { values.put("first",it) }
-                                        patch.confirmCalls?.let { values.put("protect",it) }
-                                        patch.appearance?.takeIf { it in NativeAppearance.androidSupported }?.let { values.put("appearance",it.name) }
-                                    }, done)
-                                }
-                            )
-                            TextButton(onClick = { open("https://proma-x.xyz/") }) { Text("Сайт ProMax ↗") }
-                        }
+                        else -> Unit
                     }
                 }
             }

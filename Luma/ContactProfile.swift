@@ -23,6 +23,48 @@ struct MaxContactMetadataRows: View {
     }
 }
 
+// The interpolation is pure and bounded; scroll offset never becomes identity data.
+enum ContactHeroMotion {
+    static func clamp(_ value:CGFloat) -> CGFloat {
+        value.isFinite ? min(1,max(0,value)) : 0
+    }
+
+    static func expansion(expanded:Bool,drag:CGFloat,pull:CGFloat,instant:Bool) -> CGFloat {
+        if instant { return expanded ? 1 : 0 }
+        let base:CGFloat = expanded ? 1 : 0
+        let direct = clamp(base + drag/150)
+        return expanded ? direct : max(direct,clamp(pull/120))
+    }
+
+    static func settle(expanded:Bool,drag:CGFloat,predicted:CGFloat) -> Bool {
+        let base:CGFloat = expanded ? 1 : 0
+        let distance = drag*0.7 + predicted*0.3
+        return clamp(base + distance/150) >= 0.5
+    }
+
+    static func titleVisibility(offset:CGFloat,headerHeight:CGFloat,instant:Bool) -> CGFloat {
+        let visibility = clamp((-offset-52) / max(64,headerHeight-116))
+        return instant ? (visibility >= 0.85 ? 1 : 0) : visibility
+    }
+
+    static func mix(_ a:CGFloat,_ b:CGFloat,_ progress:CGFloat) -> CGFloat {
+        a + (b-a)*clamp(progress)
+    }
+}
+
+private struct ContactHeroScrollOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value:inout CGFloat,nextValue:() -> CGFloat) { value = nextValue() }
+}
+private struct ContactHeroHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value:inout CGFloat,nextValue:() -> CGFloat) { value = max(value,nextValue()) }
+}
+private struct ContactHeroDetailsHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value:inout CGFloat,nextValue:() -> CGFloat) { value = max(value,nextValue()) }
+}
+
 private struct ContactProfileActionLabel: View {
     @Environment(\.proMaxAppearance) private var appearance
     let title: String
@@ -50,6 +92,8 @@ struct MaxContactProfile: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.proMaxAppearance) private var appearance
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     let id: Int
     var knownName: String? = nil
     var showChat = true
@@ -57,6 +101,13 @@ struct MaxContactProfile: View {
     @State private var loading = true
     @State private var failed = false
     @State private var openingChat = false
+    @State private var coverExpanded = false
+    @State private var scrollOffset: CGFloat = 0
+    @State private var heroHeight: CGFloat = 0
+    @State private var detailsHeight: CGFloat = 124
+    @GestureState(resetTransaction: Transaction(animation: .spring(response:0.36,dampingFraction:0.88)))
+    private var coverDrag: CGFloat = 0
+    private let profileCoordinateSpace = "promax-contact-profile-scroll"
 
     init(id: Int, knownName: String? = nil, showChat: Bool = true) {
         self.id = id
@@ -77,54 +128,90 @@ struct MaxContactProfile: View {
             .map { String($0.prefix(1)) }.joined().uppercased()
     }
 
+    private var instantHero: Bool { reduceMotion || dynamicTypeSize.isAccessibilitySize }
+    private var expansion: CGFloat { ContactHeroMotion.expansion(expanded:coverExpanded,drag:coverDrag,pull:max(0,scrollOffset),instant:instantHero) }
+    private var titleVisibility: CGFloat {
+        hasProfile ? ContactHeroMotion.titleVisibility(offset:scrollOffset,headerHeight:heroHeight,instant:instantHero) : 1
+    }
+    private var demoContact: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        return ScreenshotFixture.active && id == RichScreenshotDemo.contactID
+        #else
+        return false
+        #endif
+    }
+
     var body: some View {
-        List {
-            if hasProfile {
-                Section {
-                    VStack(spacing:10) {
-                        #if DEBUG && targetEnvironment(simulator)
-                        if ScreenshotFixture.active && id == RichScreenshotDemo.contactID {
-                            RichDemoContactHeader()
-                        } else {
-                            neutralAvatar
+        GeometryReader { viewport in
+            ScrollView {
+                VStack(spacing:14) {
+                    // A zero-height sentinel measures native overscroll before
+                    // the animated hero; its position is independent of hero size.
+                    Color.clear.frame(height:0)
+                        .background {
+                            GeometryReader { position in
+                                Color.clear.preference(key:ContactHeroScrollOffsetKey.self,
+                                                      value:position.frame(in:.named(profileCoordinateSpace)).minY)
+                            }
                         }
-                        #else
-                        neutralAvatar
-                        #endif
-                        Text(name ?? "MAX \(id)").font(.title2.bold()).multilineTextAlignment(.center)
-                        actionRow
-                        if !canOpenChat {
-                            Text("Открытие нового чата из профиля пока недоступно.")
-                                .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    if hasProfile {
+                        profileHero(width:viewport.size.width)
+                            .background {
+                                GeometryReader { geometry in
+                                    Color.clear.preference(key:ContactHeroHeightKey.self,value:geometry.size.height)
+                                }
+                            }
+                        VStack(alignment:.leading,spacing:14) {
+                            Text("Информация MAX").font(.caption.bold()).foregroundStyle(.secondary)
+                                .padding(.horizontal,4)
+                            MaxContactMetadataRows(id:id,registeredAt:found?.registeredAt)
+                                .padding(16).proMaxCard(radius:16)
+                            #if DEBUG && targetEnvironment(simulator)
+                            if demoContact {
+                                Text("Демонстрационные данные").font(.caption.bold()).foregroundStyle(.secondary)
+                                    .padding(.horizontal,4)
+                                RichDemoContactDetails().padding(16).proMaxCard(radius:16)
+                            }
+                            #endif
                         }
-                        Text("Звонок и изменение уведомлений пока не подключены.")
-                            .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        if let knownMuted {
-                            Text(knownMuted ? "Уведомления чата отключены" : "Уведомления чата включены")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }.frame(maxWidth:.infinity).padding(.vertical,8).proMaxRow()
-                }
-                Section("Информация MAX") {
-                    MaxContactMetadataRows(id:id,registeredAt:found?.registeredAt).proMaxRow()
-                }
-                #if DEBUG && targetEnvironment(simulator)
-                if ScreenshotFixture.active && id == RichScreenshotDemo.contactID {
-                    Section("Демонстрационные данные") {
-                        RichDemoContactDetails().proMaxRow()
+                        .padding(.horizontal,16)
                     }
+                    if loading { ProgressView("Получение данных MAX…").padding() }
+                    else if failed { Text("Не удалось получить данные MAX.").foregroundStyle(.secondary).padding() }
+                    else if !hasProfile { ContentUnavailableView("Пользователь не найден",systemImage:"person.crop.circle.badge.questionmark").padding() }
                 }
-                #endif
+                // Permit the real information card to reach the top even
+                // for a short profile. No artificial media grid or data rows.
+                .frame(maxWidth:.infinity,minHeight:viewport.size.height + (hasProfile ? max(0,heroHeight-64) : 0),alignment:.top)
             }
-            if loading { ProgressView("Получение данных MAX…").proMaxRow() }
-            else if failed { Text("Не удалось получить данные MAX.").foregroundStyle(.secondary).proMaxRow() }
-            else if !hasProfile { ContentUnavailableView("Пользователь не найден", systemImage: "person.crop.circle.badge.questionmark").proMaxRow() }
+            .coordinateSpace(name:profileCoordinateSpace)
+            .scrollBounceBehavior(.always,axes:.vertical)
+            .onPreferenceChange(ContactHeroScrollOffsetKey.self) { value in
+                if value.isFinite && abs(value-scrollOffset) > 0.25 { scrollOffset = value }
+            }
+            .onPreferenceChange(ContactHeroHeightKey.self) { value in
+                if value > 0 && value.isFinite && abs(value-heroHeight) > 0.5 { heroHeight = value }
+            }
+            .onPreferenceChange(ContactHeroDetailsHeightKey.self) { value in
+                if value > 0 && value.isFinite && abs(value-detailsHeight) > 0.5 { detailsHeight = value }
+            }
         }
-        .proMaxList().proMaxBars().navigationTitle("Профиль MAX")
+        .proMaxCanvas().proMaxBars().navigationTitle("Профиль MAX").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement:.principal) {
+                Text(name ?? "Профиль MAX")
+                    .font(.subheadline.weight(.semibold)).lineLimit(1)
+                    .padding(.horizontal,14).padding(.vertical,7).chatGlass()
+                    .opacity(Double(titleVisibility))
+                    .accessibilityHidden(titleVisibility < 0.5)
+                    .accessibilityIdentifier("profile-collapsed-title")
+            }
+        }
         .navigationDestination(isPresented:$openingChat) {
             if let chat = knownChat { MaxConversation(chat:chat) }
         }
-        .task(id: session.account) {
+        .task(id: "\(session.account):\(id)") {
+            coverExpanded = false
             found = nil
             loading = true
             failed = false
@@ -138,18 +225,102 @@ struct MaxContactProfile: View {
             }
         }
     }
-    private var neutralAvatar: some View {
-        ZStack {
-            Circle().fill(appearance == .oled ? ProMaxOLEDPalette.elevated : Color(uiColor:.tertiarySystemFill))
-            if initials.isEmpty {
-                Image(systemName:"person.fill").font(.system(size:42))
-            } else {
-                Text(initials).font(.system(size:40,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.55)
+    private func settleCover(_ value:Bool) {
+        if instantHero { coverExpanded = value }
+        else { withAnimation(.spring(response:0.36,dampingFraction:0.88)) { coverExpanded = value } }
+    }
+
+    private func profileHero(width:CGFloat) -> some View {
+        let progress = expansion
+        let compactSize = min(106,max(1,width))
+        let coverWidth = ContactHeroMotion.mix(compactSize,max(1,width),progress)
+        let coverHeight = ContactHeroMotion.mix(compactSize,max(330,detailsHeight+160),progress)
+        let overlap = ContactHeroMotion.mix(0,detailsHeight+8,progress)
+        let radius = ContactHeroMotion.mix(compactSize/2,0,progress)
+        let shape = RoundedRectangle(cornerRadius:radius,style:.continuous)
+        let surface = colorScheme == .dark ? Color.black : Color(uiColor:.systemBackground)
+        let top = colorScheme == .dark ? Color(red:0.16,green:0.17,blue:0.19) : Color(uiColor:.secondarySystemBackground)
+        return VStack(spacing:12*(1-progress)-overlap) {
+            Button { settleCover(!coverExpanded) } label: {
+                ZStack(alignment:.top) {
+                    shape.fill(LinearGradient(colors:[top,surface],startPoint:.topLeading,endPoint:.bottomTrailing))
+                    // Only the DEBUG fixture has a sample story ring. Production
+                    // never infers a story, avatar or presence from local data.
+                    if demoContact {
+                        shape.strokeBorder(AngularGradient(colors:[.pink,.indigo,.cyan,.pink],center:.center),lineWidth:3)
+                            .padding(3).opacity(Double(1-progress))
+                    }
+                    Group {
+                        if initials.isEmpty {
+                            Image(systemName:"person.fill").font(.system(size:ContactHeroMotion.mix(42,86,progress)))
+                        } else {
+                            Text(initials).font(.system(size:ContactHeroMotion.mix(40,84,progress),weight:.semibold))
+                                .lineLimit(1).minimumScaleFactor(0.55)
+                        }
+                    }
+                    .foregroundStyle(Color.primary)
+                    .frame(maxWidth:.infinity)
+                    .frame(height:max(1,coverHeight-overlap))
+                    // The lower edge blends into the real information controls.
+                    VStack { Spacer(); LinearGradient(colors:[surface.opacity(0),surface],startPoint:.top,endPoint:.bottom)
+                        .frame(height:min(coverHeight,overlap+32))
+                    }.opacity(Double(progress))
+                }
+                .frame(width:coverWidth,height:coverHeight)
+                .clipShape(shape)
+                .contentShape(shape)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(coverExpanded ? "Свернуть оформление профиля" : "Развернуть оформление профиля"))
+            .accessibilityValue(Text(coverExpanded ? "Развёрнуто" : "Свёрнуто"))
+            .accessibilityIdentifier("profile-hero-toggle")
+            // A direct vertical drag on the cover is a deterministic latch.
+            // Pulling the ordinary scroll view still stretches it temporarily.
+            .highPriorityGesture(
+                DragGesture(minimumDistance:16)
+                    .updating($coverDrag) { value,state,transaction in
+                        transaction.animation = nil
+                        state = value.translation.height
+                    }
+                    .onEnded { value in
+                        settleCover(ContactHeroMotion.settle(expanded:coverExpanded,
+                                                           drag:value.translation.height,
+                                                           predicted:value.predictedEndTranslation.height))
+                    }
+            )
+            heroDetails
+                .background {
+                    GeometryReader { detail in
+                        Color.clear.preference(key:ContactHeroDetailsHeightKey.self,value:detail.size.height)
+                    }
+                }
+        }
+        .frame(maxWidth:.infinity)
+        .padding(.bottom,6)
+    }
+
+    private var heroDetails: some View {
+        VStack(spacing:10) {
+            if demoContact {
+                Text("Аватар и история · макет").font(.caption).foregroundStyle(.orange)
+            }
+            Text(name ?? "MAX \(id)").font(.title2.bold()).multilineTextAlignment(.center)
+                .accessibilityIdentifier("profile-contact-name")
+            actionRow
+            if !canOpenChat {
+                Text("Открытие нового чата из профиля пока недоступно.")
+                    .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
+            Text("Звонок и изменение уведомлений пока не подключены.")
+                .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            if let knownMuted {
+                Text(knownMuted ? "Уведомления чата отключены" : "Уведомления чата включены")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
-        .foregroundStyle(Color.primary)
-        .frame(width:106,height:106)
-        .accessibilityHidden(true)
+        .frame(maxWidth:.infinity)
+        .padding(.horizontal,16)
+        .padding(.bottom,8)
     }
 
     private var actionRow: some View {

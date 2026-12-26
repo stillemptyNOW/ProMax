@@ -84,6 +84,18 @@ struct RichDemoMediaCard: View {
         }
     }
 
+    private var captureIdentifier: String {
+        switch kind {
+        case .photo: return "rich-card-photo"
+        case .voice: return "rich-card-voice"
+        case .sticker: return "rich-card-sticker"
+        case .video: return "rich-card-video"
+        case .file: return "rich-card-file"
+        case .missedCall: return "rich-card-missedCall"
+        case .consent: return "rich-card-consent"
+        }
+    }
+
     var body: some View {
         VStack(alignment:.leading,spacing:7) {
             Text(title).font(.caption.bold())
@@ -130,6 +142,10 @@ struct RichDemoMediaCard: View {
         .frame(maxWidth:255,alignment:.leading)
         .padding(9)
         .background(Color.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:12))
+        // Preserve the label's children while giving capture tests the bounds
+        // of the entire synthetic card, not merely its title.
+        .accessibilityElement(children:.contain)
+        .accessibilityIdentifier(captureIdentifier)
     }
 }
 
