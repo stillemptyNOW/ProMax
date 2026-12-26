@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import UserNotifications
 
 /// Search only real, locally exposed settings. All words must match a row.
@@ -98,8 +99,128 @@ private struct SettingsHeroBottom: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = min(value,nextValue()) }
 }
 
+// Captured at rendering time; a new account or a new connection never
+// inherits an old tap. The optional draft room is a real generation witness
+// when one already exists; opening settings never opens or reads a draft.
+struct SettingsOwnProfileLease: Hashable {
+    let owner: Int
+    let token: UUID
+    let witness: NativeDraftSendLedger.Room?
+}
+
+struct SettingsOwnProfileGate {
+    private(set) var lease: SettingsOwnProfileLease?
+
+    mutating func revoke() { lease = nil }
+
+    mutating func observe(owner:Int,ready:Bool,busy:Bool,witness:NativeDraftSendLedger.Room?) {
+        guard ready, !busy, owner > 0 else { revoke(); return }
+        let verifiedWitness = witness.flatMap { $0.account == owner ? $0 : nil }
+        if let current = lease, current.owner == owner {
+            if let original = current.witness {
+                // A missing/replaced verified room revokes the existing
+                // scope. Only an observed authenticated state grants again.
+                if original != verifiedWitness { revoke() }
+                return
+            }
+            if verifiedWitness == nil { return }
+        }
+        lease = .init(owner:owner,token:UUID(),witness:verifiedWitness)
+    }
+
+    func permits(_ captured:SettingsOwnProfileLease?,owner:Int,ready:Bool,busy:Bool,
+                 currentWitness:NativeDraftSendLedger.Room?) -> Bool {
+        guard ready, !busy, owner > 0, let captured, captured == lease,
+              captured.owner == owner else { return false }
+        if let original = captured.witness { return currentWitness == original }
+        return true
+    }
+}
+
+// MaxSession's raw socket generation is private. Subscribe synchronously to
+// its real auth publishers (busy becomes true before any reconnect/close;
+// loss and logout publish non-ready), rather than coalesced view onChange
+// alone. Retain the genuine existing ledger witness when one is available.
+@MainActor private final class SettingsOwnProfileScope: ObservableObject {
+    @Published private(set) var lease: SettingsOwnProfileLease?
+    private var gate = SettingsOwnProfileGate()
+    private weak var session: MaxSession?
+    private var observers = Set<AnyCancellable>()
+
+    func bind(_ session:MaxSession) {
+        guard self.session !== session else { return }
+        observers.removeAll()
+        self.session = session
+        gate.revoke()
+        publish()
+
+        session.$busy.sink { [weak self,weak session] busy in
+            guard let self,let session,self.session === session else { return }
+            // @Published emits before the property's stored value changes.
+            self.observe(session:session,ready:session.stage == .ready,busy:busy)
+        }.store(in:&observers)
+        session.$stage.sink { [weak self,weak session] stage in
+            guard let self,let session,self.session === session else { return }
+            self.observe(session:session,ready:stage == .ready,busy:session.busy)
+        }.store(in:&observers)
+        session.$draftLedger.sink { [weak self,weak session] ledger in
+            guard let self,let session,self.session === session,
+                  let active = self.gate.lease else { return }
+            if let witness = active.witness {
+                if ledger.room(chat:witness.chat) != witness {
+                    self.gate.revoke()
+                    self.publish()
+                }
+            } else if let witness = self.firstWitness(session:session,ledger:ledger) {
+                // Upgrade to a real existing generation anchor without
+                // preserving a previously captured weaker lease.
+                self.gate.observe(owner:session.account,ready:session.stage == .ready,
+                                  busy:session.busy,witness:witness)
+                self.publish()
+            }
+        }.store(in:&observers)
+    }
+
+    func unbind(_ session:MaxSession) {
+        guard self.session === session else { return }
+        observers.removeAll()
+        self.session = nil
+        gate.revoke()
+        publish()
+    }
+
+    private func firstWitness(session:MaxSession,ledger:NativeDraftSendLedger) -> NativeDraftSendLedger.Room? {
+        for id in session.chats.keys {
+            if let room = ledger.room(chat:id),room.account == session.account { return room }
+        }
+        return nil
+    }
+
+    private func observe(session:MaxSession,ready:Bool,busy:Bool) {
+        let witness: NativeDraftSendLedger.Room?
+        if let original = gate.lease?.witness {
+            witness = session.draftLedger.room(chat:original.chat)
+        } else if ready && !busy {
+            witness = firstWitness(session:session,ledger:session.draftLedger)
+        } else { witness = nil }
+        gate.observe(owner:session.account,ready:ready,busy:busy,witness:witness)
+        publish()
+    }
+
+    private func publish() {
+        if lease != gate.lease { lease = gate.lease }
+    }
+
+    func permits(_ captured:SettingsOwnProfileLease?,session:MaxSession) -> Bool {
+        guard self.session === session else { return false }
+        let witness = captured.flatMap { $0.witness }.flatMap { session.draftLedger.room(chat:$0.chat) }
+        return gate.permits(captured,owner:session.account,ready:session.stage == .ready,
+                            busy:session.busy,currentWitness:witness)
+    }
+}
+
 private enum SettingsRoute: Hashable {
-    case search, proMax, item(SettingsItem)
+    case search, proMax, item(SettingsItem), ownProfile(SettingsOwnProfileLease)
 }
 
 struct NativeSettingsHome: View {
@@ -109,7 +230,10 @@ struct NativeSettingsHome: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var session: MaxSession
     @State private var compact = false
+    @State private var path: [SettingsRoute] = []
+    @StateObject private var ownProfileScope = SettingsOwnProfileScope()
     @State private var resolved: MaxContactMetadata?
+    @State private var resolvedLease: SettingsOwnProfileLease?
     private static let scrollSpace = "settings-home-scroll"
     private var canvas: Color {
         if appearance == .oled { return .black }
@@ -118,12 +242,17 @@ struct NativeSettingsHome: View {
     private var panel: Color {
         scheme == .dark ? Color(red:0.095,green:0.095,blue:0.105) : Color(uiColor:.secondarySystemGroupedBackground)
     }
-    private var cover: Color { Color(red:0.22,green:0.26,blue:0.31) }
-    private var ready: Bool { session.stage == .ready && session.account > 0 }
+    private var heroGlow: Color {
+        // A faint graphite wash, not an opaque, full-width colored cover.
+        scheme == .dark ? Color(red:0.12,green:0.15,blue:0.19) : Color(red:0.36,green:0.42,blue:0.50).opacity(0.16)
+    }
+    private var profileAccessibilityValue: String { "\(heroTitle) · \(heroDetail)" }
+    private var ready: Bool { ownProfileScope.permits(ownProfileScope.lease,session:session) }
     private var displayName: String? {
         guard ready else { return nil }
         let cached = NativeSettingsIdentity.trimmed(session.names[session.account])
-        return cached ?? (resolved?.id == session.account ? NativeSettingsIdentity.trimmed(resolved?.name) : nil)
+        let scoped = resolvedLease == ownProfileScope.lease && resolved?.id == session.account
+        return cached ?? (scoped ? NativeSettingsIdentity.trimmed(resolved?.name) : nil)
     }
     private var heroTitle: String { displayName ?? "Мой профиль" }
     private var heroDetail: String { ready ? "MAX · ID \(session.account)" : "Аккаунт MAX недоступен" }
@@ -132,7 +261,7 @@ struct NativeSettingsHome: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path:$path) {
             ZStack(alignment:.top) {
                 GeometryReader { viewport in
                     ScrollView {
@@ -144,14 +273,13 @@ struct NativeSettingsHome: View {
                                             value:geo.frame(in:.named(Self.scrollSpace)).maxY)
                                     }
                                 }
-                            VStack(spacing:14) {
-                                card([.deviceProfile])
-                                card([.profile])
+                            VStack(spacing:12) {
+                                card([.profile,.deviceProfile])
                                 brandRow
                                 card([.notifications,.confirmations,.chats,.appearance])
                                 card([.archive,.studio])
                                 card([.transfer])
-                            }.padding(.horizontal,16).padding(.top,14)
+                            }.padding(.horizontal,16).padding(.top,8)
                              // Even short lists can scroll the hero clear of the pinned toolbar.
                              .frame(minHeight:max(0,viewport.size.height - 46),alignment:.top)
                         }
@@ -174,22 +302,57 @@ struct NativeSettingsHome: View {
                     .toolbar(route == .item(.deviceProfile) ? .hidden : .visible,for:.navigationBar)
                     .toolbar(.hidden,for:.tabBar)
             }
-            .task(id:"\(session.account):\(ready)") {
+            .task(id:ownProfileScope.lease) {
                 resolved = nil
-                let account = session.account
-                guard ready, NativeSettingsIdentity.trimmed(session.names[account]) == nil else { return }
-                let identity = try? await session.contactMetadata(account)
-                guard !Task.isCancelled, ready, session.account == account, identity?.id == account else { return }
+                resolvedLease = nil
+                guard let captured = ownProfileScope.lease, ownProfileScope.permits(captured,session:session),
+                      NativeSettingsIdentity.trimmed(session.names[captured.owner]) == nil else { return }
+                let identity = try? await session.contactMetadata(captured.owner)
+                guard !Task.isCancelled, ownProfileScope.permits(captured,session:session),
+                      identity?.id == captured.owner else { return }
                 resolved = identity
+                resolvedLease = captured
             }
+        }
+        // Bind to the entire settings navigation stack, not its root page:
+        // pushing the actual profile must not cancel the lease. Leaving the
+        // stack or its tab cancels all observers and invalidates old taps.
+        .onAppear { ownProfileScope.bind(session) }
+        .onDisappear {
+            ownProfileScope.unbind(session)
+            clearStaleProfileRoutes()
+        }
+        .onChange(of:ownProfileScope.lease) { _,_ in clearStaleProfileRoutes() }
+        .onChange(of:session.account) { _,_ in clearStaleProfileRoutes() }
+        .onChange(of:session.stage) { _,_ in clearStaleProfileRoutes() }
+        .onChange(of:session.busy) { _,_ in clearStaleProfileRoutes() }
+    }
+
+    private func openOwnProfile(_ captured:SettingsOwnProfileLease?) {
+        guard let captured, ownProfileScope.permits(captured,session:session) else { return }
+        path.append(.ownProfile(captured))
+    }
+
+    private func clearStaleProfileRoutes() {
+        if let index = path.firstIndex(where:{ route in
+            if case .ownProfile(let captured) = route { return !ownProfileScope.permits(captured,session:session) }
+            return false
+        }) {
+            path.removeSubrange(index...)
         }
     }
 
     private func avatar(side:CGFloat) -> some View {
         let initials = NativeSettingsIdentity.initials(displayName)
+        // No local profile photo or unverified server avatar is substituted
+        // for MAX identity. The neutral name-derived fallback stays honest.
         return ZStack {
-            Circle().fill(Color(red:0.32,green:0.38,blue:0.46))
-            Circle().strokeBorder(.white.opacity(0.20),lineWidth:1)
+            Circle().fill(LinearGradient(
+                colors:[Color(red:0.25,green:0.28,blue:0.32),Color(red:0.12,green:0.14,blue:0.17)],
+                startPoint:.topLeading,endPoint:.bottomTrailing))
+            Circle().strokeBorder(LinearGradient(
+                colors:[.white.opacity(0.30),.white.opacity(0.07)],
+                startPoint:.topLeading,endPoint:.bottomTrailing),lineWidth:0.8)
             if initials.isEmpty {
                 Image(systemName:"person.fill").font(.system(size:side * 0.43,weight:.medium))
             } else {
@@ -199,48 +362,126 @@ struct NativeSettingsHome: View {
         }.frame(width:side,height:side).foregroundStyle(.white).accessibilityHidden(true)
     }
 
+    private var heroBackdrop: some View {
+        ZStack {
+            LinearGradient(colors:[heroGlow,heroGlow.opacity(0.22),.clear],
+                           startPoint:.top,endPoint:.bottom)
+            RadialGradient(colors:[heroGlow.opacity(0.62),.clear],
+                           center:.init(x:0.5,y:0.26),startRadius:0,endRadius:128)
+        }
+        // A real transparent bottom edge blends with the black/grouped
+        // canvas in both themes; no abrupt rectangular cover boundary.
+        .mask(LinearGradient(stops:[.init(color:.black,location:0),
+                                    .init(color:.black,location:0.48),
+                                    .init(color:.clear,location:1)],
+                             startPoint:.top,endPoint:.bottom))
+        .ignoresSafeArea(edges:.top)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func glass<S:InsettableShape>(_ shape:S) -> some View {
+        ZStack {
+            shape.fill(.ultraThinMaterial)
+            shape.fill(scheme == .dark ? Color(white:0.15).opacity(0.58) : Color.white.opacity(0.55))
+        }
+        .overlay {
+            shape.strokeBorder(Color.primary.opacity(0.16),lineWidth:0.8)
+                .allowsHitTesting(false)
+        }
+    }
+
     private var identityHero: some View {
-        VStack(spacing:5) {
-            avatar(side:72)
-            Text(heroTitle).font(.title3.bold()).multilineTextAlignment(.center)
-                .accessibilityAddTraits(.isHeader)
-            Text(heroDetail).font(.subheadline).foregroundStyle(.white.opacity(0.80))
+        let captured = ownProfileScope.lease
+        let enabled = !compact && ownProfileScope.permits(captured,session:session)
+        return VStack(spacing:0) {
+            Button {
+                guard !compact else { return }
+                openOwnProfile(captured)
+            } label: {
+                VStack(spacing:4) {
+                    avatar(side:64)
+                    HStack(spacing:5) {
+                        Text(heroTitle).font(.title3.weight(.semibold))
+                            .multilineTextAlignment(.center)
+                        Image(systemName:"chevron.right").font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary).accessibilityHidden(true)
+                    }.foregroundStyle(.primary)
+                    Text(heroDetail).font(.subheadline).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(.horizontal,24).padding(.vertical,2)
+                .frame(maxWidth:.infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!enabled)
+            .allowsHitTesting(enabled)
+            .accessibilityLabel("Открыть профиль MAX")
+            .accessibilityValue(Text(profileAccessibilityValue))
+            .accessibilityIdentifier("settings-open-profile")
         }
-        .foregroundStyle(.white)
-        .padding(.horizontal,16).padding(.top,36).padding(.bottom,19)
-        .frame(maxWidth:.infinity)
-        .background {
-            LinearGradient(colors:[cover,Color(red:0.16,green:0.19,blue:0.23)],
-                           startPoint:.topLeading,endPoint:.bottomTrailing)
-                .ignoresSafeArea(edges:.top)
-        }
+        // Padding belongs to the layout, not the profile button's hit area.
+        // Its active target starts below the separate 44pt search control.
+        .padding(.top,48).padding(.bottom,6)
+        .background { heroBackdrop }
         .accessibilityHidden(compact)
+    }
+
+    private var pinnedProfile: some View {
+        let captured = ownProfileScope.lease
+        let enabled = compact && ownProfileScope.permits(captured,session:session)
+        return HStack(spacing:0) {
+            Button {
+                guard compact else { return }
+                openOwnProfile(captured)
+            } label: {
+                HStack(spacing:7) {
+                    avatar(side:24)
+                    Text(heroTitle).font(.subheadline.weight(.semibold))
+                        .lineLimit(1).truncationMode(.tail).minimumScaleFactor(0.8)
+                    Image(systemName:"chevron.right").font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal,14)
+                .frame(minHeight:38)
+                .background { glass(Capsule()) }
+                .frame(minHeight:44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!enabled)
+            .allowsHitTesting(enabled)
+            .accessibilityLabel("Открыть профиль MAX")
+            .accessibilityValue(Text(profileAccessibilityValue))
+            .accessibilityIdentifier("settings-compact-title")
+        }
+        .frame(maxWidth:216)
+        .padding(.horizontal,60)
+        .transition(.opacity)
     }
 
     private var headerControls: some View {
         ZStack {
             if compact {
-                HStack(spacing:6) {
-                    avatar(side:24)
-                    Text(heroTitle).font(.subheadline.weight(.semibold))
-                        .lineLimit(1).truncationMode(.tail)
-                }
-                .foregroundStyle(.primary)
-                .padding(.horizontal,60)
-                .accessibilityElement(children:.combine)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("settings-compact-title")
-                .transition(.opacity)
+                pinnedProfile
+            } else {
+                Text("Настройки").font(.headline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("settings-expanded-title")
+                    .transition(.opacity)
             }
             HStack {
                 Spacer()
                 NavigationLink(value:SettingsRoute.search) {
-                    Image(systemName:"magnifyingglass").font(.system(size:16,weight:.semibold))
-                        .foregroundStyle(.white)
-                        .frame(width:36,height:36)
-                        .background(Color(red:0.29,green:0.31,blue:0.35),in:Circle())
-                        .overlay { Circle().strokeBorder(.white.opacity(0.24),lineWidth:1) }
-                        .frame(width:44,height:44).contentShape(Rectangle())
+                    Image(systemName:"magnifyingglass").font(.system(size:17,weight:.semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width:40,height:40)
+                        .background { glass(Circle()) }
+                        .frame(width:44,height:44)
+                        .contentShape(Rectangle())
                 }.buttonStyle(.plain)
                  .accessibilityLabel("Поиск в настройках")
                  .accessibilityIdentifier("settings-open-search")
@@ -249,7 +490,7 @@ struct NativeSettingsHome: View {
         .frame(minHeight:46)
         .background {
             if compact {
-                Rectangle().fill(.regularMaterial).ignoresSafeArea(edges:.top)
+                Rectangle().fill(.ultraThinMaterial).ignoresSafeArea(edges:.top)
             }
         }
     }
@@ -268,9 +509,17 @@ struct NativeSettingsHome: View {
                         .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,4)
                 }.padding(16)
             }.background(canvas).navigationTitle("ProMax")
+        case .ownProfile(let captured):
+            if ownProfileScope.permits(captured,session:session) {
+                MyProfile()
+            } else {
+                unavailableProfile
+            }
         case .item(let item):
             switch item {
-            case .profile: MyProfile()
+            // Profile entry points use a captured .ownProfile lease, never
+            // an unscoped route that could display a newly signed-in account.
+            case .profile: unavailableProfile
             case .deviceProfile: LocalProfile()
             case .confirmations: NativeConfirmationSettings()
             case .notifications: NativeNotificationSettings()
@@ -285,6 +534,12 @@ struct NativeSettingsHome: View {
                 Link("Открыть сайт ProMax",destination:Self.websiteURL)
             }
         }
+    }
+
+    private var unavailableProfile: some View {
+        ContentUnavailableView("Аккаунт MAX недоступен",systemImage:"person.crop.circle.badge.exclamationmark")
+            .navigationTitle("Мой профиль MAX")
+            .background(canvas)
     }
 
     private static let websiteURL = URL(string:"https://proma-x.xyz/")!
@@ -333,6 +588,12 @@ struct NativeSettingsHome: View {
         if item == .website {
             Link(destination:Self.websiteURL) { row(item,subtitle:subtitle) }
                 .buttonStyle(.plain).accessibilityLabel(Text(item.title))
+        } else if item == .profile {
+            let captured = ownProfileScope.lease
+            Button { openOwnProfile(captured) } label: { row(item,subtitle:subtitle) }
+                .buttonStyle(.plain)
+                .disabled(!ownProfileScope.permits(captured,session:session))
+                .accessibilityLabel(Text(item.title))
         } else {
             NavigationLink(value:SettingsRoute.item(item)) { row(item,subtitle:subtitle) }
                 .buttonStyle(.plain).accessibilityLabel(Text(item.title))
