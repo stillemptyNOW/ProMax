@@ -40,7 +40,7 @@ class MaxClientStateTest {
     @Test fun initialSnapshotPopulatesRoomAndMute() {
         val room = merge(null, """{"id":42,"muted":true,"type":"DIALOG","participants":{"7":1,"8":2},
               "lastMessage":{"text":"Привет","time":100}}""", false)
-        assertEquals(chat.copy(muted = true, receipt = PeerReceipt(ReceiptScope(7,1,42),8,2)), room)
+        assertEquals(chat.copy(muted = true, folderType = "DIALOG", receipt = PeerReceipt(ReceiptScope(7,1,42),8,2)), room)
     }
 
     @Test fun disconnectReleasesCallsAndOldCompletionCannotCancelNewRequest() {

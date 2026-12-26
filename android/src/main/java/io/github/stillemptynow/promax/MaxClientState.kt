@@ -5,7 +5,8 @@ import org.json.JSONObject
 internal data class Room(
     val id: Long, val title: String, val preview: String, val time: Long, val muted: Boolean,
     val peer: Long? = null, val hasLiveMute: Boolean = false,
-    val receipt: PeerReceipt? = null, val liveIdentity: Boolean = false
+    val receipt: PeerReceipt? = null, val liveIdentity: Boolean = false,
+    val folderType: String? = null
 )
 
 // NOTIF_CHAT can carry metadata without a last message. Message timestamps
@@ -42,6 +43,7 @@ internal fun mergeRoom(
         preview = if (freshPreview) (last?.opt("text") as? String) ?: if (time == current.time) current.preview else "" else current.preview,
         time = if (freshPreview) time!! else current.time,
         muted = if (acceptMute) mute!! else current.muted,
+        folderType = if (applyIdentity && item.has("type")) type else current.folderType,
         peer = peer,
         receipt = receipt,
         liveIdentity = current.liveIdentity || (live && identity),

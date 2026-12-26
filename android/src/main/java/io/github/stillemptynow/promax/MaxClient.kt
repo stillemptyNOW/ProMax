@@ -99,7 +99,9 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         return "https://max.ru/joincall/" + raw.substringAfterLast('/')
     }
 
-    private var generation = 0
+    @Volatile private var generation = 0
+    var folders by mutableStateOf<ChatFolders?>(null)
+        private set
     private val pending = mutableMapOf<Int,Pair<Int,CompletableDeferred<JSONObject>>>()
     private val notifications = app.getSystemService(NotificationManager::class.java)
     var alerts by mutableStateOf(prefs.getBoolean("alerts",false))
@@ -144,6 +146,8 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
 
     private fun close() {
         generation++
+        folders?.close()
+        folders = null
         callsLoad = callsLoad.reset()
         readMarks.reset()
         antiRead = true
@@ -350,6 +354,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
             marker = next
         }
         stage = Stage.READY
+        startFolders(verifiedOwner, current)
         if (alerts && !notifications.areNotificationsEnabled()) changeAlerts(false)
         else if (alerts) changeAlerts(true)
     }
@@ -478,6 +483,46 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         }
     }
 
+    private fun startFolders(owner: Long, epoch: Int) {
+        if (offlineUi != null) return
+        val session = ChatFolders(owner, epoch, request = { op, body ->
+            check(stage == Stage.READY && self == owner && generation == epoch)
+            request(op, body)
+        }, read = { key ->
+            withContext(Dispatchers.IO) {
+                synchronized(editsLock) {
+                    check(generation == epoch)
+                    val data = JSONObject(edits.read())
+                    if (data.has(key)) data.get(key) as String else null
+                }
+            }
+        }, write = { key, value ->
+            withContext(Dispatchers.IO) {
+                synchronized(editsLock) {
+                    check(generation == epoch)
+                    val data = JSONObject(edits.read()).put(key, value)
+                    check(generation == epoch)
+                    edits.save(data.toString())
+                }
+            }
+        })
+        folders = session
+        viewModelScope.launch { session.loadArchive() }
+        viewModelScope.launch { session.refresh() }
+    }
+
+    fun retryFolders(source: ChatFolders) {
+        if (source !== folders || stage != Stage.READY) return
+        if (source.state.value.archiveError) viewModelScope.launch { source.loadArchive() }
+        if (source.state.value.failed) viewModelScope.launch { source.refresh() }
+    }
+
+    fun changeArchive(source: ChatFolders, ids: Set<Long>, archive: Boolean) {
+        if (source !== folders || source.owner != self || source.generation != generation ||
+            stage != Stage.READY || !rooms.keys.containsAll(ids)) return
+        viewModelScope.launch { source.archive(ids, archive) }
+    }
+
     private val edits = Vault(app,"edits")
     private val editsLock = Any()
     suspend fun localText(key:String):String? = withContext(Dispatchers.IO) {
@@ -575,6 +620,9 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
             130 -> rooms = rooms.withPeerMark(self, generation, frame)
             135 -> if (!f.hasWireError()) {
                 f.optJSONObject("chat")?.let { applyPage(fields("chats" to JSONArray().put(it)),live = true) }
+            }
+            277 -> if (FolderWire.invalidates(f)) folders?.let { current ->
+                viewModelScope.launch { current.refresh(notification = true) }
             }
             137 -> { incoming = true; notifyUser("Входящий звонок MAX",137) }
             128 -> {
