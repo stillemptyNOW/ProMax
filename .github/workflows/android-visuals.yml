@@ -1,7 +1,7 @@
 name: ProMax Android UI snapshots
 on:
   push:
-    branches: [native/luma]
+    branches: [native/luma, dot/cloud-integration-20261227]
     paths: ['android/**', '.github/workflows/android-visuals.yml']
   workflow_dispatch:
 permissions:
