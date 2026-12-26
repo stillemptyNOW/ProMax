@@ -16,17 +16,21 @@ struct RemoteMessage: Identifiable {
     let id: String
     let time: Int
     let sender: Int
-    let text: String
+    var text: String
+    let quote: String?
+    let editable: Bool
     init?(_ raw: Fields) {
         guard let id = raw["id"], id is String || id is Int, let time = raw["time"] as? Int else { return nil }
         self.id = String(describing: id)
         self.time = time
+        quote = ((raw["link"] as? Fields)?["message"] as? Fields)?["text"] as? String
+        editable = raw["text"] is String && (raw["attaches"] as? [Any] ?? []).isEmpty && (raw["elements"] as? [Any] ?? []).isEmpty
         sender = raw["sender"] as? Int ?? 0
         text = (raw["text"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Вложение или событие"
     }
 }
 
-private enum SessionKey {
+enum SessionKey {
     static func query(_ name: String) -> Fields {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "io.github.stillemptynow.promax.max", kSecAttrAccount as String: name]
     }
@@ -338,11 +342,15 @@ private enum SessionKey {
         }
     }
 
-    func send(_ text: String, to id: Int) async -> Bool {
+    func send(_ text: String, to id: Int, reply:RemoteMessage? = nil) async -> Bool {
         guard stage == .ready, chats[id] != nil, !text.isEmpty else { return false }
         let current = generation
         do {
-            let body: Fields = ["cid":-Int.random(in:1...Int.max/2),"text":text,"attaches":[Any]()]
+            var body: Fields = ["cid":-Int.random(in:1...Int.max/2),"text":text,"attaches":[Any]()]
+            if let reply {
+                guard let target = Int(reply.id) else { throw WireError.malformed }
+                body["link"] = ["type":"REPLY","chatId":id,"messageId":target] as Fields
+            }
             let result = try await request(64,["chatId":id,"message":body,"notify":true])
             guard current == generation else { return false }
             if let row = RemoteMessage(result["message"] as? Fields ?? result) { merge([row],id) }
@@ -404,5 +412,33 @@ extension MaxSession {
               range == (link.startIndex..<link.endIndex), let token = link.split(separator:"/").last,
               let url = URL(string:"https://max.ru/joincall/" + String(token)) else { throw WireError.malformed }
         return url
+    }
+}
+
+extension MaxSession {
+    func react(_ message:RemoteMessage,in chat:Int,emoji:String?) async throws {
+        guard stage == .ready, chats[chat] != nil, let id = Int(message.id) else { throw WireError.missing }
+        var body:Fields = ["chatId":chat,"messageId":id]
+        if let emoji { body["reaction"] = ["reactionType":"EMOJI","id":emoji] }
+        _ = try await request(emoji == nil ? 179 : 178,body)
+    }
+    func edit(_ message:RemoteMessage,in chat:Int,text:String) async throws {
+        guard stage == .ready, chats[chat] != nil, let id = Int(message.id), message.sender == account,
+              message.editable, !text.isEmpty else { throw WireError.missing }
+        let current = generation
+        _ = try await request(67,["chatId":chat,"messageId":id,"text":text,"elements":[Any]()])
+        guard current == generation else { throw WireError.disconnected }
+        var updated = message
+        updated.text = text
+        merge([updated],chat)
+    }
+    func searchMessages(_ text:String,in chat:Int) async throws -> [RemoteMessage] {
+        guard stage == .ready, chats[chat] != nil, !text.isEmpty else { throw WireError.missing }
+        let current = generation
+        let result = try await request(73,["query":text,"chatId":chat,"count":50])
+        guard current == generation, let rows = result["result"] as? [Fields] else { throw WireError.malformed }
+        var ids = Set<String>()
+        return rows.compactMap { RemoteMessage($0["message"] as? Fields ?? $0) }
+            .filter { ids.insert($0.id).inserted }.sorted { $0.time < $1.time }
     }
 }

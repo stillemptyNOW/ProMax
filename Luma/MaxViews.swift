@@ -82,31 +82,29 @@ struct MaxConversation: View {
     @State private var text = ""
     @State private var search = ""
     @State private var sending = false
+    @State private var reply: RemoteMessage?
+    @State private var results: [RemoteMessage]?
+    @State private var searching = false
+    @State private var searchError = false
+    @State private var queryID = UUID()
     @State private var confirm = false
     @AppStorage("confirmFirst") private var protect = true
     @AppStorage("showGreeting") private var greeting = false
     private var rows: [RemoteMessage] { session.messages[chat.id] ?? [] }
-    private var filtered: [RemoteMessage] { rows.filter { search.isEmpty || $0.text.localizedCaseInsensitiveContains(search) } }
+    private var filtered: [RemoteMessage] { results ?? rows.filter { search.isEmpty || $0.text.localizedCaseInsensitiveContains(search) } }
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing:7) {
-                    if session.loading.contains(chat.id) { ProgressView() }
+                    if searching { ProgressView() }
+                    else if searchError { Text("Поиск MAX недоступен. Показаны загруженные сообщения.").font(.caption) }
+                    else if let results { Text("Результаты MAX · \(results.count) (до 50)").font(.caption) }
+                    else if session.loading.contains(chat.id) { ProgressView() }
                     else if !session.exhausted.contains(chat.id) {
                         Button("Загрузить ещё") { Task { await session.history(chat.id,older:true) } }
                     }
                     ForEach(filtered) { item in
-                        let own = item.sender == session.account
-                        HStack {
-                            if own { Spacer(minLength:38) }
-                            VStack(alignment:.leading,spacing:4) {
-                                if !own, let name = session.names[item.sender] { Text(name).font(.caption.bold()).foregroundStyle(.indigo) }
-                                Text(item.text).textSelection(.enabled)
-                                Text(Date(timeIntervalSince1970:Double(item.time)/1000),style:.time).font(.caption2).opacity(0.7)
-                            }.padding(12).background(own ? Color.indigo : Color(uiColor:.secondarySystemBackground),in: RoundedRectangle(cornerRadius:19))
-                            .foregroundStyle(own ? Color.white : Color.primary)
-                            if !own { Spacer(minLength:38) }
-                        }.id(item.id)
+                        ConversationBubble(item:item,chat:chat.id,reply:$reply).id(item.id)
                     }
                 }.padding(.horizontal,12)
             }
@@ -119,17 +117,27 @@ struct MaxConversation: View {
             .onChange(of:rows.last?.id) { _, last in if let last, search.isEmpty { proxy.scrollTo(last,anchor:.bottom) } }
         }
         .safeAreaInset(edge:.bottom) {
-            HStack {
-                TextField("Сообщение",text:$text,axis:.vertical).lineLimit(1...6).padding(.horizontal,16).frame(minHeight:46).chatGlass().disabled(sending)
-                Button {
-                    if protect && rows.isEmpty { confirm = true } else { submit() }
-                } label: { Image(systemName:"arrow.up.circle.fill").font(.system(size:42)) }
-                .disabled(sending || text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                .accessibilityLabel("Отправить в MAX")
-            }.padding(.horizontal,12).padding(.vertical,6)
+            VStack(spacing:4) {
+                if let reply {
+                    HStack {
+                        Image(systemName:"arrowshape.turn.up.left")
+                        Text(reply.text).lineLimit(1)
+                        Spacer()
+                        Button("Отмена") { self.reply = nil }.disabled(sending)
+                    }.padding(12).chatGlass().padding(.horizontal,12)
+                }
+                composer
+            }
         }
+        .onChange(of:search) { _,_ in
+            queryID = UUID()
+            searching = false
+            results = nil
+            searchError = false
+        }
+        .onSubmit(of:.search) { searchServer() }
         .navigationTitle(chat.title).navigationBarTitleDisplayMode(.inline)
-        .searchable(text:$search,prompt:"Поиск по загруженным сообщениям")
+        .searchable(text:$search,prompt:"Поиск по чату · Enter для MAX")
         .toolbar(.hidden,for:.tabBar)
         .task { await session.history(chat.id) }
         .alert("Отправить в «\(chat.title)»?",isPresented:$confirm) {
@@ -138,11 +146,38 @@ struct MaxConversation: View {
         } message: { Text(String(text.prefix(160))) }
     }
 
+    private func searchServer() {
+        let term = search.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !term.isEmpty, !searching else { return }
+        let current = UUID()
+        queryID = current
+        searching = true
+        searchError = false
+        Task {
+            let hits = try? await session.searchMessages(term,in:chat.id)
+            guard queryID == current else { return }
+            results = hits
+            searching = false
+            searchError = hits == nil
+        }
+    }
+
+    private var composer: some View {
+            HStack {
+                TextField("Сообщение",text:$text,axis:.vertical).lineLimit(1...6).padding(.horizontal,16).frame(minHeight:46).chatGlass().disabled(sending)
+                Button {
+                    if protect && rows.isEmpty { confirm = true } else { submit() }
+                } label: { Image(systemName:"arrow.up.circle.fill").font(.system(size:42)) }
+                .disabled(sending || text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                .accessibilityLabel("Отправить в MAX")
+            }.padding(.horizontal,12).padding(.vertical,6)
+    }
+
     private func submit() {
         guard !sending else { return }
         sending = true
         Task {
-            if await session.send(text,to:chat.id) { text = "" }
+            if await session.send(text,to:chat.id,reply:reply) { text = ""; reply = nil; search = "" }
             sending = false
         }
     }

@@ -17,6 +17,15 @@ final class SessionTests: XCTestCase {
             case 19: return ["profile":["contact":["id":1]],"contacts":[Fields](),"chats":[["id":123,"title":"First"] as Fields],"chatMarker":99]
             case 53: return ["chats":[["id":456,"title":"Second"] as Fields],"marker":99]
             case 49: return ["messages":[["id":"1","time":200,"sender":2,"text":"ok"] as Fields]]
+            case 73: return ["result":[["message":["id":"1","sender":2,"text":"ok","time":200]]]]
+            case 178:
+                XCTAssertEqual(body?["messageId"] as? Int,1)
+                return [:]
+            case 64:
+                let link = (body?["message"] as? Fields)?["link"] as? Fields
+                XCTAssertEqual(link?["messageId"] as? Int,1)
+                return ["message":["id":2,"time":201,"sender":1,"text":"reply"] as Fields]
+            case 67: return [:]
             case 76: return ["conversationId":"test"]
             case 84: return ["joinLink":"joincall/example"]
             default: throw WireError.malformed
@@ -32,9 +41,17 @@ final class SessionTests: XCTestCase {
         await session.history(123)
         await session.history(123)
         XCTAssertEqual(session.messages[123]?.count,1)
+        let found = try await session.searchMessages("ok",in:123)
+        let received = try XCTUnwrap(found.first)
+        try await session.react(received,in:123,emoji:"👍")
+        let sent = await session.send("reply",to:123,reply:received)
+        XCTAssertTrue(sent)
+        let own = try XCTUnwrap(session.messages[123]?.last)
+        try await session.edit(own,in:123,text:"updated")
+        XCTAssertEqual(session.messages[123]?.last?.text,"updated")
         let url = try await session.conference()
         XCTAssertEqual(url.absoluteString,"https://max.ru/joincall/example")
-        XCTAssertEqual(operations,[17,18,115,19,53,49,49,76,84])
+        XCTAssertEqual(operations,[17,18,115,19,53,49,49,73,178,64,67,76,84])
     }
 
     func testAppleSubscription() {
