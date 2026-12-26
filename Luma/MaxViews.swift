@@ -472,9 +472,22 @@ struct MaxConversation: View {
         }
     }
 
+    private struct AttachmentScope: Identifiable {
+        let room: NativeDraftSendLedger.Room
+        let notify: Bool
+        var id: NativeDraftSendLedger.Room { room }
+    }
+    @State private var attachmentReview: AttachmentScope?
+
     private var options: some View {
         Menu {
-            Button("Вложения пока недоступны",systemImage:"paperclip") {}.disabled(true)
+            Button("Фото, файл или вставка", systemImage:"paperclip") {
+                if let draftRoom,
+                   session.attachmentReviewAllowed(account:draftRoom.account,generation:draftRoom.generation,chat:draftRoom.chat) {
+                    attachmentReview = AttachmentScope(room:draftRoom, notify:!quiet)
+                }
+            }
+            .disabled(!canCompose || sending || sendUnconfirmed || planning || reply != nil || recording.busy || session.callInbox.current != nil)
             Toggle("Без звука",isOn:optionBinding(\.quiet,fallback:false))
             Toggle("Отправить позже",isOn:optionBinding(\.planning,fallback:false))
             Button("Отложенные сообщения",systemImage:"clock") { delayedList = true }
@@ -490,6 +503,10 @@ struct MaxConversation: View {
         } label: { composerIcon("paperclip", filled:false) }
         .disabled(!canCompose || recording.busy).accessibilityLabel("Вложения и параметры сообщения")
         .accessibilityIdentifier("composer-attachments")
+        .sheet(item: $attachmentReview) { scope in
+            AttachmentReview(chat:chat, account:scope.room.account,
+                             generation:scope.room.generation, notify:scope.notify)
+        }
     }
 
     @ViewBuilder private var conversationProfileControl: some View {

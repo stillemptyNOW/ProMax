@@ -235,6 +235,35 @@ enum SessionKey {
     }
     #endif
 
+    func attachmentReviewAllowed(account owner: Int, generation expected: Int, chat: Int) -> Bool {
+        guard stage == .ready, owner > 0, owner == account, expected == generation,
+              chats[chat] != nil, callInbox.current == nil,
+              let room = draftLedger.room(chat:chat), room.account == owner, room.generation == expected,
+              draftLedger.status(in:room) == .editing, let settings = options(in:room),
+              !settings.planning, settings.reply == nil else { return false }
+        return true
+    }
+
+    func submitAttachment(_ transfer: AttachmentTransfer, in chat: Int, notify: Bool,
+                          current: () -> Bool, upload: AttachmentTransfer.Upload) async {
+        let owner = account, expected = generation
+        // Outbound remains disabled: no independently verified upload origins.
+        // Before any future enablement, media must also share the durable
+        // outbox/CID lease; the preview itself never claims or clears a draft.
+        guard !ScreenshotFixture.active, transfer.authorized(account:owner,chat:chat) else { return }
+        func valid() -> Bool {
+            !Task.isCancelled && current() &&
+            attachmentReviewAllowed(account:owner,generation:expected,chat:chat)
+        }
+        guard valid() else { return }
+        let row = await transfer.confirm(notify:notify,current:valid,
+            rpc:{ op, fields in
+                guard valid() else { throw WireError.disconnected }
+                return try await self.request(op,fields)
+            },upload:upload)
+        if valid(), let row, let message = RemoteMessage(row) { merge([message],chat) }
+    }
+
     private func request(_ op: Int, _ data: Fields? = nil) async throws -> Fields {
         #if DEBUG
         if let fixture {
