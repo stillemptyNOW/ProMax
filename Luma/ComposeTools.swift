@@ -137,6 +137,11 @@ struct DelayedList:View {
     @EnvironmentObject var session:MaxSession
     @Environment(\.dismiss) var dismiss
     @State private var items:[RemoteMessage] = []
+    @State private var itemsScope: NativeRemoteDeletionLedger.Scope?
+    private var visibleItems: [RemoteMessage] {
+        guard let itemsScope else { return [] }
+        return session.visibleRemoteMessages(items,in:itemsScope)
+    }
     @State private var loading = false
     @State private var failed = false
     var body:some View {
@@ -144,8 +149,8 @@ struct DelayedList:View {
             List {
                 if loading { ProgressView() }
                 else if failed { Button("Повторить загрузку") { Task { await load() } } }
-                else if items.isEmpty { Text("Нет отложенных сообщений") }
-                ForEach(items) { item in
+                else if visibleItems.isEmpty { Text("Нет отложенных сообщений") }
+                ForEach(visibleItems) { item in
                     VStack(alignment:.leading) {
                         if let fire = item.fire {
                             Text(Date(timeIntervalSince1970:Double(fire)/1000).formatted()).font(.caption).foregroundStyle(.secondary)
@@ -156,14 +161,21 @@ struct DelayedList:View {
             }.proMaxList().proMaxBars().navigationTitle("Отложенные").navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Закрыть") { dismiss() } }
                 .task { await load() }.refreshable { await load() }
+                .onChange(of:session.remoteDeletionRevision) { _,_ in items = visibleItems }
         }
     }
     private func load() async {
-        guard !loading else { return }
+        guard !loading, let scope = session.remoteMessageScope(chat) else { return }
         loading = true
         failed = false
-        do { items = try await session.delayed(chat) }
-        catch { items = []; failed = true }
+        do {
+            let loaded = try await session.delayed(chat)
+            if session.remoteMessageScope(chat) == scope {
+                itemsScope = scope
+                items = session.visibleRemoteMessages(loaded,in:scope)
+            } else { items = []; itemsScope = nil }
+        }
+        catch { items = []; itemsScope = nil; failed = true }
         loading = false
     }
 }

@@ -12,6 +12,8 @@ struct RemoteChat: Identifiable {
     var muted: Bool
     var peerReadMark: Int? = nil
     enum Metadata: Hashable { case title, peer, muted, unread, peerReadMark }
+    // Identity of preview text, if the server provided a canonical ID.
+    var previewMessageID: Int? = nil
     var knownMetadata: Set<Metadata> = []
     var liveMetadata: Set<Metadata> = []
 }
@@ -21,13 +23,29 @@ struct RemoteMessage: Identifiable {
     let time: Int
     let sender: Int
     var text: String
-    let quote: String?
-    let quoteSender: Int?
+    var quote: String?
+    var quoteSender: Int?
+    // A reply snippet is a cached copy of another row, unlike independent
+    // forwarded content. Retain the reference, not a deleted snippet.
+    struct ReplyReference {
+        let id: Int?
+        let chat: Int?
+    }
+    let replyReference: ReplyReference?
     let editable: Bool
     let fire:Int?
-    let spans:[Fields]
+    private(set) var spans:[Fields]
+    private(set) var isDeletedReplyPlaceholder = false
+
+    mutating func redactDeletedReply() {
+        text = "Сообщение недоступно"
+        quote = nil; quoteSender = nil; spans.removeAll()
+        isDeletedReplyPlaceholder = true
+    }
+
     init?(_ raw: Fields) {
-        guard let id = raw["id"], !(id is Bool), id is String || id is Int,
+        guard !NativeRemoteDeletionWire.isRemoved(raw),
+              let id = raw["id"], !(id is Bool), id is String || id is Int,
               let time = MaxReadReceiptPolicy.integer(raw["time"]) else { return nil }
         self.id = String(describing: id)
         self.time = time
@@ -38,10 +56,29 @@ struct RemoteMessage: Identifiable {
         quote = quoted?["text"] as? String
         // Legacy MAX reply documents link.type=REPLY, link.message.sender.
         // Forwarded/unknown links never imply an author of a reply.
-        if (link?["type"] as? String)?.uppercased() == "REPLY",
-           let value = quoted?["sender"], !(value is Bool), let author = value as? Int, author > 0 {
-            quoteSender = author
-        } else { quoteSender = nil }
+        if (link?["type"] as? String)?.uppercased() == "REPLY" {
+            if let quoted, NativeRemoteDeletionWire.isRemoved(quoted) {
+                // A removed nested reply copy is not authority to delete
+                // another row, but its old text must not be displayed.
+                quote = "Сообщение недоступно"; quoteSender = nil
+            } else if let value = quoted?["sender"], !(value is Bool), let author = value as? Int, author > 0 {
+                quoteSender = author
+            } else { quoteSender = nil }
+            let target = NativeRemoteDeletionWire.messageID(link?["messageId"])
+            let nested = NativeRemoteDeletionWire.messageID(quoted?["id"])
+            let explicitChat = NativeRemoteDeletionWire.chatID(link?["chatId"])
+            let nestedChat = NativeRemoteDeletionWire.chatID(quoted?["chatId"])
+            let validID = (link?["messageId"] == nil || target != nil) &&
+                          (quoted?["id"] == nil || nested != nil) &&
+                          (target == nil || nested == nil || target == nested)
+            let validChat = (link?["chatId"] == nil || explicitChat != nil) &&
+                            (quoted?["chatId"] == nil || nestedChat != nil) &&
+                            (explicitChat == nil || nestedChat == nil || explicitChat == nestedChat)
+            // Conflicting/incomplete identity cannot prove this cached
+            // snippet refers to a different, undeleted row.
+            replyReference = ReplyReference(id:validID && validChat ? target ?? nested : nil,
+                                            chat:validChat ? explicitChat ?? nestedChat : nil)
+        } else { quoteSender = nil; replyReference = nil }
         editable = raw["text"] is String && (raw["attaches"] as? [Any] ?? []).isEmpty && (raw["elements"] as? [Any] ?? []).isEmpty
         sender = MaxReadReceiptPolicy.integer(raw["sender"]) ?? 0
         text = (raw["text"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Вложение или событие"
@@ -145,6 +182,8 @@ enum SessionKey {
     }
     private var waiting: [Int: Pending] = [:]
     private var generation = 0
+    @Published private var remoteDeletions = NativeRemoteDeletionLedger()
+    private var historyBefore: [Int: Int] = [:]
     // Stage can remain .ready while a replacement socket is authenticating.
     // Mark calls ready only after this incarnation's authenticated sync.
     private var verifiedCallConnection: MaxCallInbox.Connection?
@@ -174,7 +213,8 @@ enum SessionKey {
             formatted == other.formatted && quiet == other.quiet &&
             planning == other.planning && when == other.when &&
             reply?.id == other.reply?.id && reply?.sender == other.reply?.sender &&
-            reply?.time == other.reply?.time && reply?.text == other.reply?.text
+            reply?.time == other.reply?.time && reply?.text == other.reply?.text &&
+            reply?.isDeletedReplyPlaceholder == other.reply?.isDeletedReplyPlaceholder
         }
     }
     struct DraftSubmission {
@@ -183,6 +223,8 @@ enum SessionKey {
         var scheduled: Bool { options.planning }
     }
     @Published private var draftOptions: [Int: DraftOptions] = [:]
+    // The queued request has one dispatch owner even before its wire starts.
+    private var draftDispatches: [NativeDraftSendLedger.Room: NativeDraftSendLedger.Attempt] = [:]
     private let network = URLSession(configuration: .ephemeral)
 
     private func close() {
@@ -190,6 +232,8 @@ enum SessionKey {
         retry?.cancel()
         revokeCallConnection()
         draftLedger.disconnected(generation:generation)
+        draftDispatches.removeAll()
+        remoteDeletions.disconnect(generation:generation)
         generation += 1
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
@@ -219,6 +263,9 @@ enum SessionKey {
     var fixture: ((Int, Fields?) throws -> Fields)?
     // Only usable while the regular fixture is installed; never routes to MAX.
     var delayedSendFixture: ((Fields?) async throws -> Fields)?
+    // Deterministic wait before the actual synthetic wire admission guard.
+    // Exists only with the DEBUG fixture; never used by live connections.
+    var beforeSendFixture: (() async -> Void)?
     private(set) var fixtureDrafts: [String: String] = [:]
     func replaceFixtureDraft(_ text: String, account: Int, chat: Int) {
         guard fixture != nil else { return }
@@ -264,9 +311,14 @@ enum SessionKey {
         if valid(), let row, let message = RemoteMessage(row) { merge([message],chat) }
     }
 
-    private func request(_ op: Int, _ data: Fields? = nil) async throws -> Fields {
+    private enum BeforeTransmissionError: Error { case blocked }
+
+    private func request(_ op: Int, _ data: Fields? = nil,
+                         beforeTransmit: (@MainActor () -> Bool)? = nil) async throws -> Fields {
         #if DEBUG
         if let fixture {
+            if op == 64, let beforeSendFixture { await beforeSendFixture() }
+            guard beforeTransmit?() != false else { throw BeforeTransmissionError.blocked }
             if op == 64, let delayedSendFixture { return try await delayedSendFixture(data) }
             return try fixture(op,data)
         }
@@ -288,6 +340,14 @@ enum SessionKey {
                 // another account/transport replaced this generation.
                 guard self.generation == requestGeneration, self.socket === socket,
                       self.waiting[id]?.opcode == op else { return }
+                // Validate user intent at the actual queued wire boundary.
+                // A reply removed while this task waited is never sent.
+                if beforeTransmit?() == false {
+                    let pending = self.waiting.removeValue(forKey:id)
+                    pending?.timeout.cancel()
+                    pending?.result.resume(throwing:BeforeTransmissionError.blocked)
+                    return
+                }
                 do { try await socket.send(.data(packet)) }
                 catch { if self.socket === socket { self.lost() } }
             }
@@ -448,6 +508,8 @@ enum SessionKey {
         close()
         draftLedger.signOut()
         draftOptions.removeAll()
+        remoteDeletions.forget()
+        historyBefore.removeAll()
         challenge = ""
         chats = [:]; names = [:]; messages = [:]; exhausted = []
         calls = []; callsIssue = false; loadingCalls = false
@@ -475,6 +537,8 @@ enum SessionKey {
             draftOptions.removeAll()
         }
         account = own
+        remoteDeletions.bind(owner:own,generation:current)
+        historyBefore.removeAll()
         chats = [:]; names = [:]; messages = [:]; exhausted = []
         calls = []; callsIssue = false; loadingCalls = false
         if response["contacts"] == nil {
@@ -506,6 +570,11 @@ enum SessionKey {
         }
         guard current == generation else { throw WireError.disconnected }
         draftLedger.ready(account:own,generation:current)
+        // The reply selection from a same-owner reconnect was unavailable
+        // while syncing; reconcile it now against any newly proven removal.
+        for id in Array(draftOptions.keys) {
+            if let scope = deletionScope(id) { reconcileDeletedChat(scope) }
+        }
         verifiedCallConnection = MaxCallInbox.Connection(account:own,generation:current)
         stage = .ready
     }
@@ -535,14 +604,27 @@ enum SessionKey {
             names[id] = name["name"] as? String ?? full
         }
         for item in data["chats"] as? [Fields] ?? [] {
-            guard let id = item["id"] as? Int else { continue }
+            guard let id = NativeRemoteDeletionWire.chatID(item["id"]),
+                  let scope = deletionScope(id,known:false), NativeRemoteDeletionWire.matches(item,chat:id) else { continue }
             let participants = item["participants"] as? Fields
             let other = participants?.keys.compactMap { Int($0) }.first { $0 != account }
             let title = [item["title"] as? String,other.flatMap { names[$0] }].compactMap { $0 }.first { !$0.isEmpty }
             let type = item["type"] as? String
             let unread = item["newMessages"] as? Int
             let muted = item["muted"] as? Bool
-            let last = item["lastMessage"] as? Fields
+            let rawLast = item["lastMessage"] as? Fields
+            // An authenticated sync page establishes this chat. A live update
+            // about an unknown chat does not itself authorize a tombstone.
+            let snapshotRemoval: Int?
+            if let rawLast, (!live || chats[id] != nil) {
+                snapshotRemoval = NativeRemoteDeletionWire.removedRow(rawLast,chat:id,source:.snapshot)
+                if let snapshotRemoval { _ = recordDeletedIDs(scope,ids:[snapshotRemoval]) }
+            } else { snapshotRemoval = nil }
+            let last = rawLast.flatMap { row -> Fields? in
+                guard !NativeRemoteDeletionWire.isRemoved(row), NativeRemoteDeletionWire.matches(row,chat:id),
+                      remoteDeletions.visible(scope,id:NativeRemoteDeletionWire.messageID(row["id"])) else { return nil }
+                return row
+            }
             // Only an exact DIALOG participant pair for this account may
             // establish a direct peer. Partial updates preserve a known peer.
             let dialogPeer: Int?
@@ -552,6 +634,7 @@ enum SessionKey {
                 dialogPeer = other
             } else { dialogPeer = nil }
             var entry = RemoteChat(id:id,peer:dialogPeer,title:title ?? "Чат \(id)",preview:last?["text"] as? String ?? "",time:last?["time"] as? Int ?? 0,unread:unread ?? 0,muted:muted ?? false)
+            entry.previewMessageID = NativeRemoteDeletionWire.messageID(last?["id"])
             if title != nil { entry.knownMetadata.insert(.title) }
             if let type, type != "DIALOG" || dialogPeer != nil { entry.knownMetadata.insert(.peer) }
             if let peer = dialogPeer, let mark = MaxReadReceiptPolicy.mark(participants?[String(peer)]) {
@@ -599,9 +682,10 @@ enum SessionKey {
                         if live { entry.liveMetadata.insert(.peerReadMark) }
                     } else { entry.peerReadMark = nil }
                 }
-                if older {
+                if older && remoteDeletions.visible(scope,id:current.previewMessageID) {
                     entry.time = current.time
                     entry.preview = current.preview
+                    entry.previewMessageID = current.previewMessageID
                 }
             }
             if entry.peer == nil || entry.peerReadMark == nil {
@@ -610,30 +694,162 @@ enum SessionKey {
                 entry.liveMetadata.remove(.peerReadMark)
             }
             chats[id] = entry
+            reconcileDeletedChat(scope)
+            if snapshotRemoval != nil { reconcileReferences(to:id) }
         }
+    }
+
+    // MARK: Authenticated remove-only message visibility
+    private func deletionScope(_ chat: Int, known: Bool = true) -> NativeRemoteDeletionLedger.Scope? {
+        guard (!known || chats[chat] != nil), stage == .ready || stage == .syncing else { return nil }
+        return remoteDeletions.scope(owner:account,generation:generation,chat:chat)
+    }
+
+    /// Published through the ledger; also lets view-owned result arrays drop
+    /// removed copies when a deletion or scope transition arrives.
+    var remoteDeletionRevision: UInt64 { remoteDeletions.revision }
+
+    /// Cached search results must be re-filtered on each render, not merely
+    /// on the original search response.
+    func remoteMessageScope(_ chat: Int) -> NativeRemoteDeletionLedger.Scope? {
+        guard stage == .ready else { return nil }
+        return deletionScope(chat)
+    }
+
+    func visibleRemoteMessages(_ rows: [RemoteMessage], in chat: Int) -> [RemoteMessage] {
+        guard let scope = deletionScope(chat) else { return [] }
+        return visibleRemoteMessages(rows,in:scope)
+    }
+
+    func visibleRemoteMessages(_ rows: [RemoteMessage], in scope: NativeRemoteDeletionLedger.Scope) -> [RemoteMessage] {
+        guard deletionScope(scope.chat) == scope else { return [] }
+        return rows.filter { remoteDeletions.visible(scope,id:NativeRemoteDeletionWire.messageID($0.id)) }
+            .map { item in
+                guard let reference = item.replyReference, item.quote != nil else { return item }
+                let targetScope = reference.chat.flatMap { deletionScope($0) } ?? scope
+                // An explicit other chat which is not established locally is
+                // not evidence that the ID was deleted in this conversation.
+                if let chat = reference.chat, chat != scope.chat, targetScope == scope { return item }
+                guard !remoteDeletions.visible(targetScope,id:reference.id) else { return item }
+                var sanitized = item
+                sanitized.quote = "Сообщение недоступно"; sanitized.quoteSender = nil
+                return sanitized
+            }
+    }
+
+    private func reconcileDeletedChat(_ scope: NativeRemoteDeletionLedger.Scope) {
+        guard deletionScope(scope.chat) == scope, var chat = chats[scope.chat] else { return }
+        let id = scope.chat
+        let rows = visibleRemoteMessages(messages[id] ?? [],in:id)
+        if let prior = messages[id],
+           rows.count != prior.count || zip(rows,prior).contains(where:{ $0.0.quote != $0.1.quote || $0.0.quoteSender != $0.1.quoteSender }) {
+            messages[id] = rows
+        }
+        if !remoteDeletions.visible(scope,id:chat.previewMessageID) {
+            chat.preview = rows.last?.text ?? ""
+            chat.time = rows.last?.time ?? 0
+            chat.previewMessageID = rows.last.flatMap { NativeRemoteDeletionWire.messageID($0.id) }
+            chats[id] = chat
+        }
+        // A selected reply is also a local copy. Redact its body, but keep
+        // the unavailable target until the user explicitly cancels/replaces
+        // it. Removing it automatically would turn a reply into a plain send.
+        if let room = draftLedger.room(chat:id),
+           let reply = draftOptions[id]?.reply, !reply.isDeletedReplyPlaceholder,
+           !remoteDeletions.visible(scope,id:NativeRemoteDeletionWire.messageID(reply.id)) {
+            updateDraftOptions(in:room) { $0.reply = reply }
+        }
+    }
+
+    private func noteDeletionQuarantine(_ scope: NativeRemoteDeletionLedger.Scope) {
+        if remoteDeletions.isQuarantined(scope) {
+            issue = "Слишком много удалений для безопасной локальной истории. Чат временно скрыт до нового входа."
+        }
+    }
+
+    @discardableResult
+    private func recordDeletedIDs(_ scope: NativeRemoteDeletionLedger.Scope, ids: Set<Int>) -> Bool {
+        let wasQuarantined = remoteDeletions.isQuarantined(scope)
+        guard remoteDeletions.observe(scope,ids:ids) else { return false }
+        if !wasQuarantined { noteDeletionQuarantine(scope) }
+        return true
+    }
+
+    private func reconcileReferences(to chat: Int) {
+        // Copies of explicitly linked reply snippets in other known chats
+        // must not keep the text of a newly deleted target.
+        let affected = messages.compactMap { id, rows in
+            id != chat && rows.contains(where:{ $0.replyReference?.chat == chat }) ? id : nil
+        }
+        for id in affected { if let scope = deletionScope(id) { reconcileDeletedChat(scope) } }
+    }
+
+    private func observeDeletion(_ notice: NativeRemoteDeletionWire.Notice) {
+        switch notice {
+        case .removed(let chat,let ids):
+            guard let scope = deletionScope(chat), recordDeletedIDs(scope,ids:ids) else { return }
+            reconcileDeletedChat(scope); reconcileReferences(to:chat)
+        case .oversized(let chat):
+            guard let scope = deletionScope(chat) else { return }
+            let wasQuarantined = remoteDeletions.isQuarantined(scope)
+            guard remoteDeletions.quarantine(scope) else { return }
+            if !wasQuarantined { noteDeletionQuarantine(scope) }
+            reconcileDeletedChat(scope); reconcileReferences(to:chat)
+        }
+    }
+
+    private func acceptedRemoteRows(_ rows: [Fields], scope: NativeRemoteDeletionLedger.Scope,
+                                    source: NativeRemoteDeletionWire.Source) -> [RemoteMessage] {
+        guard deletionScope(scope.chat) == scope else { return [] }
+        var result: [RemoteMessage] = []
+        for raw in rows {
+            guard NativeRemoteDeletionWire.matchesRegular(raw,chat:scope.chat) else { continue }
+            if NativeRemoteDeletionWire.isRemoved(raw) {
+                if let id = NativeRemoteDeletionWire.removedRow(raw,chat:scope.chat,source:source) {
+                    observeDeletion(.removed(chat:scope.chat,ids:[id]))
+                }
+                continue
+            }
+            if let item = RemoteMessage(raw) { result.append(item) }
+        }
+        // A deletion later in the same page must also filter earlier rows.
+        return visibleRemoteMessages(result,in:scope.chat)
     }
 
     func history(_ id: Int, older: Bool = false) async {
-        guard stage == .ready, loading.insert(id).inserted else { return }
+        guard stage == .ready, let scope = deletionScope(id),
+              !remoteDeletions.isQuarantined(scope), loading.insert(id).inserted else { return }
         let current = generation
-        defer { if generation == current { loading.remove(id) } }
-        let from = (older ? messages[id]?.first?.time : nil) ?? Int(Date().timeIntervalSince1970*1000)+60000
+        defer { if deletionScope(id) == scope { loading.remove(id) } }
+        let from = (older ? historyBefore[id] ?? messages[id]?.first?.time : nil) ?? Int(Date().timeIntervalSince1970*1000)+60000
         do {
             let page = try await request(49,["chatId":id,"from":from,"backward":50,"forward":0,"getMessages":true])
-            guard generation == current, let rows = page["messages"] as? [Fields] else { throw WireError.malformed }
-            let batch = rows.compactMap(RemoteMessage.init)
-            if rows.count < 50 || (older && !batch.contains { $0.time < from }) { exhausted.insert(id) }
+            guard stage == .ready, deletionScope(id) == scope,
+                  NativeRemoteDeletionWire.matchesRegular(page,chat:id),
+                  let rows = page["messages"] as? [Fields] else { throw WireError.malformed }
+            // Raw authoritative row timestamps advance the cursor even when
+            // every message in a page has already been deleted.
+            let times = rows.filter { NativeRemoteDeletionWire.matchesRegular($0,chat:id) }
+                .compactMap { MaxReadReceiptPolicy.mark($0["time"]) }
+            if let earliest = times.min() { historyBefore[id] = min(historyBefore[id] ?? earliest,earliest) }
+            let batch = acceptedRemoteRows(rows,scope:scope,source:.history)
+            if rows.count < 50 || (older && !times.contains { $0 < from }) { exhausted.insert(id) }
             merge(batch,id)
-        } catch { if current == generation { issue = "Не удалось загрузить историю." } }
+        } catch { if current == generation, deletionScope(id) == scope { issue = "Не удалось загрузить историю." } }
     }
 
     private func merge(_ rows: [RemoteMessage], _ id: Int) {
-        var merged = Dictionary(uniqueKeysWithValues: (messages[id] ?? []).map { ($0.id,$0) })
-        for row in rows { merged[row.id] = row }
+        guard let scope = deletionScope(id) else { return }
+        var merged: [String: RemoteMessage] = [:]
+        for row in visibleRemoteMessages(messages[id] ?? [],in:id) { merged[row.id] = row }
+        for row in visibleRemoteMessages(rows,in:id) { merged[row.id] = row }
         messages[id] = merged.values.sorted { ($0.time,$0.id) < ($1.time,$1.id) }
         if let latest = messages[id]?.last, var chat = chats[id], latest.time >= chat.time {
-            chat.preview = latest.text; chat.time = latest.time; chats[id] = chat
+            chat.preview = latest.text; chat.time = latest.time
+            chat.previewMessageID = NativeRemoteDeletionWire.messageID(latest.id)
+            chats[id] = chat
         }
+        reconcileDeletedChat(scope)
     }
 
     // MARK: Account/chat-scoped composer transaction
@@ -680,8 +896,18 @@ enum SessionKey {
         guard let text = draftLedger.text(in:room), let prior = options(in:room) else { return }
         var options = prior
         update(&options)
+        if var reply = options.reply, let scope = deletionScope(room.chat),
+           !remoteDeletions.visible(scope,id:positiveMessageID(reply.id)) {
+            // A stale menu callback may still hold a removed message value.
+            // Keep the invalid target (so no silent plain send), not its body.
+            reply.redactDeletedReply()
+            options.reply = reply
+        }
         guard !options.same(as:prior), draftLedger.edit(text,in:room,metadataChanged:true) else { return }
         draftOptions[room.chat] = options
+        if options.reply?.isDeletedReplyPlaceholder == true {
+            issue = "Невозможно ответить на это сообщение."
+        }
     }
 
     /// Called only by an explicit confirmation after the duplicate warning.
@@ -698,7 +924,7 @@ enum SessionKey {
                     explicitlyRetrying previous: NativeDraftSendLedger.Attempt? = nil) -> DraftSubmission? {
         guard stage == .ready, let text = draftLedger.text(in:room),
               !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
-              let settings = options(in:room), validateDraft(settings) else { return nil }
+              let settings = options(in:room), validateDraft(settings,in:room.chat) else { return nil }
         if let uncertain = draftLedger.unresolved(room) {
             guard previous == uncertain else { return nil }
             _ = draftLedger.resolve(uncertain,in:room,verifiedDelivered:false)
@@ -727,29 +953,38 @@ enum SessionKey {
         return Int(millis)
     }
 
-    private func validateDraft(_ settings: DraftOptions) -> Bool {
-        if settings.planning && scheduledMilliseconds(settings.when) == nil {
-            issue = "Выберите время в будущем."
-            return false
-        }
-        if let reply = settings.reply, positiveMessageID(reply.id) == nil {
+    private func validReply(_ reply: RemoteMessage?, in chat: Int) -> Bool {
+        guard let reply else { return true }
+        guard !reply.isDeletedReplyPlaceholder, let id = positiveMessageID(reply.id), let scope = deletionScope(chat),
+              remoteDeletions.visible(scope,id:id) else {
             issue = "Невозможно ответить на это сообщение."
             return false
         }
         return true
     }
 
+    private func validateDraft(_ settings: DraftOptions, in chat: Int) -> Bool {
+        if settings.planning && scheduledMilliseconds(settings.when) == nil {
+            issue = "Выберите время в будущем."
+            return false
+        }
+        return validReply(settings.reply,in:chat)
+    }
+
     @discardableResult
     func sendDraft(_ submission: DraftSubmission) async -> NativeDraftSendLedger.Result {
         let attempt = submission.attempt, room = attempt.room, settings = submission.options
-        guard draftLedger.canBeginTransmission(attempt) else { return .ignored }
-        guard stage == .ready, chats[room.chat] != nil, validateDraft(settings) else {
+        guard draftDispatches[room] == nil, draftLedger.canBeginTransmission(attempt) else { return .ignored }
+        guard let scope = remoteMessageScope(room.chat), scope.owner == room.account,
+              scope.generation == room.generation, validateDraft(settings,in:room.chat) else {
             draftLedger.cancelBeforeTransmission(attempt)
             return .ignored
         }
-        guard draftLedger.beginTransmission(attempt) else { return .ignored }
-        let accepted = await send(attempt.text,to:room.chat,reply:settings.reply,
-                                  formatted:settings.formatted,at:settings.planning ? settings.when : nil,notify:!settings.quiet)
+        draftDispatches[room] = attempt
+        defer { if draftDispatches[room] == attempt { draftDispatches.removeValue(forKey:room) } }
+        let accepted = await transmitText(attempt.text,to:room.chat,reply:settings.reply,
+            formatted:settings.formatted,at:settings.planning ? settings.when : nil,notify:!settings.quiet,
+            scope:scope,attempt:attempt)
         if accepted {
             let result = draftLedger.acknowledged(attempt)
             if result == .cleared {
@@ -773,7 +1008,10 @@ enum SessionKey {
             }
             return result
         }
-        draftLedger.notConfirmed(attempt)
+        // The attempt starts only inside beforeTransmit, not when the UI
+        // launches this task. A locally blocked reply leaves an editable draft.
+        if draftLedger.canBeginTransmission(attempt) { draftLedger.cancelBeforeTransmission(attempt) }
+        else { draftLedger.notConfirmed(attempt) }
         return .ignored
     }
 
@@ -788,6 +1026,7 @@ enum SessionKey {
             row = message
         } else { row = response }
         for fields in [response,row] {
+            if NativeRemoteDeletionWire.isRemoved(fields) { return nil }
             if let error = fields["error"], !(error is NSNull) { return nil }
             if let value = fields["chatId"], strictInteger(value) != chat { return nil }
             if let value = fields["cid"], strictInteger(value) != cid { return nil }
@@ -810,8 +1049,15 @@ enum SessionKey {
     }
 
     func send(_ text: String, to id: Int, reply:RemoteMessage? = nil, formatted:Bool = false, at date:Date? = nil, notify:Bool = true) async -> Bool {
-        guard stage == .ready, chats[id] != nil, !text.isEmpty else { return false }
-        let current = generation, owner = account
+        guard let scope = remoteMessageScope(id) else { return false }
+        return await transmitText(text,to:id,reply:reply,formatted:formatted,at:date,notify:notify,scope:scope,attempt:nil)
+    }
+
+    private func transmitText(_ text: String, to id: Int, reply: RemoteMessage?, formatted: Bool,
+                              at date: Date?, notify: Bool, scope: NativeRemoteDeletionLedger.Scope,
+                              attempt: NativeDraftSendLedger.Attempt?) async -> Bool {
+        guard remoteMessageScope(id) == scope, !text.isEmpty, validReply(reply,in:id) else { return false }
+        let current = scope.generation, owner = scope.owner
         do {
             let content = MessageFormat(text,enabled:formatted)
             let cid = -Int.random(in:1...Int.max/2)
@@ -826,7 +1072,15 @@ enum SessionKey {
                 guard let target = positiveMessageID(reply.id) else { throw WireError.malformed }
                 body["link"] = ["type":"REPLY","chatId":id,"messageId":target] as Fields
             }
-            let result = try await request(64,["chatId":id,"message":body,"notify":notify])
+            let result = try await request(64,["chatId":id,"message":body,"notify":notify],beforeTransmit: {
+                guard self.remoteMessageScope(id) == scope, self.validReply(reply,in:id) else { return false }
+                if let attempt {
+                    guard attempt.room.account == owner, attempt.room.generation == current,
+                          attempt.room.chat == id else { return false }
+                    return self.draftLedger.beginTransmission(attempt)
+                }
+                return true
+            })
             guard current == generation, owner == account, stage == .ready else { return false }
             let confirmed = confirmedSendRow(result,owner:owner,chat:id,cid:cid,expectedTime:expectedTime)
             if expectedTime != nil {
@@ -843,6 +1097,8 @@ enum SessionKey {
             // Refresh history, but matching text is not a receipt for this write.
             await history(id)
             if current == generation, owner == account { issue = "MAX не подтвердил сообщение. Проверьте историю перед повтором." }
+            return false
+        } catch BeforeTransmissionError.blocked {
             return false
         } catch {
             if current == generation, owner == account { issue = "Доставка не подтверждена. Проверьте историю перед повтором." }
@@ -889,8 +1145,24 @@ enum SessionKey {
             chat.liveMetadata.insert(.peerReadMark)
             chats[id] = chat
         }
-        if frame.opcode == 135, let chat = data["chat"] as? Fields { apply(["chats":[chat]],live:true) }
-        if frame.opcode == 128, let id = data["chatId"] as? Int, let raw = data["message"] as? Fields, let row = RemoteMessage(raw) {
+        if frame.opcode == 135, frame.cmd == 0, let chat = data["chat"] as? Fields,
+           let id = NativeRemoteDeletionWire.chatID(chat["id"]), deletionScope(id,known:false) != nil,
+           NativeRemoteDeletionWire.matches(data,chat:id) { apply(["chats":[chat]],live:true) }
+        if frame.opcode == 142 {
+            guard frame.cmd == 0, let notice = NativeRemoteDeletionWire.notification(data) else { return }
+            observeDeletion(notice)
+            return
+        }
+        if frame.opcode == 128 {
+            guard frame.cmd == 0, let id = NativeRemoteDeletionWire.chatID(data["chatId"]),
+                  let scope = deletionScope(id,known:false), NativeRemoteDeletionWire.matches(data,chat:id),
+                  let raw = data["message"] as? Fields, NativeRemoteDeletionWire.matches(raw,chat:id) else { return }
+            if NativeRemoteDeletionWire.isRemoved(raw) {
+                if let notice = NativeRemoteDeletionWire.removedMessage(data) { observeDeletion(notice) }
+                return
+            }
+            guard let row = RemoteMessage(raw),
+                  remoteDeletions.visible(scope,id:NativeRemoteDeletionWire.messageID(row.id)) else { return }
             if let fire = row.fire, fire > Int(Date().timeIntervalSince1970*1000) { return }
             if chats[id] == nil { chats[id] = RemoteChat(id:id,title:"Чат \(id)",preview:"",time:0,unread:0,muted:false) }
             alert = row.sender != account && chats[id]?.muted == false && messages[id]?.contains(where: { $0.id == row.id }) != true
@@ -945,11 +1217,14 @@ extension MaxSession {
 
 extension MaxSession {
     func delayed(_ chat:Int) async throws -> [RemoteMessage] {
-        guard stage == .ready, chats[chat] != nil else { throw WireError.missing }
-        let current = generation
+        guard stage == .ready, let scope = deletionScope(chat) else { throw WireError.missing }
         let page = try await request(49,["chatId":chat,"itemType":"DELAYED","from":1,"backward":150,"forward":0,"backwardTime":0,"forwardTime":0,"getChat":false,"getMessages":true,"interactive":true])
-        guard current == generation, let rows = page["messages"] as? [Fields] else { throw WireError.malformed }
-        return rows.compactMap(RemoteMessage.init).sorted { ($0.fire ?? $0.time) < ($1.fire ?? $1.time) }
+        guard stage == .ready, deletionScope(chat) == scope,
+              NativeRemoteDeletionWire.matches(page,chat:chat), let rows = page["messages"] as? [Fields] else { throw WireError.malformed }
+        // DELAYED is a separate item type: do not infer regular tombstones
+        // from it. Never show an explicitly REMOVED/known-tombstoned row.
+        return visibleRemoteMessages(rows.filter { NativeRemoteDeletionWire.matches($0,chat:chat) }
+            .compactMap(RemoteMessage.init),in:chat).sorted { ($0.fire ?? $0.time) < ($1.fire ?? $1.time) }
     }
     func react(_ message:RemoteMessage,in chat:Int,emoji:String?) async throws {
         guard stage == .ready, chats[chat] != nil, let id = Int(message.id) else { throw WireError.missing }
@@ -979,12 +1254,17 @@ extension MaxSession {
     }
 
     func searchMessages(_ text:String,in chat:Int) async throws -> [RemoteMessage] {
-        guard stage == .ready, chats[chat] != nil, !text.isEmpty else { throw WireError.missing }
-        let current = generation
+        guard stage == .ready, let scope = deletionScope(chat), !text.isEmpty else { throw WireError.missing }
         let result = try await request(73,["query":text,"chatId":chat,"count":50])
-        guard current == generation, let rows = result["result"] as? [Fields] else { throw WireError.malformed }
+        guard stage == .ready, deletionScope(chat) == scope, NativeRemoteDeletionWire.matchesRegular(result,chat:chat),
+              let rows = result["result"] as? [Fields] else { throw WireError.malformed }
+        let raw = rows.compactMap { envelope -> Fields? in
+            guard NativeRemoteDeletionWire.matchesRegular(envelope,chat:chat) else { return nil }
+            if let wrapped = envelope["message"] { return wrapped as? Fields }
+            return envelope
+        }
         var ids = Set<String>()
-        return rows.compactMap { RemoteMessage($0["message"] as? Fields ?? $0) }
+        return acceptedRemoteRows(raw,scope:scope,source:.search)
             .filter { ids.insert($0.id).inserted }.sorted { $0.time < $1.time }
     }
 }

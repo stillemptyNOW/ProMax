@@ -351,6 +351,7 @@ struct MaxConversation: View {
     @StateObject private var recording = ComposerRecordingModel()
     @Environment(\.scenePhase) private var scenePhase
     @State private var results: [RemoteMessage]?
+    @State private var resultsScope: NativeRemoteDeletionLedger.Scope?
     @State private var searching = false
     @State private var searchError = false
     @State private var queryID = UUID()
@@ -359,14 +360,17 @@ struct MaxConversation: View {
     @AppStorage("showGreeting") private var greeting = false
     private var rows: [RemoteMessage] { session.messages[chat.id] ?? [] }
     private var bubbleWidth: CGFloat { horizontalSizeClass == .regular ? 390 : 288 }
-    private var filtered: [RemoteMessage] { results ?? rows.filter { search.isEmpty || $0.text.localizedCaseInsensitiveContains(search) } }
+    private var filtered: [RemoteMessage] {
+        if let results, let resultsScope { return session.visibleRemoteMessages(results,in:resultsScope) }
+        return session.visibleRemoteMessages(rows,in:chat.id).filter { search.isEmpty || $0.text.localizedCaseInsensitiveContains(search) }
+    }
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing:appearance == .oled ? 3 : 7) {
                     if searching { ProgressView() }
                     else if searchError { Text("Поиск MAX недоступен. Показаны загруженные сообщения.").font(.caption) }
-                    else if let results { Text("Результаты MAX · \(results.count) (до 50)").font(.caption) }
+                    else if results != nil { Text("Результаты MAX · \(filtered.count) (до 50)").font(.caption) }
                     else if session.loading.contains(chat.id) { ProgressView() }
                     else if !session.exhausted.contains(chat.id) {
                         Button("Загрузить ещё") { Task { await session.history(chat.id,older:true) } }
@@ -438,7 +442,11 @@ struct MaxConversation: View {
             queryID = UUID()
             searching = false
             results = nil
+            resultsScope = nil
             searchError = false
+        }
+        .onChange(of:session.remoteDeletionRevision) { _,_ in
+            if let resultsScope, let results { self.results = session.visibleRemoteMessages(results,in:resultsScope) }
         }
         .onSubmit(of:.search) { searchServer() }
         .navigationTitle(chat.title).navigationBarTitleDisplayMode(.inline)
@@ -515,7 +523,7 @@ struct MaxConversation: View {
 
     private func searchServer() {
         let term = search.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !term.isEmpty, !searching else { return }
+        guard !term.isEmpty, !searching, let scope = session.remoteMessageScope(chat.id) else { return }
         let current = UUID()
         queryID = current
         searching = true
@@ -523,8 +531,10 @@ struct MaxConversation: View {
         Task {
             let hits = try? await session.searchMessages(term,in:chat.id)
             guard queryID == current else { return }
-            results = hits
             searching = false
+            guard session.remoteMessageScope(chat.id) == scope else { results = nil; resultsScope = nil; return }
+            resultsScope = scope
+            results = hits.map { session.visibleRemoteMessages($0,in:scope) }
             searchError = hits == nil
         }
     }
