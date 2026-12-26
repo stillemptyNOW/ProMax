@@ -123,7 +123,7 @@ class MainActivity : ComponentActivity() {
         }
         Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             var local by remember { mutableStateOf(false) }
-            if (tab == 0 && !local) {
+            if (client.stage != Stage.READY || (tab == 0 && !local)) {
                 MaxScreen(client,root.optBoolean("first",true),root.optBoolean("greet")) { local = true }
             } else if (chat.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -187,6 +187,7 @@ class MainActivity : ComponentActivity() {
                             }
                             if (client.stage == Stage.READY && tab == 2) {
                                 Text("Звонки MAX",fontWeight = FontWeight.Bold)
+                                Conference(client) { open(it) }
                                 LaunchedEffect(client.self) { client.loadCalls() }
                                 if (client.callsBusy) CircularProgressIndicator()
                                 else if (client.callError) TextButton(onClick = { client.loadCalls() }) { Text("Повторить загрузку") }
@@ -227,7 +228,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            if (chat.isEmpty()) {
+            if (client.stage == Stage.READY && chat.isEmpty() && client.openRoom == null) {
                 Row(Modifier.fillMaxWidth().background(panel,CircleShape).padding(5.dp)) {
                     tabs.forEachIndexed { index, label ->
                         Column(Modifier.weight(1f).background(if (tab==index) Color(0xff363641) else Color.Transparent,CircleShape).clickable { tab = index; local = false; query = ""; client.openRoom = null }.padding(vertical = 8.dp),horizontalAlignment = Alignment.CenterHorizontally) {

@@ -56,6 +56,27 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         .pingInterval(30,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
     private var socket: WebSocket? = null
     private var sequence = 0
+    var model by mutableStateOf(prefs.getString("profile",null) ?: "Без подмены")
+        private set
+    fun chooseModel(name:String) {
+        if (stage != Stage.PHONE || busy) return
+        model = name
+        prefs.edit().putString("profile",name).apply()
+    }
+
+    suspend fun conference():String {
+        check(stage == Stage.READY)
+        val current = generation
+        val id = UUID.randomUUID().toString()
+        val result = request(76,fields("conversationId" to id))
+        check(generation == current)
+        val raw = result.optString("joinLink").ifEmpty {
+            request(84,fields("conversationId" to result.optString("conversationId",id))).getString("joinLink")
+        }
+        check(generation == current && raw.matches(Regex("(?:https://max[.]ru/)?(?:joincall/)?[a-zA-Z0-9_-]{1,512}")))
+        return "https://max.ru/joincall/" + raw.substringAfterLast('/')
+    }
+
     private var generation = 0
     private val pending = mutableMapOf<Int,Pair<Int,CompletableDeferred<JSONObject>>>()
     private val notifications = app.getSystemService(NotificationManager::class.java)
@@ -175,6 +196,10 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         val profile = fields("deviceType" to "WEB","pushDeviceType" to "WEBPUSH","locale" to "ru","deviceLocale" to "ru",
             "osVersion" to "Android","deviceName" to "ProMax Android","headerUserAgent" to agent,"isPwa" to false,
             "appVersion" to "26.9.6","screen" to "${display.heightPixels}x${display.widthPixels} ${display.density}x","timezone" to TimeZone.getDefault().id)
+        if (model == "iPhone Duo" || model == "iPhone 15 Pro") {
+            profile.put("deviceName",model).put("osVersion","iOS")
+                .put("screen",if (model == "iPhone Duo") "626x890 3.0x" else "852x393 3.0x")
+        }
         request(6,fields("deviceId" to device,"userAgent" to profile))
     }
 

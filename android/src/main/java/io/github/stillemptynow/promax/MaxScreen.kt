@@ -45,11 +45,11 @@ import java.util.Date
         confirmButton = { TextButton(onClick = { forget = false; client.clear(); lookup = ""; value = "" }) { Text("Удалить") } },
         dismissButton = { TextButton(onClick = { forget = false }) { Text("Отмена") } })
     val room = client.openRoom?.let { client.rooms[it] }
-    if (room != null) {
+    if (room != null && client.stage == Stage.READY) {
         Conversation(client,room,protect,greet) { client.openRoom = null }
         return
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    if (client.stage == Stage.READY) Row(verticalAlignment = Alignment.CenterVertically) {
         Text(if (client.stage==Stage.READY) "Чаты" else "ProMax",Modifier.weight(1f),fontSize = 32.sp,fontWeight = FontWeight.Bold)
         if (client.stage==Stage.READY) IconButton(enabled = !client.busy,onClick = { client.authenticate("") }) { Icon(Icons.Default.Refresh,"Синхронизация") }
         Box {
@@ -69,10 +69,12 @@ import java.util.Date
     if (client.stage != Stage.READY) {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(14.dp),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Image(painterResource(R.drawable.fox),"ProMax",Modifier.size(116.dp))
+            Text("ProMax",fontSize = 34.sp,fontWeight = FontWeight.Bold)
             if (client.busy) {
                 CircularProgressIndicator()
                 Text(if (client.stage==Stage.SYNC) "Загрузка чатов…" else "Подключение…")
             } else if (client.stage==Stage.OFFLINE) {
+                TextButton(onClick = { forget = true }) { Text("Удалить сессию") }
                 Button(onClick = { client.authenticate("") }) { Text("Повторить подключение") }
             } else {
                 val phone = client.stage==Stage.PHONE
@@ -82,7 +84,26 @@ import java.util.Date
                     shape = CircleShape,placeholder = { Text(if (phone) "+7 000 000-00-00" else if (pass) "Пароль" else "Код") },
                     keyboardOptions = KeyboardOptions(keyboardType = if (phone) KeyboardType.Phone else if (pass) KeyboardType.Password else KeyboardType.NumberPassword),
                     visualTransformation = if (phone) VisualTransformation.None else PasswordVisualTransformation())
-                Button(enabled = value.isNotBlank(),onClick = { client.authenticate(value); value = "" }, modifier = Modifier.fillMaxWidth()) { Text(if (phone) "Получить код" else "Продолжить") }
+                var warning by remember { mutableStateOf(false) }
+                if (phone) {
+                    var expanded by remember { mutableStateOf(false) }
+                    Box {
+                        OutlinedButton(onClick = { expanded = true },modifier = Modifier.fillMaxWidth()) { Text("Device Spoof  ·  " + client.model) }
+                        DropdownMenu(expanded = expanded,onDismissRequest = { expanded = false }) {
+                            listOf("Без подмены","iPhone Duo","iPhone 15 Pro").forEach { model ->
+                                DropdownMenuItem(text = { Text(model) },onClick = { client.chooseModel(model); expanded = false })
+                            }
+                        }
+                    }
+                    if (client.model != "Без подмены") Text("Меняются данные профиля сессии. IP остаётся видимым. Возможна дополнительная проверка.",fontSize = 13.sp)
+                }
+                Text(if (phone) "Без двухэтапной проверки вход может завершить другие сеансы MAX." else if (pass) "Никому не сообщайте пароль MAX." else "Проверьте сообщения MAX. Код может прийти туда вместо SMS. Никому его не сообщайте.",
+                    Modifier.fillMaxWidth().background(Color(0xff352a20),RoundedCornerShape(20.dp)).padding(16.dp),color = Color(0xffffd39b))
+                if (warning) AlertDialog(onDismissRequest = { warning = false },title = { Text("Запросить код?") },
+                    text = { Text("Без 2FA другие сеансы MAX могут завершиться.") },
+                    confirmButton = { TextButton(onClick = { warning = false; client.authenticate(value); value = "" }) { Text("Запросить код") } },
+                    dismissButton = { TextButton(onClick = { warning = false }) { Text("Отмена") } })
+                Button(enabled = if (phone) value.count { it in '0'..'9' } in 7..15 else value.isNotBlank(),onClick = { if (phone) warning = true else { client.authenticate(value); value = "" } }, modifier = Modifier.fillMaxWidth()) { Text(if (phone) "Получить код" else "Продолжить") }
                 if (!phone) TextButton(onClick = { client.clear() }) { Text("Начать заново") }
                 Text("Экспериментальный клиент. Данные входа отправляются напрямую в MAX. Сессия зашифрована на этом устройстве.",color = Color.LightGray,fontSize = 13.sp)
             }
@@ -159,5 +180,36 @@ import java.util.Date
     Row(verticalAlignment = Alignment.CenterVertically) {
         TextField(draft,{ draft = it },Modifier.weight(1f),enabled = !sending,shape = bubble,placeholder = { Text("Сообщение") },maxLines = 5)
         IconButton(enabled = !sending && draft.isNotBlank(),onClick = { if (protect && rows.isEmpty()) confirm = true else send() }) { Icon(Icons.Default.Send,"Отправить в MAX") }
+    }
+}
+
+@Composable internal fun Conference(client: MaxClient, open:(String)->Unit) {
+    var confirm by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    var link by remember(client.self) { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    Button(onClick = { confirm = true },enabled = !busy) { Text("Создать ссылку на звонок") }
+    if (failed) Text("Не удалось создать конференцию.")
+    if (confirm) AlertDialog(onDismissRequest = { confirm = false },title = { Text("Создать конференцию MAX?") },
+        text = { Text("Разговор откроется в MAX. Поделиться приглашением можно отдельно.") },
+        confirmButton = { TextButton(onClick = {
+            confirm = false
+            busy = true
+            scope.launch {
+                try { failed = false; link = client.conference() }
+                catch (cancel:kotlinx.coroutines.CancellationException) { throw cancel }
+                catch (_:Exception) { link = ""; failed = true }
+                finally { busy = false }
+            }
+        }) { Text("Создать") } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("Отмена") } })
+    if (link.isNotEmpty()) {
+        TextButton(onClick = { open(link) }) { Text("Открыть конференцию в MAX") }
+        TextButton(onClick = {
+            val share = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT,link)
+            context.startActivity(android.content.Intent.createChooser(share,"Приглашение"))
+        }) { Text("Поделиться приглашением") }
     }
 }
