@@ -3,7 +3,7 @@ import SwiftUI
 @main
 struct ProMaxApp: App {
     @Environment(\.scenePhase) private var phase
-    @StateObject private var session = MaxSession()
+    @StateObject private var session = ScreenshotFixture.makeSession()
     @AppStorage("appearance") private var appearance = 0
     @State private var updates = Updates()
     var body: some Scene {
@@ -20,6 +20,7 @@ struct ProMaxApp: App {
                         let name = session.names[call.caller] ?? "MAX \(call.caller)"
                         return Alert(title: Text("Входящий звонок MAX"), message: Text("\(name). Для ответа откройте MAX."), dismissButton: .default(Text("Закрыть")))
                     }
+                    .task { await ScreenshotFixture.presentCall(session) }
                     .task(id: session.callInbox.current?.id) {
                         guard let id = session.callInbox.current?.id else { return }
                         do { try await Task.sleep(for: .seconds(60)) } catch { return }
@@ -27,17 +28,17 @@ struct ProMaxApp: App {
                     }
                 } else {
                     Access()
-                        .task { if session.stage == .initial { await session.authenticate() } }
+                        .task { await ScreenshotFixture.prepareAccess(session) }
                         .alert("ProMax",isPresented:Binding(get:{ session.issue != nil },set:{ if !$0 { session.issue = nil } })) {
                             Button("Закрыть") { session.issue = nil }
                         } message: { Text(session.issue ?? "") }
                 }
             }
             .onChange(of:phase) { _, value in
-                if value == .active && session.stage == .offline { Task { await session.authenticate() } }
+                if !ScreenshotFixture.active && value == .active && session.stage == .offline { Task { await session.authenticate() } }
             }
             .environmentObject(session)
-            .task { if UserDefaults.standard.bool(forKey:"autoCheck") { await updates.check() } }
+            .task { if !ScreenshotFixture.active && UserDefaults.standard.bool(forKey:"autoCheck") { await updates.check() } }
             .environment(updates)
             .tint(.indigo)
             .environment(\.locale, Locale(identifier:"ru_RU"))

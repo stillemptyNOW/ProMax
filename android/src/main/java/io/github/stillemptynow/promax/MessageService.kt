@@ -12,7 +12,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 
-class ProMaxApplication : Application(), ViewModelStoreOwner {
+open class ProMaxApplication : Application(), ViewModelStoreOwner {
     override val viewModelStore = ViewModelStore()
     internal val session by lazy {
         ViewModelProvider(viewModelStore,ViewModelProvider.AndroidViewModelFactory.getInstance(this))[MaxClient::class.java]

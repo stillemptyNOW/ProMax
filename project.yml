@@ -46,10 +46,21 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.stillemptynow.promax.tests
         GENERATE_INFOPLIST_FILE: YES
+  ProMaxPreviewTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [LumaPreviewTests]
+    dependencies:
+      - target: ProMax
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.stillemptynow.promax.previewtests
+        TEST_TARGET_NAME: ProMax
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
   ProMax:
     build:
       targets:
         ProMax: all
     test:
-      targets: [ProMaxTests]
+      targets: [ProMaxTests, ProMaxPreviewTests]

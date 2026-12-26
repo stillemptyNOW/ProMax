@@ -42,6 +42,7 @@ enum SessionKey {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "io.github.stillemptynow.promax.max", kSecAttrAccount as String: name]
     }
     static func get(_ name: String = "active") throws -> String? {
+        if ScreenshotFixture.active { return nil }
         var q = query(name)
         q[kSecReturnData as String] = true
         var item: CFTypeRef?
@@ -51,6 +52,7 @@ enum SessionKey {
         return String(decoding: bytes, as: UTF8.self)
     }
     static func set(_ token: String?, _ name: String = "active") throws {
+        if ScreenshotFixture.active { return }
         let query = Self.query(name)
         guard let token else {
             let code = SecItemDelete(query as CFDictionary)
@@ -83,6 +85,7 @@ enum SessionKey {
     @Published var loading = Set<Int>()
     private(set) var account = 0
     private var challenge = ""
+    private let provisionalLogin = ProvisionalLogin()
     private var socket: URLSessionWebSocketTask?
     private var sequence = 0
     private struct Pending {
@@ -211,13 +214,29 @@ enum SessionKey {
         do {
             switch stage {
             case .initial, .offline, .ready:
+                if provisionalLogin.validToken() != nil {
+                    stage = .offline
+                    try await connect()
+                    guard let pending = provisionalLogin.validToken() else {
+                        close()
+                        stage = .initial
+                        issue = "Время повторного входа истекло. Запросите новый код."
+                        return
+                    }
+                    try await login(pending)
+                    return
+                }
                 let saved: String?
                 #if DEBUG
                 saved = fixture == nil ? try SessionKey.get() : nil
                 #else
                 saved = try SessionKey.get()
                 #endif
-                if saved == nil && value.isEmpty { stage = .initial; return }
+                if saved == nil && value.isEmpty {
+                    if stage == .offline { close() }
+                    stage = .initial
+                    return
+                }
                 try await connect()
                 if let saved { try await login(saved); return }
                 let phone = value.filter { $0.isASCII && $0.isNumber }
@@ -238,11 +257,30 @@ enum SessionKey {
                 guard let attrs = response["tokenAttrs"] as? Fields, let loginData = attrs["LOGIN"] as? Fields,
                       let token = loginData["token"] as? String, !token.isEmpty else { throw WireError.malformed }
                 challenge = ""
+                provisionalLogin.begin(token)
                 try await login(token)
             case .syncing: break
             }
         } catch {
-            if stage == .syncing || stage == .ready { stage = .offline }
+            switch provisionalLogin.failed(with:error) {
+            case .retry:
+                close()
+                stage = .offline
+                issue = "Связь прервалась. Попробуйте подключиться снова без нового кода."
+                return
+            case .restart:
+                close()
+                stage = .initial
+                challenge = ""
+                issue = "Не удалось подтвердить сессию MAX. Запросите новый код."
+                return
+            case .notPending:
+                break
+            }
+            if stage == .syncing || stage == .ready {
+                if account == 0 { close() }
+                stage = .offline
+            }
             issue = error is WireError && (stage == .code || stage == .password)
                 ? "MAX не подтвердил вход. Проверьте данные или начните заново."
                 : "Не удалось подключиться к MAX или получить данные сессии. Попробуйте ещё раз."
@@ -251,6 +289,7 @@ enum SessionKey {
 
     func clear() {
         guard !busy else { return }
+        provisionalLogin.clear()
         close()
         do { try SessionKey.set(nil) } catch { issue = "Не удалось удалить ключ сессии."; return }
         challenge = ""
@@ -273,6 +312,7 @@ enum SessionKey {
         guard let profile = response["profile"] as? Fields, let me = profile["contact"] as? Fields,
               let own = me["id"] as? Int, own != 0 else { throw WireError.malformed }
         try storeLogin((response["token"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? token)
+        provisionalLogin.clear()
         if account != own { callInbox = MaxCallInbox() }
         account = own
         chats = [:]; names = [:]; messages = [:]; exhausted = []

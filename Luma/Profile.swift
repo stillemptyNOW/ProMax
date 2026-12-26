@@ -102,6 +102,18 @@ struct MyProfile: View {
         .environment(\.colorScheme,.dark).foregroundStyle(.white).buttonStyle(.plain)
         .toolbar(.hidden,for: .navigationBar,.tabBar)
         .onAppear {
+            #if DEBUG && targetEnvironment(simulator)
+            if ScreenshotFixture.active {
+                var demo = Identity()
+                demo.first = "Демо"
+                demo.last = "Пользователь"
+                demo.bio = "Демонстрационный локальный профиль ProMax."
+                demo.handle = "@promax_demo"
+                info = demo
+                stories = []
+                return
+            }
+            #endif
             do {
                 if FileManager.default.fileExists(atPath: url.path) { info = try JSONDecoder().decode(Identity.self,from: Data(contentsOf: url)) }
                 stories = try SavedStory.load().items

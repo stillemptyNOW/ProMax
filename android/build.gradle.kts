@@ -12,6 +12,14 @@ android {
         versionCode = 5005
         versionName = "0.1.0-beta"
     }
+    // An isolated CI-only UI preview: debug signing; no shared app data or Internet.
+    buildTypes {
+        create("screenshots") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".screenshots"
+            matchingFallbacks += listOf("debug")
+        }
+    }
     buildFeatures { compose = true }
 }
 dependencies {

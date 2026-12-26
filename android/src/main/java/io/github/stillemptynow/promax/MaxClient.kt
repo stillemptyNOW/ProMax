@@ -99,9 +99,24 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         alerts = enabled
     }
 
+    private val offlineUi = (app as? OfflineUiSnapshotSource)?.uiSnapshot
+
     init {
-        notifications.createNotificationChannel(NotificationChannel("max-events","События MAX",NotificationManager.IMPORTANCE_HIGH))
-        authenticate("")
+        val snapshot = offlineUi
+        if (snapshot != null) {
+            stage = snapshot.stage
+            self = snapshot.viewer
+            names = snapshot.names
+            rooms = snapshot.rooms.associateBy { it.id }
+            history.putAll(snapshot.history)
+            snapshot.history.keys.forEach { exhausted[it] = true }
+            openRoom = snapshot.openRoom
+            incoming = snapshot.incoming
+            calls = snapshot.calls
+        } else {
+            notifications.createNotificationChannel(NotificationChannel("max-events","События MAX",NotificationManager.IMPORTANCE_HIGH))
+            authenticate("")
+        }
     }
 
     private fun close() {
@@ -214,7 +229,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     }
 
     fun authenticate(value:String) {
-        if (busy) return
+        if (offlineUi != null || busy) return
         busy = true
         issue = null
         viewModelScope.launch {
@@ -287,7 +302,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     }
 
     fun loadCalls() {
-        if (callsBusy || stage != Stage.READY) return
+        if (offlineUi != null || callsBusy || stage != Stage.READY) return
         callsBusy = true; callError = false
         val current = generation
         viewModelScope.launch {
@@ -347,7 +362,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     }
 
     fun load(id:Long,older:Boolean = false) {
-        if (stage != Stage.READY || fetching[id] == true) return
+        if (offlineUi != null || stage != Stage.READY || fetching[id] == true) return
         val current = generation
         fetching[id] = true
         viewModelScope.launch {

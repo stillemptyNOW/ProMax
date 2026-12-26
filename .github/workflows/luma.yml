@@ -2,7 +2,7 @@ name: ProMax iPhone
 on:
   push:
     branches: [main, native/luma]
-    paths: ['Luma/**', 'LumaTests/**', 'project.yml', '.github/workflows/luma.yml']
+    paths: ['Luma/**', 'LumaTests/**', 'LumaPreviewTests/**', 'project.yml', '.github/workflows/luma.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -37,7 +37,7 @@ jobs:
           set -o pipefail
           id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for key,v in reversed(list(json.load(sys.stdin)["devices"].items())) if "iOS-26-" in key for d in v if d["name"].startswith("iPhone")))')
           echo "PHONE=$id" >> "$GITHUB_ENV"
-          xcodebuild -project ProMax.xcodeproj -scheme ProMax -destination "platform=iOS Simulator,id=$id" -derivedDataPath build test | grep -E 'error:|Test Case|Executed |TEST '
+          xcodebuild -project ProMax.xcodeproj -scheme ProMax -destination "platform=iOS Simulator,id=$id" -derivedDataPath build -only-testing:ProMaxTests test | grep -E 'error:|Test Case|Executed |TEST '
       - uses: actions/upload-artifact@v4
         with:
           name: ProMax-iOS
@@ -48,7 +48,8 @@ jobs:
           xcrun simctl boot "$PHONE" || true
           xcrun simctl bootstatus "$PHONE" -b
           xcrun simctl install "$PHONE" build/Build/Products/Debug-iphonesimulator/ProMax.app
-          xcrun simctl launch "$PHONE" io.github.stillemptynow.promax
+          xcrun simctl terminate "$PHONE" io.github.stillemptynow.promax || true
+          xcrun simctl launch "$PHONE" io.github.stillemptynow.promax --promax-preview login
           sleep 5
           xcrun simctl io "$PHONE" screenshot Login.png
       - uses: actions/upload-artifact@v4
@@ -56,3 +57,64 @@ jobs:
         with:
           name: Native-iOS-Preview
           path: Login.png
+      - name: Capture interface on iOS Simulator (synthetic fixtures)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          xcrun simctl boot "$PHONE" || true
+          xcrun simctl bootstatus "$PHONE" -b
+          xcrun simctl status_bar "$PHONE" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100 || true
+          xcodebuild -project ProMax.xcodeproj -scheme ProMax -configuration Debug -destination "platform=iOS Simulator,id=$PHONE" -derivedDataPath build -parallel-testing-enabled NO -only-testing:ProMaxPreviewTests -resultBundlePath PreviewResults.xcresult test
+      - name: Export verified interface screenshots
+        if: hashFiles('PreviewResults.xcresult/Info.plist') != ''
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          xcrun xcresulttool export attachments --path PreviewResults.xcresult --output-path preview-export
+          python3 - <<'PY'
+          import json, os, shutil, subprocess
+          from pathlib import Path
+          source = Path("preview-export")
+          output = Path("Native-iOS-Preview")
+          output.mkdir()
+          expected = ["01-Login", "02-ChatList", "03-Conversation", "04-IncomingCall",
+                      "05-OfflineError", "06-Offline", "07-Contacts", "08-Settings", "09-Profile"]
+          def entries(value):
+              if isinstance(value, dict):
+                  if "exportedFileName" in value and "suggestedHumanReadableName" in value:
+                      yield value
+                  for child in value.values():
+                      yield from entries(child)
+              elif isinstance(value, list):
+                  for child in value:
+                      yield from entries(child)
+          manifest = json.loads((source / "manifest.json").read_text())
+          captured = []
+          for item in entries(manifest):
+              name = item["suggestedHumanReadableName"]
+              file = source / item["exportedFileName"]
+              if file.parent != source or not file.is_file() or file.read_bytes()[:8] != bytes.fromhex("89504e470d0a1a0a"):
+                  continue
+              for label in expected:
+                  if "Preview-" + label in name and label not in captured:
+                      shutil.copyfile(file, output / (label + ".png"))
+                      captured.append(label)
+          devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          phone = os.environ["PHONE"]
+          device = next(({"runtime": runtime, "name": d["name"], "udid": phone}
+                         for runtime, group in devices["devices"].items()
+                         for d in group if d["udid"] == phone), {"udid": phone})
+          provenance = {"commit": os.environ["GITHUB_SHA"], "run_id": os.environ["GITHUB_RUN_ID"],
+                        "fixture_data": True, "device": device,
+                        "xcode": subprocess.check_output(["xcodebuild", "-version"], text=True).strip(),
+                        "captured": sorted(captured), "missing": [x for x in expected if x not in captured]}
+          (output / "provenance.json").write_text(json.dumps(provenance, indent=2))
+          print(json.dumps(provenance, indent=2))
+          if set(captured) != set(expected):
+              raise SystemExit("Some UI test screenshots were not captured; inspect the test result.")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('Native-iOS-Preview/*.png') != ''
+        with:
+          name: Native-iOS-Screenshots
+          path: Native-iOS-Preview/

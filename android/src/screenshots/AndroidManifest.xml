@@ -1,0 +1,11 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- A separate app ID, no network/notifications/services and no account access. -->
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" tools:node="remove"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" tools:node="remove"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" tools:node="remove"/>
+    <application android:name="io.github.stillemptynow.promax.CaptureApplication" tools:replace="android:name">
+        <service android:name="io.github.stillemptynow.promax.MessageService" tools:node="remove"/>
+    </application>
+</manifest>
