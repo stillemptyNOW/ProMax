@@ -5,6 +5,16 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class MaxWireTest {
+    @Test fun formatting() {
+        val message = MessageFormat.parse("🦊 **Привет** и __ты__",true)
+        assertEquals("🦊 Привет и ты",message.text)
+        assertEquals(3,message.spans.getJSONObject(0).getInt("from"))
+        assertEquals(6,message.spans.getJSONObject(0).getInt("length"))
+        assertEquals("EMPHASIZED",message.spans.getJSONObject(1).getString("type"))
+        assertEquals("**test**",MessageFormat.parse("**test**",false).text)
+        assertEquals("**test",MessageFormat.parse("**test",true).text)
+    }
+
     @Test fun packetAndTruncation() {
         val fields = JSONObject().put("chatId",-911L).put("getMessages",true).put("text","Привет")
         val packet = MaxWire.packet(49,17,fields)

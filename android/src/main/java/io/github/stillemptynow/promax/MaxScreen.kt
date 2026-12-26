@@ -129,6 +129,43 @@ import java.util.Date
 @Composable private fun ColumnScope.Conversation(client:MaxClient,room:Room,protect:Boolean,greet:Boolean,exit:()->Unit) {
     val scope = rememberCoroutineScope()
     var draft by remember(room.id) { mutableStateOf("") }
+    val draftKey = "draft." + client.self + "." + room.id
+    var restored by remember(draftKey) { mutableStateOf(false) }
+    var formatted by remember { mutableStateOf(false) }
+    var quiet by remember { mutableStateOf(false) }
+    var options by remember { mutableStateOf(false) }
+    var fire by remember { mutableStateOf<Long?>(null) }
+    var queue by remember { mutableStateOf<List<Line>?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(draftKey) {
+        try { draft = client.localText(draftKey) ?: ""; restored = true }
+        catch (_:Exception) { client.issue = "Не удалось восстановить черновик." }
+    }
+    LaunchedEffect(draft,restored) {
+        if (restored) {
+            try { client.saveLocal(draftKey,draft.takeIf { it.isNotBlank() }) }
+            catch (e:kotlinx.coroutines.CancellationException) { throw e }
+            catch (_:Exception) { client.issue = "Не удалось сохранить черновик." }
+        }
+    }
+    fun showQueue() {
+        scope.launch {
+            try { queue = client.delayed(room.id) }
+            catch (e:kotlinx.coroutines.CancellationException) { throw e }
+            catch (_:Exception) { client.issue = "Не удалось загрузить отложенные." }
+        }
+    }
+    queue?.let { items ->
+        AlertDialog(onDismissRequest={queue=null},title={Text("Отложенные сообщения")},text={
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (items.isEmpty()) Text("Нет отложенных сообщений")
+                items.forEach {
+                    Text(DateFormat.getDateTimeInstance().format(Date(it.fire.takeIf { time -> time>0 } ?: it.time)),color=Color.LightGray)
+                    Text(it.text,Modifier.padding(bottom=12.dp))
+                }
+            }
+        },confirmButton={TextButton(onClick={queue=null}) { Text("Закрыть") }})
+    }
     var reply by remember(room.id) { mutableStateOf<Line?>(null) }
     var results by remember(room.id) { mutableStateOf<List<Line>?>(null) }
     var running by remember { mutableStateOf(false) }
@@ -147,12 +184,15 @@ import java.util.Date
         if (sending) return
         confirm = false; sending = true
         scope.launch {
-            if (client.send(room.id,draft.trim(),reply)) { draft = ""; reply = null; query = ""; searching = false }
+            if (client.send(room.id,draft,reply,formatted,fire,quiet)) {
+                if (fire != null && client.issue == null) showQueue()
+                draft = ""; reply = null; query = ""; searching = false; fire = null; quiet = false; formatted = false
+            }
             sending = false
         }
     }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },title = { Text("Отправить в «${room.title}»?") },
-        text = { Text(draft.take(160)) },confirmButton = { TextButton(onClick = { send() }) { Text("Отправить") } },
+        text = { Text((fire?.let { DateFormat.getDateTimeInstance().format(Date(it)) + " · " } ?: "") + draft.take(160)) },confirmButton = { TextButton(onClick = { send() }) { Text("Отправить") } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("Отмена") } })
     Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(10.dp),verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = exit,enabled = !sending,modifier = Modifier.background(panel,CircleShape)) { Icon(Icons.Default.ArrowBack,"Назад") }
@@ -195,9 +235,37 @@ import java.util.Date
             IconButton(onClick = { reply = null }) { Icon(Icons.Default.Close,"Отмена ответа") }
         }
     }
+    AddressCard(draft)
+    if (formatted) Text(MessageFormat.parse(draft,true).render(),maxLines=3)
+    if (quiet) Text("Без звука",fontSize=13.sp)
+    fire?.let { TextButton(onClick={fire=null}) { Text(DateFormat.getDateTimeInstance().format(Date(it)) + "  ×") } }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        TextField(draft,{ draft = it },Modifier.weight(1f),enabled = !sending,shape = bubble,placeholder = { Text("Сообщение") },maxLines = 5)
-        IconButton(enabled = !sending && draft.isNotBlank(),onClick = { if (protect && rows.isEmpty()) confirm = true else send() }) { Icon(Icons.Default.Send,"Отправить в MAX") }
+        Box {
+            IconButton(onClick={options=true},enabled=!sending) { Icon(Icons.Default.Add,"Параметры сообщения") }
+            DropdownMenu(expanded=options,onDismissRequest={options=false}) {
+                DropdownMenuItem(text={Text(if (quiet) "Включить звук" else "Без звука")},onClick={options=false;quiet=!quiet})
+                DropdownMenuItem(text={Text("Отправить позже")},onClick={
+                    options=false
+                    val c=java.util.Calendar.getInstance().apply { add(java.util.Calendar.HOUR_OF_DAY,1) }
+                    android.app.DatePickerDialog(context,{ _,year,month,day ->
+                        android.app.TimePickerDialog(context,{ _,hour,minute ->
+                            c.set(year,month,day,hour,minute,0)
+                            c.set(java.util.Calendar.MILLISECOND,0)
+                            fire=c.timeInMillis
+                        },c.get(java.util.Calendar.HOUR_OF_DAY),c.get(java.util.Calendar.MINUTE),true).show()
+                    },c.get(java.util.Calendar.YEAR),c.get(java.util.Calendar.MONTH),c.get(java.util.Calendar.DAY_OF_MONTH)).show()
+                })
+                DropdownMenuItem(text={Text("Отложенные сообщения")},onClick={options=false;showQueue()})
+                DropdownMenuItem(text={Text(if (formatted) "Отключить разметку" else "Включить разметку")},onClick={options=false;formatted=!formatted})
+                Mark.entries.forEach { mark ->
+                    DropdownMenuItem(text={Text(mark.title + "  " + mark.marker)},enabled=draft.isNotBlank(),onClick={
+                        options=false; formatted=true; draft=mark.marker+draft+mark.marker
+                    })
+                }
+            }
+        }
+        TextField(draft,{ draft = it },Modifier.weight(1f),enabled = !sending && restored,shape = bubble,placeholder = { Text("Сообщение") },maxLines = 5)
+        IconButton(enabled = !sending && draft.isNotBlank(),onClick = { if (fire != null || (protect && rows.isEmpty())) confirm = true else send() }) { Icon(Icons.Default.Send,"Отправить в MAX") }
     }
 }
 
@@ -261,7 +329,8 @@ import java.util.Date
             .combinedClickable(enabled = !busy,onLongClick = { menu = true },onClick = {}).padding(12.dp)) {
             if (!own) client.names[item.sender]?.let { Text(it,color = Color(0xffb0afff),fontSize = 13.sp) }
             item.quote?.let { Text("↩ " + it,maxLines=2,color=Color.LightGray,fontSize=13.sp) }
-            Text(local ?: item.text)
+            Text(MessageFormat(local ?: item.text,if (local == null) item.spans else org.json.JSONArray()).render())
+            AddressCard(local ?: item.text)
             Text(reaction + (if (local != null) " Локально · " else " ") + clock.format(Date(item.time)),fontSize=11.sp,color=Color.LightGray)
         }
         DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
@@ -291,4 +360,21 @@ import java.util.Date
                 else client.edit(chat,item,draft)
             }
         }) { Text("Сохранить") } },dismissButton={TextButton(onClick={edit=false}) {Text("Отмена")}})
+}
+
+@Composable private fun AddressCard(text:String) {
+    val uri = remember(text) {
+        val matcher = android.util.Patterns.WEB_URL.matcher(text)
+        if (!matcher.find()) null else android.net.Uri.parse(matcher.group()).takeIf {
+            it.scheme in listOf("https","http") && !it.host.isNullOrBlank() && it.userInfo == null
+        }
+    } ?: return
+    var hidden by remember(uri) { mutableStateOf(false) }
+    if (!hidden) Row(Modifier.fillMaxWidth().background(Color(0x33111111),RoundedCornerShape(14.dp)).padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(uri.host.orEmpty(),fontWeight=FontWeight.Bold,maxLines=1)
+            Text(uri.toString(),maxLines=2,fontSize=12.sp)
+        }
+        IconButton(onClick={hidden=true}) { Icon(Icons.Default.Close,"Скрыть предпросмотр") }
+    }
 }

@@ -9,7 +9,7 @@ android {
         applicationId = "io.github.stillemptynow.promax.preview"
         minSdk = 26
         targetSdk = 37
-        versionCode = 5004
+        versionCode = 5005
         versionName = "0.1.0-beta"
     }
     buildFeatures { compose = true }

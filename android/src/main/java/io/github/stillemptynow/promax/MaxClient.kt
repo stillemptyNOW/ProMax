@@ -23,7 +23,7 @@ import kotlin.random.Random
 
 internal data class Room(val id:Long,val title:String,val preview:String,val time:Long,val muted:Boolean,val peer:Long? = null)
 internal data class CallRecord(val peer:Long,val status:String,val time:Long)
-internal data class Line(val id:String,val sender:Long,val time:Long,val text:String,val quote:String?,val editable:Boolean)
+internal data class Line(val id:String,val sender:Long,val time:Long,val text:String,val quote:String?,val editable:Boolean,val spans:JSONArray,val fire:Long)
 internal enum class Stage { PHONE, CODE, PASSWORD, SYNC, READY, OFFLINE }
 private fun fields(vararg pairs: Pair<String,Any>) = JSONObject().apply { pairs.forEach { put(it.first,it.second) } }
 private fun JSONArray?.objects() = if (this==null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
@@ -334,7 +334,8 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         if (item.isNull("id") || item.isNull("time")) return null
         return Line(item.optString("id"),item.optLong("sender"),item.optLong("time"),item.optString("text").ifBlank { "Вложение или событие" },
             item.optJSONObject("link")?.optJSONObject("message")?.optString("text"),
-            !item.isNull("text") && (item.optJSONArray("attaches")?.length() ?: 0)==0 && (item.optJSONArray("elements")?.length() ?: 0)==0)
+            !item.isNull("text") && (item.optJSONArray("attaches")?.length() ?: 0)==0 && (item.optJSONArray("elements")?.length() ?: 0)==0,
+            item.optJSONArray("elements") ?: JSONArray(),item.optJSONObject("delayedAttributes")?.optLong("timeToFire") ?: 0L)
     }
 
     private fun merge(id:Long, rows:List<Line>) {
@@ -398,15 +399,33 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         merge(id,listOf(item.copy(text=text)))
     }
 
-    suspend fun send(id:Long,text:String,reply:Line? = null):Boolean {
+    suspend fun delayed(id:Long):List<Line> {
+        check(stage == Stage.READY && rooms.containsKey(id))
+        val current = generation
+        val data = request(49,fields("chatId" to id,"itemType" to "DELAYED","from" to 1,"backward" to 150,
+            "forward" to 0,"backwardTime" to 0,"forwardTime" to 0,"getChat" to false,"getMessages" to true,"interactive" to true))
+        check(generation == current)
+        return data.getJSONArray("messages").objects().mapNotNull { line(it) }.sortedBy { it.fire }
+    }
+
+    suspend fun send(id:Long,text:String,reply:Line? = null,formatted:Boolean=false,fire:Long?=null,quiet:Boolean=false):Boolean {
         if (stage != Stage.READY || !rooms.containsKey(id) || text.isBlank()) return false
         val current = generation
         return try {
-            val body = fields("cid" to -Random.nextLong(1,Long.MAX_VALUE/2),"text" to text,"attaches" to JSONArray())
+            val content = MessageFormat.parse(text,formatted)
+            val body = fields("cid" to -Random.nextLong(1,Long.MAX_VALUE/2),"text" to content.text,"elements" to content.spans,"attaches" to JSONArray())
+            if (fire != null) {
+                if (fire < System.currentTimeMillis()+10000) { issue = "Выберите время в будущем."; return false }
+                body.put("delayedAttributes",fields("timeToFire" to fire,"notifySender" to true))
+            }
             if (reply != null) body.put("link",fields("type" to "REPLY","chatId" to id,"messageId" to reply.id.toLong()))
-            val result = request(64,fields("chatId" to id,"message" to body,"notify" to true))
+            val result = request(64,fields("chatId" to id,"message" to body,"notify" to !quiet))
             if (generation != current) return false
             val item = line(result.optJSONObject("message") ?: result)
+            if (fire != null) {
+                if (item?.fire != fire) issue = "MAX принял запрос. Проверьте время в отложенных и историю до повтора."
+                return true
+            }
             if (item != null) merge(id,listOf(item)) else load(id)
             true
         } catch (_:Exception) { issue = "Отправка не подтверждена. Проверьте историю перед повтором."; false }
@@ -422,6 +441,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
                 if (f.isNull("chatId")) return
                 val id = f.optLong("chatId")
                 val item = line(f.optJSONObject("message") ?: return) ?: return
+                if (item.fire > System.currentTimeMillis()) return
                 if (item.sender != self && rooms[id]?.muted != true && history[id]?.none { it.id == item.id } != false)
                     notifyUser("Новое сообщение MAX",id.hashCode())
                 merge(id,listOf(item))
