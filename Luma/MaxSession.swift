@@ -145,6 +145,22 @@ enum SessionKey {
     }
     private var waiting: [Int: Pending] = [:]
     private var generation = 0
+    // Stage can remain .ready while a replacement socket is authenticating.
+    // Mark calls ready only after this incarnation's authenticated sync.
+    private var verifiedCallConnection: MaxCallInbox.Connection?
+
+    private var currentCallConnection: MaxCallInbox.Connection? {
+        guard stage == .ready,
+              let verifiedCallConnection,
+              verifiedCallConnection.account == account,
+              verifiedCallConnection.generation == generation else { return nil }
+        return verifiedCallConnection
+    }
+
+    private func revokeCallConnection() {
+        verifiedCallConnection = nil
+        callInbox.current = nil
+    }
     @Published private(set) var draftLedger = NativeDraftSendLedger()
 
     struct DraftOptions {
@@ -172,6 +188,7 @@ enum SessionKey {
     private func close() {
         activity?.cancel()
         retry?.cancel()
+        revokeCallConnection()
         draftLedger.disconnected(generation:generation)
         generation += 1
         socket?.cancel(with: .goingAway, reason: nil)
@@ -182,7 +199,6 @@ enum SessionKey {
         }
         waiting.removeAll()
         loading.removeAll()
-        callInbox.current = nil
     }
 
     private func lost() {
@@ -378,6 +394,7 @@ enum SessionKey {
                 break
             }
             if stage == .syncing || stage == .ready {
+                revokeCallConnection()
                 if account == 0 { close() }
                 stage = .offline
             }
@@ -413,6 +430,7 @@ enum SessionKey {
     }
 
     private func login(_ token: String) async throws {
+        revokeCallConnection()
         stage = .syncing
         let current = generation
         let response = try await request(19, ["token":token,"interactive":true,"presenceSync":-1,"chatsSync":-1,"contactsSync":-1])
@@ -459,6 +477,7 @@ enum SessionKey {
         }
         guard current == generation else { throw WireError.disconnected }
         draftLedger.ready(account:own,generation:current)
+        verifiedCallConnection = MaxCallInbox.Connection(account:own,generation:current)
         stage = .ready
     }
 
@@ -802,12 +821,33 @@ enum SessionKey {
         }
     }
 
+    // Integration boundary for a future, explicitly accepted native call.
+    // No trusted native profile currently exists in production configuration.
+    // It must come from an independently verified deployment, not VCP or
+    // legacy Android fields. This function does not start CallKit or WebRTC.
+    func takeIncomingVoiceForAnswer(id: String, caller: Int,
+                                    profile: NativeVoiceClientInfo,
+                                    origins: Set<NativeVoiceTLSOrigin>, relayOnly: Bool) throws
+        -> NativeVoiceDirectBootstrap {
+        guard let scope = currentCallConnection else { throw NativeVoiceSessionError.unavailable }
+        return try callInbox.takeForAnswer(id:id, caller:caller, connection:scope,
+                                           profile:profile, origins:origins, relayOnly:relayOnly)
+    }
+
     private func event(_ frame: MaxFrame) {
         guard stage == .ready || stage == .syncing else { return }
         let data = frame.fields
         var alert = false
-        if frame.opcode == 137 { alert = callInbox.start(data) }
-        if frame.opcode == 128, let message = data["message"] as? Fields { callInbox.finish(message) }
+        // An unauthenticated/reconnecting transport must not ring, even if the
+        // old display stage has not changed yet. Do not poison the replay
+        // cache with notifications received before login/sync completed.
+        if frame.cmd == 0, let scope = currentCallConnection,
+           data["error"] == nil || data["error"] is NSNull {
+            if frame.opcode == 137 { alert = callInbox.start(data, authenticated:scope) }
+            if frame.opcode == 128, let message = data["message"] as? Fields {
+                callInbox.finish(message, authenticated:scope)
+            }
+        }
         if frame.opcode == 131, let person = data["contact"] as? Fields { apply(["contacts":[person]]) }
         if frame.opcode == 130, account > 0,
            (data["setAsUnread"] == nil || data["setAsUnread"] as? Bool == false),
@@ -827,6 +867,9 @@ enum SessionKey {
             alert = row.sender != account && chats[id]?.muted == false && messages[id]?.contains(where: { $0.id == row.id }) != true
             merge([row],id)
         }
+        #if DEBUG
+        if fixture != nil { return }
+        #endif
         if alert && UIApplication.shared.applicationState != .active && UserDefaults.standard.bool(forKey:"max.alerts") {
             let content = UNMutableNotificationContent()
             content.title = "ProMax"
