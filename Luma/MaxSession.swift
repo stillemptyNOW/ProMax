@@ -19,10 +19,14 @@ struct RemoteMessage: Identifiable {
     var text: String
     let quote: String?
     let editable: Bool
+    let fire:Int?
+    let spans:[Fields]
     init?(_ raw: Fields) {
         guard let id = raw["id"], id is String || id is Int, let time = raw["time"] as? Int else { return nil }
         self.id = String(describing: id)
         self.time = time
+        fire = (raw["delayedAttributes"] as? Fields)?["timeToFire"] as? Int
+        spans = raw["elements"] as? [Fields] ?? []
         quote = ((raw["link"] as? Fields)?["message"] as? Fields)?["text"] as? String
         editable = raw["text"] is String && (raw["attaches"] as? [Any] ?? []).isEmpty && (raw["elements"] as? [Any] ?? []).isEmpty
         sender = raw["sender"] as? Int ?? 0
@@ -342,17 +346,29 @@ enum SessionKey {
         }
     }
 
-    func send(_ text: String, to id: Int, reply:RemoteMessage? = nil) async -> Bool {
+    func send(_ text: String, to id: Int, reply:RemoteMessage? = nil, formatted:Bool = false, at date:Date? = nil, notify:Bool = true) async -> Bool {
         guard stage == .ready, chats[id] != nil, !text.isEmpty else { return false }
         let current = generation
         do {
-            var body: Fields = ["cid":-Int.random(in:1...Int.max/2),"text":text,"attaches":[Any]()]
+            let content = MessageFormat(text,enabled:formatted)
+            var body:Fields = ["cid":-Int.random(in:1...Int.max/2),"text":content.text,"elements":content.spans,"attaches":[Any]()]
+            if let date {
+                guard date.timeIntervalSinceNow > 10 else { issue = "Выберите время в будущем."; return false }
+                body["delayedAttributes"] = ["timeToFire":Int(date.timeIntervalSince1970*1000),"notifySender":true] as Fields
+            }
             if let reply {
                 guard let target = Int(reply.id) else { throw WireError.malformed }
                 body["link"] = ["type":"REPLY","chatId":id,"messageId":target] as Fields
             }
-            let result = try await request(64,["chatId":id,"message":body,"notify":true])
+            let result = try await request(64,["chatId":id,"message":body,"notify":notify])
             guard current == generation else { return false }
+            if date != nil {
+                let sent = result["message"] as? Fields ?? result
+                if sent["delayedAttributes"] == nil {
+                    issue = "MAX принял запрос без подтверждения времени. Проверьте отложенные и историю до повтора."
+                }
+                return true
+            }
             if let row = RemoteMessage(result["message"] as? Fields ?? result) { merge([row],id) }
             else { await history(id) }
             return true
@@ -367,6 +383,7 @@ enum SessionKey {
         if frame.opcode == 131, let person = data["contact"] as? Fields { apply(["contacts":[person]]) }
         if frame.opcode == 135, let chat = data["chat"] as? Fields { apply(["chats":[chat]]) }
         if frame.opcode == 128, let id = data["chatId"] as? Int, let raw = data["message"] as? Fields, let row = RemoteMessage(raw) {
+            if let fire = row.fire, fire > Int(Date().timeIntervalSince1970*1000) { return }
             if chats[id] == nil { chats[id] = RemoteChat(id:id,title:"Чат \(id)",preview:"",time:0,unread:0,muted:false) }
             alert = row.sender != account && chats[id]?.muted == false && messages[id]?.contains(where: { $0.id == row.id }) != true
             merge([row],id)
@@ -416,6 +433,13 @@ extension MaxSession {
 }
 
 extension MaxSession {
+    func delayed(_ chat:Int) async throws -> [RemoteMessage] {
+        guard stage == .ready, chats[chat] != nil else { throw WireError.missing }
+        let current = generation
+        let page = try await request(49,["chatId":chat,"itemType":"DELAYED","from":1,"backward":150,"forward":0,"backwardTime":0,"forwardTime":0,"getChat":false,"getMessages":true,"interactive":true])
+        guard current == generation, let rows = page["messages"] as? [Fields] else { throw WireError.malformed }
+        return rows.compactMap(RemoteMessage.init).sorted { ($0.fire ?? $0.time) < ($1.fire ?? $1.time) }
+    }
     func react(_ message:RemoteMessage,in chat:Int,emoji:String?) async throws {
         guard stage == .ready, chats[chat] != nil, let id = Int(message.id) else { throw WireError.missing }
         var body:Fields = ["chatId":chat,"messageId":id]

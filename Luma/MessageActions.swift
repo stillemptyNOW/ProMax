@@ -23,7 +23,8 @@ struct ConversationBubble: View {
                 if let quote = item.quote {
                     Text(quote).lineLimit(2).font(.caption).padding(7).background(.primary.opacity(0.1),in:RoundedRectangle(cornerRadius:9))
                 }
-                Text(value)
+                Text(MessageFormat.render(value,overrideText == nil ? item.spans : []))
+                if let url = MessageFormat.link(value) { LinkCard(url:url).id(url).foregroundStyle(.primary) }
                 HStack(spacing:5) {
                     if update { ProgressView().controlSize(.small) }
                     if let reaction { Text(reaction) }

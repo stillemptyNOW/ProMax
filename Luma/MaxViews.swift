@@ -81,6 +81,12 @@ struct MaxConversation: View {
     let chat: RemoteChat
     @State private var text = ""
     @State private var search = ""
+    @State private var formatted = false
+    @State private var quiet = false
+    @State private var planning = false
+    @State private var delayedList = false
+    @State private var when = Date().addingTimeInterval(3600)
+    @State private var draftKey = ""
     @State private var sending = false
     @State private var reply: RemoteMessage?
     @State private var results: [RemoteMessage]?
@@ -126,6 +132,15 @@ struct MaxConversation: View {
                         Button("Отмена") { self.reply = nil }.disabled(sending)
                     }.padding(12).chatGlass().padding(.horizontal,12)
                 }
+                if let url = MessageFormat.link(text) { LinkCard(url:url).id(url).padding(.horizontal,12) }
+                if formatted {
+                    let content = MessageFormat(text,enabled:true)
+                    Text(MessageFormat.render(content.text,content.spans)).lineLimit(3).padding(.horizontal)
+                }
+                if quiet { Label("Без звука",systemImage:"bell.slash").font(.caption) }
+                if planning {
+                    DatePicker("Отправить",selection:$when,in:Date()...,displayedComponents:[.date,.hourAndMinute]).padding(.horizontal)
+                }
                 composer
             }
         }
@@ -139,11 +154,22 @@ struct MaxConversation: View {
         .navigationTitle(chat.title).navigationBarTitleDisplayMode(.inline)
         .searchable(text:$search,prompt:"Поиск по чату · Enter для MAX")
         .toolbar(.hidden,for:.tabBar)
+        .sheet(isPresented:$delayedList) { DelayedList(chat:chat.id) }
+        .onAppear {
+            let key = "draft.\(session.account).\(chat.id)"
+            if draftKey != key {
+                draftKey = key
+                text = (try? SessionKey.get(key)) ?? ""
+            }
+        }
+        .onChange(of:text) { _,value in
+            if !draftKey.isEmpty { try? SessionKey.set(value.isEmpty ? nil : value,draftKey) }
+        }
         .task { await session.history(chat.id) }
         .alert("Отправить в «\(chat.title)»?",isPresented:$confirm) {
             Button("Отправить") { submit() }
             Button("Отмена",role:.cancel) {}
-        } message: { Text(String(text.prefix(160))) }
+        } message: { Text((planning ? when.formatted() + " · " : "") + String(text.prefix(160))) }
     }
 
     private func searchServer() {
@@ -162,12 +188,31 @@ struct MaxConversation: View {
         }
     }
 
+    private var options: some View {
+        Menu {
+            Toggle("Без звука",isOn:$quiet)
+            Toggle("Отправить позже",isOn:$planning)
+            Button("Отложенные сообщения",systemImage:"clock") { delayedList = true }
+            Menu("Формат текста",systemImage:"textformat") {
+                Toggle("Разметка",isOn:$formatted)
+                ForEach(TextMark.allCases,id:\.self) { mark in
+                    Button(mark.title + "  " + mark.marker) {
+                        formatted = true
+                        text = mark.marker + text + mark.marker
+                    }.disabled(text.isEmpty)
+                }
+            }
+        } label: { Image(systemName:"plus.circle.fill").font(.title) }
+        .disabled(sending).accessibilityLabel("Параметры сообщения")
+    }
+
     private var composer: some View {
             HStack {
+                options
                 TextField("Сообщение",text:$text,axis:.vertical).lineLimit(1...6).padding(.horizontal,16).frame(minHeight:46).chatGlass().disabled(sending)
                 Button {
-                    if protect && rows.isEmpty { confirm = true } else { submit() }
-                } label: { Image(systemName:"arrow.up.circle.fill").font(.system(size:42)) }
+                    if planning || (protect && rows.isEmpty) { confirm = true } else { submit() }
+                } label: { Image(systemName:planning ? "clock.fill" : "arrow.up.circle.fill").font(.system(size:42)) }
                 .disabled(sending || text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 .accessibilityLabel("Отправить в MAX")
             }.padding(.horizontal,12).padding(.vertical,6)
@@ -177,7 +222,12 @@ struct MaxConversation: View {
         guard !sending else { return }
         sending = true
         Task {
-            if await session.send(text,to:chat.id,reply:reply) { text = ""; reply = nil; search = "" }
+            let scheduled = planning
+            if await session.send(text,to:chat.id,reply:reply,formatted:formatted,at:scheduled ? when : nil,notify:!quiet) {
+                try? SessionKey.set(nil,draftKey)
+                text = ""; reply = nil; search = ""; formatted = false; quiet = false; planning = false
+                if scheduled && session.issue == nil { delayedList = true }
+            }
             sending = false
         }
     }

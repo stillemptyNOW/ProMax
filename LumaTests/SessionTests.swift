@@ -54,6 +54,18 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(operations,[17,18,115,19,53,49,49,73,178,64,67,76,84])
     }
 
+    func testFormatting() {
+        let value = MessageFormat("🦊 **Привет** и __ты__",enabled:true)
+        XCTAssertEqual(value.text,"🦊 Привет и ты")
+        XCTAssertEqual(value.spans.first?["from"] as? Int,3)
+        XCTAssertEqual(value.spans.first?["length"] as? Int,6)
+        XCTAssertEqual(value.spans.last?["type"] as? String,"EMPHASIZED")
+        XCTAssertEqual(MessageFormat("**test**",enabled:false).text,"**test**")
+        XCTAssertEqual(MessageFormat.link("https://example.org/a")?.host,"example.org")
+        XCTAssertNil(MessageFormat.link("file:///etc/hosts"))
+        XCTAssertEqual(String(MessageFormat.render(value.text,value.spans).characters),value.text)
+    }
+
     func testAppleSubscription() {
         let key = P256.KeyAgreement.PrivateKey().publicKey.x963Representation.base64EncodedString()
         let auth = Data(repeating:1,count:16).base64EncodedString()

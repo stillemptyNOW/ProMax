@@ -1,0 +1,152 @@
+import SwiftUI
+import LinkPresentation
+
+enum TextMark:String,CaseIterable {
+    case strong = "STRONG", emphasis = "EMPHASIZED", underline = "UNDERLINE", strike = "STRIKETHROUGH", code = "MONOSPACED"
+    var title:String {
+        switch self {
+        case .strong: "Жирный"
+        case .emphasis: "Курсив"
+        case .underline: "Подчёркнутый"
+        case .strike: "Зачёркнутый"
+        case .code: "Моноширинный"
+        }
+    }
+    var marker:String {
+        switch self {
+        case .strong: "**"
+        case .emphasis: "__"
+        case .underline: "++"
+        case .strike: "~~"
+        case .code: "\u{60}"
+        }
+    }
+}
+
+struct MessageFormat {
+    let text:String
+    let spans:[Fields]
+    init(_ input:String,enabled:Bool) {
+        guard enabled else { text = input; spans = []; return }
+        var rest = input[...]
+        var result = ""
+        var elements:[Fields] = []
+        while let start = rest.first {
+            if let mark = TextMark.allCases.first(where:{ rest.hasPrefix($0.marker) }),
+               let end = rest.dropFirst(mark.marker.count).range(of:mark.marker) {
+                let content = rest.dropFirst(mark.marker.count)[..<end.lowerBound]
+                if !content.isEmpty {
+                    elements.append(["type":mark.rawValue,"from":result.utf16.count,"length":content.utf16.count])
+                    result.append(contentsOf:content)
+                    rest = rest[end.upperBound...]
+                    continue
+                }
+            }
+            result.append(start)
+            rest = rest.dropFirst()
+        }
+        text = result
+        spans = elements
+    }
+
+    static func render(_ text:String,_ spans:[Fields]) -> AttributedString {
+        var value = AttributedString(text)
+        let size = text.utf16.count
+        for span in spans.prefix(512) {
+            guard let name = span["type"] as? String, let mark = TextMark(rawValue:name),
+                  let offset = span["from"] as? Int, let count = span["length"] as? Int,
+                  offset >= 0, offset < size, count > 0, count <= size-offset,
+                  let indices = Range(NSRange(location:offset,length:count),in:text),
+                  let range = Range(indices,in:value) else { continue }
+            switch mark {
+            case .strong: value[range].inlinePresentationIntent = .stronglyEmphasized
+            case .emphasis: value[range].inlinePresentationIntent = .emphasized
+            case .underline: value[range].underlineStyle = .single
+            case .strike: value[range].strikethroughStyle = .single
+            case .code: value[range].font = .system(.body,design:.monospaced)
+            }
+        }
+        return value
+    }
+
+    private static let links = try? NSDataDetector(types:NSTextCheckingResult.CheckingType.link.rawValue)
+    static func link(_ text:String) -> URL? {
+        guard let url = links?.firstMatch(in:text,range:NSRange(text.startIndex...,in:text))?.url,
+              ["http","https"].contains(url.scheme?.lowercased() ?? ""), url.user == nil, url.password == nil, url.host != nil else { return nil }
+        return url
+    }
+}
+
+struct LinkCard:View {
+    let url:URL
+    @State private var hidden = false
+    @State private var title:String?
+    @State private var pending = false
+    @State private var provider:LPMetadataProvider?
+    var body:some View {
+        if !hidden {
+            HStack {
+                Image(systemName:"link").foregroundStyle(.indigo)
+                VStack(alignment:.leading,spacing:3) {
+                    Text(url.host ?? "").font(.subheadline.bold()).lineLimit(1)
+                    Text(title ?? url.absoluteString).font(.caption).lineLimit(2)
+                    if pending { ProgressView() }
+                    else if title == nil && url.scheme == "https" {
+                        Button("Запросить заголовок у сайта") {
+                            let loader = LPMetadataProvider()
+                            provider = loader
+                            pending = true
+                            loader.shouldFetchSubresources = false
+                            loader.timeout = 7
+                            Task {
+                                let info = try? await loader.startFetchingMetadata(for:url)
+                                title = info?.title ?? "Заголовок недоступен"
+                                pending = false
+                                provider = nil
+                            }
+                        }.font(.caption)
+                    }
+                }
+                Spacer()
+                Button("Скрыть предпросмотр",systemImage:"xmark.circle.fill") { hidden = true }.labelStyle(.iconOnly)
+            }.padding(12).background(.thinMaterial,in:RoundedRectangle(cornerRadius:18))
+                .onDisappear { provider?.cancel() }
+        }
+    }
+}
+
+struct DelayedList:View {
+    let chat:Int
+    @EnvironmentObject var session:MaxSession
+    @Environment(\.dismiss) var dismiss
+    @State private var items:[RemoteMessage] = []
+    @State private var loading = false
+    @State private var failed = false
+    var body:some View {
+        NavigationStack {
+            List {
+                if loading { ProgressView() }
+                else if failed { Button("Повторить загрузку") { Task { await load() } } }
+                else if items.isEmpty { Text("Нет отложенных сообщений") }
+                ForEach(items) { item in
+                    VStack(alignment:.leading) {
+                        if let fire = item.fire {
+                            Text(Date(timeIntervalSince1970:Double(fire)/1000).formatted()).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text(item.text)
+                    }
+                }
+            }.navigationTitle("Отложенные").navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("Закрыть") { dismiss() } }
+                .task { await load() }.refreshable { await load() }
+        }
+    }
+    private func load() async {
+        guard !loading else { return }
+        loading = true
+        failed = false
+        do { items = try await session.delayed(chat) }
+        catch { items = []; failed = true }
+        loading = false
+    }
+}
