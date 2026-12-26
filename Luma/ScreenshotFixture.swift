@@ -62,7 +62,10 @@ enum ScreenshotFixture {
     }
 
     #if DEBUG && targetEnvironment(simulator)
-    private enum Scenario: String { case login, chats, incomingCall, offline }
+    private enum Scenario: String {
+        case login, chats, incomingCall, offline
+        case nativeCallIncoming, nativeCallOutgoing, nativeCallActive
+    }
     private static let scenario: Scenario? = {
         let args = ProcessInfo.processInfo.arguments
         guard let index = args.firstIndex(of: "--promax-preview"),

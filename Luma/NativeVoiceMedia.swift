@@ -7,6 +7,15 @@ enum NativeVoiceMediaEvent {
     case failed
 }
 
+enum NativeVoiceOutputRoute: Equatable { case speaker, receiver, external }
+
+// Optional real media capability. An injected/test/media driver without
+// this protocol cannot advertise the speaker button.
+@MainActor protocol NativeVoiceOutputRouting: AnyObject {
+    var outputRoute: NativeVoiceOutputRoute? { get }
+    func setSpeakerEnabled(_ enabled: Bool) throws
+}
+
 @MainActor protocol NativeVoiceMediaDriving: AnyObject {
     var microphoneAuthorized: Bool { get }
     var onEvent: ((NativeVoiceMediaEvent) -> Void)? { get set }
@@ -232,6 +241,27 @@ import WebRTC
 
     func setMuted(_ muted: Bool) { self.muted = muted; applyAudio() }
 
+    var outputRoute: NativeVoiceOutputRoute? {
+        guard prepared, audioActive else { return nil }
+        let outputs = RTCAudioSession.sharedInstance().session.currentRoute.outputs
+        guard !outputs.isEmpty else { return nil }
+        if outputs.allSatisfy({ $0.portType == .builtInSpeaker }) { return .speaker }
+        if outputs.allSatisfy({ $0.portType == .builtInReceiver }) { return .receiver }
+        return .external
+    }
+
+    // Explicit user action only; do not steal the route from wireless or wired
+    // audio, modify the route during negotiation, or activate the OS session.
+    func setSpeakerEnabled(_ enabled: Bool) throws {
+        let audio = RTCAudioSession.sharedInstance()
+        audio.lockForConfiguration()
+        defer { audio.unlockForConfiguration() }
+        guard prepared, audioActive, let route = outputRoute, route != .external else {
+            throw NativeVoiceSessionError.badState
+        }
+        try audio.overrideOutputAudioPort(enabled ? .speaker : .none)
+    }
+
     func audioActivated(_ audioSession: AVAudioSession) {
         guard prepared, !audioActive else { return }
         self.audioSession = audioSession
@@ -316,4 +346,4 @@ import WebRTC
     }
 }
 
-extension NativeVoiceWebRTCMedia: RTCPeerConnectionDelegate {}
+extension NativeVoiceWebRTCMedia: RTCPeerConnectionDelegate, NativeVoiceOutputRouting {}

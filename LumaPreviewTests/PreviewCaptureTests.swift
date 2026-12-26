@@ -226,6 +226,48 @@ final class PreviewCaptureTests: XCTestCase {
         // Do not send: this is a fixture-only typing and safe-area check.
     }
 
+    @MainActor private func nativeControl(_ app: XCUIApplication, _ suffix: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "promax.nativeCall." + suffix).firstMatch
+    }
+
+    @MainActor func testNativeCallIncomingSurface() {
+        let app = launch("nativeCallIncoming")
+        let identity = nativeControl(app, "identity")
+        wait(identity)
+        XCTAssertEqual(identity.label, "Алекс Мельников")
+        let answer = nativeControl(app, "answer")
+        let decline = nativeControl(app, "decline")
+        wait(answer); wait(decline)
+        XCTAssertTrue(answer.isHittable && decline.isHittable)
+        XCTAssertFalse(nativeControl(app, "elapsed").exists)
+        XCTAssertFalse(nativeControl(app, "mic").exists)
+        capture("24-NativeCallIncoming")
+    }
+
+    @MainActor func testNativeCallOutgoingSurface() {
+        let app = launch("nativeCallOutgoing")
+        wait(nativeControl(app, "identity"))
+        let cancel = nativeControl(app, "cancel")
+        wait(cancel)
+        XCTAssertTrue(cancel.isHittable)
+        XCTAssertFalse(nativeControl(app, "answer").exists)
+        XCTAssertFalse(nativeControl(app, "elapsed").exists)
+        capture("25-NativeCallOutgoing")
+    }
+
+    @MainActor func testNativeCallActiveSurface() {
+        let app = launch("nativeCallActive")
+        wait(nativeControl(app, "identity"))
+        wait(nativeControl(app, "elapsed"))
+        let mic = nativeControl(app, "mic")
+        let speaker = nativeControl(app, "speaker")
+        let end = nativeControl(app, "end")
+        wait(mic); wait(speaker); wait(end)
+        XCTAssertTrue(mic.isHittable && speaker.isHittable && end.isHittable)
+        XCTAssertFalse(nativeControl(app, "answer").exists)
+        capture("26-NativeCallActive")
+    }
+
     @MainActor func testIncomingCall() {
         let app = launch("incomingCall")
         let alert = app.alerts["Входящий звонок MAX"]

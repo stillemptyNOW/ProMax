@@ -64,14 +64,43 @@ struct NativeVoiceDirectBootstrap: CustomDebugStringConvertible {
     }
 }
 
+// A superseded or duplicate network acknowledgement cannot undo a later
+// microphone mute. Muting takes effect locally before any async server reply.
+struct NativeVoiceMuteIntent {
+    private(set) var muted = false
+    private var latest: UUID?
+
+    mutating func begin(_ value: Bool) -> UUID {
+        let token = UUID()
+        latest = token
+        if value { muted = true }
+        return token
+    }
+
+    mutating func acknowledge(_ token: UUID, value: Bool) -> Bool {
+        guard latest == token else { return false }
+        latest = nil
+        muted = value
+        return true
+    }
+
+    mutating func invalidate() {
+        latest = nil
+        muted = true
+    }
+}
+
 // Direct, audio-only WS2 + WebRTC session. SFU/group/video/ICE restart and
 // server-profile validation are separate work. Never label an unconnected
 // socket or accept-call receipt as active. Tests use injected fake drivers.
 @MainActor final class NativeVoiceDirectCallSession {
     let bootstrap: NativeVoiceDirectBootstrap
     private(set) var phase: NativeVoiceCallPhase = .prepared
-    private(set) var muted = false
+    private var muteIntent = NativeVoiceMuteIntent()
+    var muted: Bool { muteIntent.muted }
+    private(set) var elapsed = NativeVoiceElapsedClock()
     var onPhase: ((NativeVoiceCallPhase) -> Void)?
+    var onControlsChanged: (() -> Void)?
     var microphoneAuthorized: Bool { media.microphoneAuthorized }
 
     private let signal: NativeVoiceSignalDriving
@@ -116,8 +145,23 @@ struct NativeVoiceDirectBootstrap: CustomDebugStringConvertible {
 
     private func adopt(_ value: NativeVoiceCallPhase) {
         guard phase != value else { return }
+        // Only .active means real negotiated media and CallKit audio.
+        elapsed.setConnected(value == .active, at: ContinuousClock().now)
         phase = value
         onPhase?(value)
+    }
+
+    var outputRoute: NativeVoiceOutputRoute? {
+        guard phase == .active else { return nil }
+        return (media as? NativeVoiceOutputRouting)?.outputRoute
+    }
+
+    func setSpeakerEnabled(_ enabled: Bool) throws {
+        guard phase == .active, let routing = media as? NativeVoiceOutputRouting else {
+            throw NativeVoiceSessionError.badState
+        }
+        try routing.setSpeakerEnabled(enabled)
+        onControlsChanged?()
     }
 
     // Only a CallKit start/answer action (or explicit equivalent consent) calls
@@ -359,10 +403,16 @@ struct NativeVoiceDirectBootstrap: CustomDebugStringConvertible {
         guard running, selfAccepted else { throw NativeVoiceSessionError.badState }
         // Mute the real sender before network acknowledgement. A failed
         // unmute request can never turn the microphone back on accidentally.
-        if value { muted = true; media.setMuted(true) }
+        let token = muteIntent.begin(value)
+        if value {
+            media.setMuted(true)
+            onControlsChanged?()
+        }
         _ = try await signal.send(.changeMedia(audio: !value))
         guard running else { throw NativeVoiceSessionError.disconnected }
-        muted = value; media.setMuted(value)
+        guard muteIntent.acknowledge(token, value: value) else { throw NativeVoiceSessionError.badState }
+        media.setMuted(muted)
+        onControlsChanged?()
     }
 
     // Rejecting a pending incoming call must use ws2 hangup REJECTED but
@@ -388,6 +438,7 @@ struct NativeVoiceDirectBootstrap: CustomDebugStringConvertible {
         }
         guard running || phase == .prepared else { return }
         let wasConnected = selfAccepted && remoteAccepted && mediaConnected
+        muteIntent.invalidate()
         adopt(.ending)
         // Stop sending audio immediately; never wait for the remote acknowledgement.
         media.close()
@@ -415,6 +466,7 @@ struct NativeVoiceDirectBootstrap: CustomDebugStringConvertible {
 
     private func finish(_ reason: NativeVoiceCallEndReason) {
         if case .ended = phase { return }
+        muteIntent.invalidate()
         deadline?.cancel(); deadline = nil
         lostMediaDeadline?.cancel(); lostMediaDeadline = nil
         signalWorker?.cancel(); signalWorker = nil

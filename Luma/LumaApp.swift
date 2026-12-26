@@ -201,6 +201,7 @@ struct ProMaxApp: App {
                         } message: { Text(session.issue ?? "") }
                 }
             }
+            .proMaxNativeCallFixture()
             .background {
                 PrivacySnapshotAnchor()
                     .accessibilityHidden(true)

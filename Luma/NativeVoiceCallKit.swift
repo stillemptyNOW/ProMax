@@ -35,6 +35,11 @@ import CallKit
         provider.setDelegate(self, queue:.main)
     }
 
+    // A foreground screen must never apply a control to a subsequent call.
+    func isBound(to session: NativeVoiceDirectCallSession) -> Bool {
+        entry?.session === session
+    }
+
     // Only the verified MAX caller identity goes in the call record. Never use
     // a token, SDP, raw VCP, or push data as a caller's handle.
     func reportIncoming(session: NativeVoiceDirectCallSession, callerName: String,
@@ -101,6 +106,14 @@ import CallKit
         }
     }
 
+    // The in-app answer goes through the same actual CallKit transaction as
+    // the lock-screen action. No UI-only transition can answer a call.
+    func requestAnswer() async throws {
+        guard let entry, entry.session.bootstrap.role == .callee,
+              entry.session.phase == .prepared else { throw NativeVoiceSessionError.badState }
+        try await transact(CXAnswerCallAction(call:entry.uuid))
+    }
+
     // Use this for an in-app hangup button so the real system call state ends.
     func requestEnd() async throws {
         guard let entry else { throw NativeVoiceSessionError.badState }
@@ -114,6 +127,11 @@ import CallKit
     func requestMute(_ muted: Bool) async throws {
         guard let entry, entry.session.phase == .active else { throw NativeVoiceSessionError.badState }
         try await transact(CXSetMutedCallAction(call:entry.uuid, muted:muted))
+    }
+
+    func requestSpeaker(_ enabled: Bool) throws {
+        guard let entry, entry.session.phase == .active else { throw NativeVoiceSessionError.badState }
+        try entry.session.setSpeakerEnabled(enabled)
     }
 
     // Forward a verified, conversation-matched server terminal record even
