@@ -62,6 +62,21 @@ class ChatFoldersTest {
         assertTrue(FolderWire.decode(JSONObject().put("folders",JSONArray())).tabs.isEmpty())
     }
 
+    @Test fun unknownOptionCannotSilentlyBroadenFolder() {
+        fun options(vararg values: Any) = page().apply {
+            getJSONArray("folders").getJSONObject(0).put("options", JSONArray(values.toList()))
+        }
+        for (unknown in listOf(5, "FUTURE_RESTRICTION", "05", true, 1.5, JSONObject.NULL)) {
+            val result = FolderWire.decode(options("NO_DELETE", unknown))
+            assertTrue(result.partial)
+            assertTrue(result.tabs.isEmpty())
+        }
+        val known = FolderWire.decode(options(0, 1, "NO_TITLE_EDIT", 3, "CHAT_SUGGEST"))
+        assertFalse(known.partial)
+        assertTrue(known.tabs.single().hideEmpty)
+        assertTrue(known.tabs.single().contains(room(-7, "DIALOG"), emptySet()))
+    }
+
     @Test fun staleMetadataCannotRestorePreviousRoomType() {
         val initial = room(9, "CHANNEL")
         val live = mergeRoom(initial, JSONObject("""{"id":9,"type":"GROUP"}"""), emptyMap(), 11,true,2)

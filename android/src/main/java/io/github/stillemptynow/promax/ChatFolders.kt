@@ -55,6 +55,11 @@ internal object FolderWire {
         }.toSet()
         require(!item.has("hideEmpty") || item.opt("hideEmpty") is Boolean)
         val options = item.values("options", 32).map { id(it) }
+        // Legacy's only defined flags are HIDE_EMPTY plus read-only/editor
+        // affordances. Unknown future flags may be restrictions: hide the
+        // whole folder rather than silently broadening its membership.
+        require(options.all { it in setOf("0", "1", "2", "3", "4", "HIDE_EMPTY",
+            "NO_DELETE", "NO_TITLE_EDIT", "NO_FILTERS_EDIT", "CHAT_SUGGEST") })
         val hide = item.opt("hideEmpty") == true || "0" in options || "HIDE_EMPTY" in options
         return ChatFolder(key, title, include, types, hide)
     }
