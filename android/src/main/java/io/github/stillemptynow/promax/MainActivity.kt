@@ -21,6 +21,8 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -369,9 +372,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
             if (client.stage == Stage.READY && chat.isEmpty() && client.openRoom == null) {
-                Row(Modifier.fillMaxWidth().background(panel,CircleShape).padding(5.dp)) {
+                Row(Modifier.fillMaxWidth().background(panel,CircleShape).padding(5.dp).selectableGroup()) {
                     tabs.forEachIndexed { index, label ->
-                        Column(Modifier.weight(1f).background(if (tab==index) Color(0xff363641) else Color.Transparent,CircleShape).clickable { tab = index; local = false; query = ""; client.openRoom = null }.padding(vertical = 8.dp),horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(Modifier.weight(1f).heightIn(min=48.dp).background(if (tab==index) Color(0xff363641) else Color.Transparent,CircleShape).selectable(selected=tab==index,role=Role.Tab,onClick={ tab = index; local = false; query = ""; client.openRoom = null }).padding(vertical = 8.dp),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
                             Icon(symbols[index],null,tint = if (index==tab) accent else Color.White)
                             Text(label,fontSize = 11.sp,maxLines = 1)
                         }

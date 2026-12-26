@@ -29,7 +29,7 @@ struct ConversationBubble: View {
                     if update { ProgressView().controlSize(.small) }
                     if let reaction { Text(reaction) }
                     if overrideText != nil { Label("Локально",systemImage:"iphone") }
-                    Text(Date(timeIntervalSince1970:Double(item.time)/1000),style:.time).opacity(0.7)
+                    Text(Date(timeIntervalSince1970:Double(item.time)/1000),style:.time).opacity(own ? 1 : 0.7)
                 }.font(.caption2)
             }.padding(12)
                 .background(own ? Color.indigo : Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:19))

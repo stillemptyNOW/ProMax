@@ -343,10 +343,10 @@ import java.util.Date
         Column(Modifier.widthIn(max=300.dp).background(if (own) Color(0xff484ac2) else Color(0xff232326),RoundedCornerShape(21.dp))
             .combinedClickable(enabled = !busy,onLongClick = { menu = true },onClick = {}).padding(12.dp)) {
             if (!own) client.names[item.sender]?.let { Text(it,color = Color(0xffb0afff),fontSize = 13.sp) }
-            item.quote?.let { Text("↩ " + it,maxLines=2,color=Color.LightGray,fontSize=13.sp) }
+            item.quote?.let { Text("↩ " + it,maxLines=2,color=if (own) Color(0xffe5e5e5) else Color.LightGray,fontSize=13.sp) }
             Text(MessageFormat(local ?: item.text,if (local == null) item.spans else org.json.JSONArray()).render())
             AddressCard(local ?: item.text)
-            Text(reaction + (if (local != null) " Локально · " else " ") + clock.format(Date(item.time)),fontSize=11.sp,color=Color.LightGray)
+            Text(reaction + (if (local != null) " Локально · " else " ") + clock.format(Date(item.time)),fontSize=11.sp,color=if (own) Color(0xffe5e5e5) else Color.LightGray)
         }
         DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
             if (item.id.toLongOrNull() != null) {

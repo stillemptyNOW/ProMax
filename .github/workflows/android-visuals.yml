@@ -76,6 +76,24 @@ jobs:
           }
           trap finish EXIT
 
+          # QEMU dynamically links PulseAudio even with -no-audio.
+          # Ubuntu Noble package: https://packages.ubuntu.com/noble/libpulse0
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libpulse0
+          qemu="$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64"
+          test -x "$qemu"
+          # The SDK launcher adds bundled graphics/Qt libraries at runtime.
+          # Include those directories only for this dependency diagnostic.
+          emudir="$ANDROID_HOME/emulator"
+          LD_LIBRARY_PATH="$emudir/lib64:$emudir/lib64/qt/lib:$emudir/lib64/gles_swiftshader" ldd "$qemu" 2>&1 | tee "$diagnostics/qemu-libraries.txt"
+          if grep -Eq 'libpulse[.]so[.]0[[:space:]]+=>[[:space:]]+not found' "$diagnostics/qemu-libraries.txt"; then
+            echo 'Required libpulse.so.0 is still missing after package installation.' >&2
+            exit 1
+          fi
+          if grep -Fq 'not found' "$diagnostics/qemu-libraries.txt"; then
+            echo '::warning::QEMU ldd reports unresolved libraries; the SDK launcher will set its own runtime library path.'
+          fi
+
           # GitHub supports KVM for its x86 Linux runners. Do not assume it works:
           # https://github.blog/changelog/2024-04-02-github-actions-hardware-accelerated-android-virtualization-now-available/
           if [[ -c /dev/kvm ]]; then
