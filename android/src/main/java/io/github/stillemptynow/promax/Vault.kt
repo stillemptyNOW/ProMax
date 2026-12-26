@@ -33,20 +33,10 @@ internal object Envelope {
 internal class Vault(context: Context, scope:String = "native") {
     private val file = AtomicFile(context.noBackupFilesDir.resolve("promax-$scope.enc"))
     private val alias = if (scope == "native") "ProMax.Local.v1" else if (scope == "edits") "ProMax.Edits.v1" else "ProMax.Session.v1"
-    private val key by lazy {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        store.getKey(alias, null) as? SecretKey ?: run {
-            check(!file.baseFile.exists())
-            val generator = KeyGenerator.getInstance("AES", "AndroidKeyStore")
-            generator.init(KeyGenParameterSpec.Builder(alias,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256).build())
-            generator.generateKey()
-        }
-    }
-    fun read() = if (!file.baseFile.exists()) "{}" else Envelope.open(key, file.readFully()).decodeToString()
+    private fun absent() = java.nio.file.Files.notExists(file.baseFile.toPath()) &&
+        java.nio.file.Files.notExists(java.io.File(file.baseFile.path + ".bak").toPath())
+    private val key by lazy { vaultKey(alias, absent()) }
+    fun read() = if (absent()) "{}" else Envelope.open(key, file.readFully()).decodeToString()
     fun save(json: String) {
         val data = Envelope.seal(key, json.toByteArray())
         val stream = file.startWrite()
@@ -57,5 +47,19 @@ internal class Vault(context: Context, scope:String = "native") {
             file.failWrite(stream)
             throw e
         }
+    }
+}
+
+internal fun vaultKey(alias: String, create: Boolean): SecretKey {
+    val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    return store.getKey(alias, null) as? SecretKey ?: run {
+        check(create)
+        val generator = KeyGenerator.getInstance("AES", "AndroidKeyStore")
+        generator.init(KeyGenParameterSpec.Builder(alias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256).build())
+        generator.generateKey()
     }
 }

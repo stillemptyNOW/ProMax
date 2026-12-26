@@ -170,7 +170,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(statusBarStyle=SystemBarStyle.dark(AndroidColor.TRANSPARENT),navigationBarStyle=SystemBarStyle.dark(AndroidColor.BLACK))
         setContent {
             ProMaxTheme(NativeAppearance.dark) {
-                Surface(Modifier.fillMaxSize(), color = Color.Black) { Home() }
+                Surface(Modifier.fillMaxSize(), color = Color.Black) { androidx.compose.runtime.key(client.self) { Home() } }
             }
         }
     }

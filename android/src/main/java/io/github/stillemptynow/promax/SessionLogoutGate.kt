@@ -51,11 +51,17 @@ internal class SessionLogoutGate(
 
     @Synchronized fun forget(): Result {
         denied = true
-        // Intentionally independent attempts: either operation alone protects
-        // against automatic reuse, even if the other storage area is unavailable.
-        val persisted = try { block(); true } catch (_: Exception) { false }
-        return try { erase(); Result.ERASED } catch (_: Exception) {
-            if (persisted) Result.BLOCKED_NOT_ERASED else Result.NOT_DURABLE
+        return eraseWithBarrier(block, erase)
+    }
+
+    companion object {
+        fun eraseWithBarrier(block: () -> Unit, erase: () -> Unit): Result {
+            // Intentionally independent attempts: either operation alone protects
+            // against automatic reuse, even if the other storage area is unavailable.
+            val persisted = try { block(); true } catch (_: Exception) { false }
+            return try { erase(); Result.ERASED } catch (_: Exception) {
+                if (persisted) Result.BLOCKED_NOT_ERASED else Result.NOT_DURABLE
+            }
         }
     }
 

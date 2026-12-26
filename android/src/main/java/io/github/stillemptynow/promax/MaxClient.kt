@@ -55,23 +55,18 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         private set
     private var recovery:Job? = null
     private val vault = Vault(app, "session")
-    private val resumeBarrier by lazy {
-        SessionResumeBarrier(app.noBackupFilesDir.toPath().resolve("max-session.resume-denied"))
+    private val sessions by lazy {
+        AccountSessions(vault::read, vault::save,
+            { slot -> SessionResumeBarrier(app.noBackupFilesDir.toPath().resolve("max-$slot.resume-denied")) },
+            { slot, create -> vaultKey("ProMax.Account.v1.$slot", create) })
     }
-    private val logoutGate = SessionLogoutGate(
-        isBlocked = { resumeBarrier.blocked() }, block = { resumeBarrier.block() },
-        unblock = { resumeBarrier.unblock() },
-        read = { JSONObject(vault.read()).opt("token") as? String },
-        writeVerified = {
-            vault.save(fields("token" to it).toString())
-            check(JSONObject(vault.read()).opt("token") == it)
-        },
-        erase = {
-            // Positive receipt: Vault.read() may return "{}" when no base file is visible.
-            vault.save(fields("signedOut" to true).toString())
-            val receipt = JSONObject(vault.read())
-            check(receipt.optBoolean("signedOut",false) && !receipt.has("token"))
-        })
+    var choices by mutableStateOf<List<AccountSessions.Choice>>(emptyList())
+        private set
+    private var selected: AccountSessions.Choice? = null
+    private var verifiedGeneration: Int? = null
+    var removalPending by mutableStateOf(false)
+        private set
+    val liveAccounts get() = offlineUi == null
     private val prefs = app.getSharedPreferences("max",0)
     private var challenge = ""
     private val http = OkHttpClient.Builder().connectTimeout(15,TimeUnit.SECONDS)
@@ -104,7 +99,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         private set
     private val pending = mutableMapOf<Int,Pair<Int,CompletableDeferred<JSONObject>>>()
     private val notifications = app.getSystemService(NotificationManager::class.java)
-    var alerts by mutableStateOf(prefs.getBoolean("alerts",false))
+    var alerts by mutableStateOf(false)
         private set
 
     fun changeAlerts(enabled:Boolean) {
@@ -119,7 +114,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
             app.stopService(service)
             notifications.cancelAll()
         }
-        prefs.edit().putBoolean("alerts",enabled).apply()
+        if (self > 0) prefs.edit().putBoolean("alerts.$self",enabled).apply()
         alerts = enabled
     }
 
@@ -140,12 +135,16 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
             calls = snapshot.calls
         } else {
             notifications.createNotificationChannel(NotificationChannel("max-events","События MAX",NotificationManager.IMPORTANCE_HIGH))
-            authenticate("")
+            busy = true
+            viewModelScope.launch {
+                try { loadChoices() } finally { busy = false }
+            }
         }
     }
 
     private fun close() {
         generation++
+        verifiedGeneration = null
         folders?.close()
         folders = null
         callsLoad = callsLoad.reset()
@@ -153,8 +152,9 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         antiRead = true
         socket?.cancel()
         socket = null
-        pending.values.forEach { it.second.completeExceptionally(IllegalStateException()) }
+        val abandoned = pending.values.toList()
         pending.clear()
+        abandoned.forEach { it.second.completeExceptionally(IllegalStateException()) }
         fetching.clear()
     }
 
@@ -248,8 +248,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         request(6,fields("deviceId" to device,"userAgent" to profile))
     }
 
-    fun clear() {
-        if (busy) return
+    private fun hideAccount() {
         close()
         // Never allow a storage failure to keep the previous account on screen.
         stage = Stage.PHONE; self = 0; openRoom = null; challenge = ""
@@ -259,38 +258,80 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         if (offlineUi != null) return // Isolated fixture: no disk, service or notifications.
         alerts = false
         runCatching { changeAlerts(false) }
+        selected = null
+        choices = emptyList()
+    }
+
+    var registryUnavailable by mutableStateOf(false)
+        private set
+
+    private suspend fun loadChoices() {
+        registryUnavailable = false
+        try { choices = withContext(Dispatchers.IO) { sessions.choices() } }
+        catch (_: Exception) { registryUnavailable = true }
+    }
+
+    fun chooseAccount() {
+        if (busy || offlineUi != null || removalPending) return
+        hideAccount()
+        busy = true
+        viewModelScope.launch {
+            try { loadChoices() } finally { busy = false }
+        }
+    }
+
+    fun clear(choice: AccountSessions.Choice? = null) {
+        if (busy) return
+        if (choice != null && (stage != Stage.PHONE || choice !in choices || selected != null)) return
+        val target = selected ?: choice
+        hideAccount()
+        if (offlineUi != null) return
+        if (target == null) { chooseAccount(); return }
+        selected = target
+        removalPending = true
         busy = true
         viewModelScope.launch {
             try {
-                when (withContext(Dispatchers.IO) { logoutGate.forget() }) {
-                    SessionLogoutGate.Result.ERASED -> Unit
+                val result = try { withContext(Dispatchers.IO) { sessions.forget(target) } }
+                    catch (_: Exception) { SessionLogoutGate.Result.NOT_DURABLE }
+                when (result) {
+                    SessionLogoutGate.Result.ERASED -> {
+                        removalPending = false
+                        selected = null
+                        loadChoices()
+                    }
                     SessionLogoutGate.Result.BLOCKED_NOT_ERASED -> {
                         stage = Stage.OFFLINE
-                        issue = "Чаты скрыты, автовход отключён. Ключ не удалён. Повтори «Удалить сессию»."
+                        issue = "Запись заблокирована, но не удалена. Повтори удаление."
                     }
                     SessionLogoutGate.Result.NOT_DURABLE -> {
                         stage = Stage.OFFLINE
-                        issue = "Чаты скрыты только до перезапуска: не удалось отключить автовход и стереть ключ. Не закрывай приложение, повтори «Удалить сессию»."
+                        issue = "Не удалось заблокировать или удалить сессию. После перезапуска она может быть доступна. Повтори удаление."
                     }
                 }
             } finally { busy = false }
         }
     }
 
-    fun authenticate(value:String) {
-        if (offlineUi != null || busy) return
+    fun authenticate(value:String, choice: AccountSessions.Choice? = null) {
+        if (offlineUi != null || busy || removalPending || registryUnavailable) return
+        if (choice != null) {
+            if (stage != Stage.PHONE || choice !in choices || self != 0L) return
+            selected = choice
+        }
         busy = true
         issue = null
         viewModelScope.launch {
             try {
                 when (stage) {
                     Stage.PHONE,Stage.OFFLINE,Stage.READY -> {
-                        val saved = withContext(Dispatchers.IO) { logoutGate.candidate().orEmpty() }
-                        if (saved.isBlank() && value.isBlank()) { stage = Stage.PHONE; return@launch }
+                        val target = selected
+                        if (target == null && value.isBlank()) { chooseAfterFailure(); return@launch }
                         val phone = value.filter { it in '0'..'9' }
-                        if (saved.isBlank() && phone.length !in 7..15) { issue = "Проверьте номер с кодом страны."; return@launch }
+                        if (target == null && phone.length !in 7..15) { issue = "Проверьте номер с кодом страны."; return@launch }
+                        val login = withContext(Dispatchers.IO) { sessions.begin(target) }
                         connect()
-                        if (saved.isNotBlank()) login(saved, fresh = false)
+                        if (login.token != null) login(login.token, login)
                         else {
                             challenge = request(17,fields("phone" to "+$phone","type" to "START_AUTH","language" to "ru")).getString("token")
                             check(challenge.isNotEmpty())
@@ -306,32 +347,49 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
                             stage = Stage.PASSWORD
                         } else {
                             challenge = ""
-                            login(response.getJSONObject("tokenAttrs").getJSONObject("LOGIN").getString("token"), fresh = true)
+                            val fresh = response.getJSONObject("tokenAttrs").getJSONObject("LOGIN").opt("token") as String
+                            check(fresh.isNotBlank())
+                            val current = generation
+                            val attempt = withContext(Dispatchers.IO) { sessions.begin(null) }
+                            check(current == generation)
+                            login(fresh, attempt)
                         }
                     }
                     Stage.SYNC -> Unit
                 }
             } catch (_:Exception) {
-                if (stage == Stage.SYNC || stage == Stage.READY) stage = Stage.OFFLINE
+                if ((stage != Stage.CODE && stage != Stage.PASSWORD) || challenge.isBlank()) {
+                    if (self == 0L) chooseAfterFailure()
+                    else { close(); stage = Stage.OFFLINE }
+                }
                 issue = if (stage == Stage.CODE || stage == Stage.PASSWORD) "Не удалось подтвердить вход. Проверьте данные." else "Ошибка подключения или синхронизации MAX."
             } finally { busy = false; if (stage == Stage.OFFLINE) scheduleRetry() }
         }
     }
 
-    private suspend fun login(token:String, fresh:Boolean) {
+    private suspend fun chooseAfterFailure() {
+        hideAccount()
+        loadChoices()
+    }
+
+    private suspend fun login(token:String, attempt:AccountSessions.Login) {
         stage = Stage.SYNC
         val current = generation
         val response = request(19,fields("token" to token,"interactive" to true,"chatsSync" to -1,"contactsSync" to -1,"presenceSync" to -1))
-        check(current == generation && !response.hasWireError())
-        val verifiedOwner = checkNotNull(response.getJSONObject("profile").getJSONObject("contact").wireLong("id"))
-        check(verifiedOwner > 0L)
-        val updated = (response.opt("token") as? String)?.takeIf { it.isNotBlank() } ?: token
-        withContext(Dispatchers.IO) { logoutGate.acceptVerified(updated,fresh) }
+        val active = self
+        val saved = withContext(Dispatchers.IO) {
+            sessions.acceptLogin(attempt, response, token, active) { generation == current }
+        }
         check(generation == current)
+        val verifiedOwner = checkNotNull(saved.owner)
         if (self != verifiedOwner) {
             openRoom = null; calls = emptyList(); callsLoad = callsLoad.reset(); callError = false; incoming = false
         }
+        selected = saved
+        choices = emptyList()
+        verifiedGeneration = current
         self = verifiedOwner
+        alerts = runCatching { prefs.getBoolean("alerts.$verifiedOwner",false) }.getOrDefault(false)
         antiRead = receiptSettingsFailures.contains(verifiedOwner) ||
             runCatching { prefs.getBoolean("antiRead.$verifiedOwner", false) }.getOrDefault(true)
         names = emptyMap(); rooms = emptyMap(); history.clear(); exhausted.clear()
@@ -610,11 +668,11 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
             }
             merge(id,listOf(item))
             true
-        } catch (_:Exception) { issue = "Отправка не подтверждена. Проверьте историю перед повтором."; false }
+        } catch (_:Exception) { if (generation == current) issue = "Отправка не подтверждена. Проверьте историю перед повтором."; false }
     }
 
     private fun event(frame:MaxFrame) {
-        if (stage != Stage.READY && stage != Stage.SYNC) return
+        if (generation != verifiedGeneration || (stage != Stage.READY && stage != Stage.SYNC)) return
         val f = frame.fields
         when(frame.op) {
             130 -> rooms = rooms.withPeerMark(self, generation, frame)

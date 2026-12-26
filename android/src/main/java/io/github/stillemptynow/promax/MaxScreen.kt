@@ -52,17 +52,19 @@ import java.util.Date
     var lookupContact by remember(client.self) { mutableStateOf<Long?>(null) }
     var menu by remember { mutableStateOf(false) }
     var forget by remember { mutableStateOf(false) }
-    val requestAlerts = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { client.changeAlerts(it) }
+    var removal by remember { mutableStateOf<AccountSessions.Choice?>(null) }
+    val alertOwner = client.self
+    val requestAlerts = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (client.self == alertOwner && alertOwner > 0) client.changeAlerts(it) }
     if (client.issue != null || client.incoming) {
         fun dismiss() { if (client.issue != null) client.issue = null else client.incoming = false }
         AlertDialog(onDismissRequest = { dismiss() },title = { Text("ProMax") },
             text = { Text(client.issue ?: "Входящий звонок. Для ответа откройте приложение MAX.") },
             confirmButton = { TextButton(onClick = { dismiss() }) { Text("Закрыть") } })
     }
-    if (forget) AlertDialog(onDismissRequest = { forget = false },title = { Text("Удалить локальную сессию?") },
-        text = { Text("Для отзыва доступа завершите сеанс в разделе устройств MAX.") },
-        confirmButton = { TextButton(onClick = { forget = false; client.clear(); lookup = ""; value = "" }) { Text("Удалить") } },
-        dismissButton = { TextButton(onClick = { forget = false }) { Text("Отмена") } })
+    if (forget) AlertDialog(onDismissRequest = { forget = false; removal = null },title = { Text("Удалить локальную сессию?") },
+        text = { Text((removal?.owner?.let { "MAX · ID $it. " } ?: "") + "Для отзыва доступа завершите сеанс в разделе устройств MAX.") },
+        confirmButton = { TextButton(onClick = { forget = false; client.clear(removal); removal = null; lookup = ""; value = "" }) { Text("Удалить") } },
+        dismissButton = { TextButton(onClick = { forget = false; removal = null }) { Text("Отмена") } })
     lookupContact?.let { id ->
         ContactProfileDialog(client,id,client.names[id],{ lookupContact = null },{ chat ->
             lookupContact = null; client.openRoom = chat
@@ -79,6 +81,8 @@ import java.util.Date
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert,"Меню") }
             DropdownMenu(expanded = menu,onDismissRequest = { menu = false }) {
+                if (client.liveAccounts) DropdownMenuItem(text = { Text("Сменить или добавить аккаунт") },
+                    enabled = !client.busy, onClick = { menu = false; client.chooseAccount() })
                 if (folders != null) DropdownMenuItem(text = { Text("Папки и архив") }, onClick = {
                     menu = false
                     client.issue = "Удерживайте чат для выбора нескольких. Архив хранится только на этом устройстве. Папки MAX доступны для просмотра. Изменение отключено до проверки прав и подтверждения сервера."
@@ -101,15 +105,34 @@ import java.util.Date
             if (client.busy) {
                 CircularProgressIndicator()
                 Text(if (client.stage==Stage.SYNC) "Загрузка чатов…" else "Подключение…")
+            } else if (client.registryUnavailable) {
+                Text("Не удалось открыть хранилище аккаунтов")
+                Button(onClick={client.chooseAccount()}) { Text("Повторить") }
+            } else if (client.removalPending) {
+                Text("Удаление сессии не завершено")
+                Button(onClick={client.clear()}) { Text("Повторить удаление") }
             } else if (client.stage==Stage.OFFLINE) {
                 Text("Нет подключения",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
                 Text("Проверьте интернет и повторите подключение к MAX.",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Button(onClick={client.authenticate("")},modifier=Modifier.fillMaxWidth()) { Text("Повторить подключение") }
+                if (client.liveAccounts && client.self > 0) TextButton(onClick={client.chooseAccount()}) { Text("Сменить или добавить аккаунт") }
                 TextButton(onClick={forget=true}) { Text("Удалить сессию") }
             } else {
                 val phone = client.stage==Stage.PHONE
                 val pass = client.stage==Stage.PASSWORD
                 Text(if (phone) "Вход в MAX" else if (pass) "Пароль второго фактора" else "Код подтверждения",fontSize = 22.sp,fontWeight = FontWeight.Bold)
+                if (phone && client.choices.isNotEmpty()) {
+                    client.choices.forEach { choice ->
+                        Button(onClick={ value = ""; client.authenticate("", choice) }, modifier=Modifier.fillMaxWidth()) {
+                            Text(choice.owner?.let { "Войти в MAX · ID $it" } ?: "Продолжить прежнюю сессию")
+                        }
+                        TextButton(onClick={ removal = choice; forget = true }) {
+                            Text(choice.owner?.let { "Удалить сессию ID $it" } ?: "Удалить прежнюю сессию")
+                        }
+                    }
+                    if (client.choices.any { it.owner == null }) return@Column
+                    Text("Добавить другой аккаунт")
+                }
                 OutlinedTextField(value,{ value = it },Modifier.fillMaxWidth(),singleLine = true,
                     shape = RoundedCornerShape(14.dp),placeholder = { Text(if (phone) "+7 000 000-00-00" else if (pass) "Пароль" else "Код") },
                     keyboardOptions = KeyboardOptions(keyboardType = if (phone) KeyboardType.Phone else if (pass) KeyboardType.Password else KeyboardType.NumberPassword),
@@ -134,7 +157,7 @@ import java.util.Date
                     confirmButton = { TextButton(onClick = { warning = false; client.authenticate(value); value = "" }) { Text("Запросить код") } },
                     dismissButton = { TextButton(onClick = { warning = false }) { Text("Отмена") } })
                 Button(enabled = if (phone) value.count { it in '0'..'9' } in 7..15 else value.isNotBlank(),onClick = { if (phone) warning = true else { client.authenticate(value); value = "" } }, modifier = Modifier.fillMaxWidth()) { Text(if (phone) "Получить код" else "Продолжить") }
-                if (!phone) TextButton(onClick = { client.clear() }) { Text("Начать заново") }
+                if (!phone) TextButton(onClick = { client.chooseAccount() }) { Text("Начать заново") }
                 Text("Экспериментальный клиент. Данные входа отправляются напрямую в MAX. Сессия зашифрована на этом устройстве.",color = Color.LightGray,fontSize = 13.sp)
             }
         }
@@ -250,6 +273,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
     }
     LaunchedEffect(draftKey) {
         try { draft = client.localText(draftKey) ?: ""; restored = true }
+        catch (e:kotlinx.coroutines.CancellationException) { throw e }
         catch (_:Exception) { client.issue = "Не удалось восстановить черновик." }
     }
     LaunchedEffect(draft,restored) {
