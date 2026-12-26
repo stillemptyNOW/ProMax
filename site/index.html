@@ -1,34 +1,152 @@
 <!doctype html>
-<html lang="ru"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ProMax — бета для iPhone и Android</title>
-<meta name="description" content="ProMax 0.1.0 Beta. Локальные чаты, истории и голосовая студия на SwiftUI.">
-<meta name="theme-color" content="#000000">
-<meta property="og:title" content="ProMax · 0.1.0 Beta">
-<meta property="og:image" content="https://proma-x.xyz/site/fox-1024.png">
-<link rel="icon" href="/site/fox.png"><link rel="apple-touch-icon" href="/site/fox.png">
-<link rel="stylesheet" href="/site/fox.css">
-</head><body>
-<header><a href="/" class="brand"><img src="/site/fox.png" width="38" height="38" alt="">ProMax</a><nav><a href="#icons">Иконки</a><a href="#faq">Вопросы</a><a href="/push">Web Push ↗</a></nav></header>
-<main><section class="hero">
-<div><small>iPhone + Android　 /　 0.1.0 Beta</small><h1>ProMax</h1>
-<p>Личные записи в формате чата, поиск по сообщениям и контакты на вашем устройстве.</p>
-<a class="cta" href="https://github.com/stillemptyNOW/ProMax/releases/tag/v0.1.0-beta%2B1">О тестовой версии <span>↗</span></a>
-<aside>iOS 17+ · Android 8+<br>Демо без синхронизации MAX. Не устанавливайте поверх рабочего ProMax.</aside></div>
-<img class="herofox" alt="Спящая лиса ProMax" src="/site/fox-1024.png">
-</section>
-<section class="features">
-<article><small>01 / Чаты</small><h2>Сразу к нужной фразе</h2><p>Введите слово. На iPhone доступен и выбор даты. Результаты можно открыть списком или перейти прямо к записи.</p></article>
-<article><small>02 / Истории на iOS</small><h2>Фото по месяцам</h2><p>Добавляйте снимки в личный архив. Лайки и комментарии остаются на устройстве.</p></article>
-<article><small>03 / Голос на iOS</small><h2>Запись и прослушивание</h2><p>Для смены голоса понадобится ваш ключ ElevenLabs. Студия попросит подтверждение перед отправкой аудио.</p></article>
-</section>
-<section id="icons"><h2>Выберите свою лису</h2><p>На iPhone откройте «Настройки» → «Иконка приложения».</p>
-<div class="icons"><figure><img src="/site/fox.png" alt="">Классика</figure><figure><img src="/site/Winter.png" alt="">Новый год</figure><figure><img src="/site/Love.png" alt="">14 февраля</figure><figure><img src="/site/Magic.png" alt="">Хэллоуин</figure></div></section>
-<section id="faq"><h2>Вопросы о бете</h2>
-<details open><summary>Как открыть переписку MAX?</summary><p>В разделе «Чаты» выберите MAX Web. Откроется сайт web.max.ru. Локальные чаты, контакты и профиль ProMax с аккаунтом MAX пока не синхронизируются. Звонки открывают приложение «Телефон».</p></details>
-<details><summary>Что с уведомлениями?</summary><p>Нативные уведомления MAX в бете пока недоступны. <a href="/push">Web Push ↗</a> работает отдельно и требует привязки.</p></details>
-<details><summary>Какие данные собирает ProMax?</summary><p>В нативной бете нет аналитики использования. При проверке обновлений приложение обращается к GitHub. MAX Web и ElevenLabs обрабатывают данные по своим правилам.</p></details>
-<details><summary>Как установить бету?</summary><p>Для Android доступен один универсальный APK. На iPhone подпишите IPA своим сертификатом и установите через совместимый установщик. Импорт данных из старого приложения пока недоступен.</p></details>
-</section></main>
-<footer>ProMax · Независимый проект <a href="#">Наверх ↑</a></footer>
-</body></html>
+<html lang="ru" id="top">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ProMax — нативная бета для iPhone и Android</title>
+  <meta name="description" content="ProMax — экспериментальное нативное приложение для локальных записей в формате чата. Бета для iPhone и Android.">
+  <meta name="theme-color" content="#000000">
+  <meta property="og:title" content="ProMax — бета для iPhone и Android">
+  <meta property="og:description" content="Личные записи в формате чата. Экспериментальная сборка без синхронизации MAX.">
+  <meta property="og:image" content="https://proma-x.xyz/site/fox-1024.png">
+  <link rel="canonical" href="https://proma-x.xyz/">
+  <link rel="icon" href="/site/fox.png">
+  <link rel="apple-touch-icon" href="/site/fox.png">
+  <link rel="stylesheet" href="/site/fox.css">
+</head>
+<body>
+  <a class="skip" href="#content">Перейти к содержимому</a>
+  <header class="masthead wrap">
+    <a class="brand" href="/" aria-label="ProMax, главная">
+      <img src="/site/fox.png" width="36" height="36" alt="">ProMax
+    </a>
+    <nav aria-label="Главное меню">
+      <a href="#features">Возможности</a>
+      <a href="#icons">Иконки</a>
+      <a href="#faq">Вопросы</a>
+      <a href="https://github.com/stillemptyNOW/ProMax" class="nav-github">GitHub <span aria-hidden="true">↗</span></a>
+    </nav>
+  </header>
+
+  <main id="content" class="wrap">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="release-label"><span class="release-dot" aria-hidden="true"></span>0.1.0 Beta <span class="release-date">26 декабря 2026</span></p>
+        <h1 id="hero-title">ProMax</h1>
+        <h2 class="hero-subtitle">Личные записи<br class="wide-break"> в формате чата</h2>
+        <p class="hero-description">Нативный эксперимент для iPhone и Android. Держите записи, поиск и контакты на своём устройстве.</p>
+
+        <details class="download-picker" id="download">
+          <summary class="download-trigger">
+            Скачать <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" width="21" height="21"><path d="M12 5v13m-5-5 5 5 5-5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </summary>
+          <div class="download-panel">
+            <h3>Выберите операционную систему</h3>
+            <p class="panel-note">Демонстрационная бета без синхронизации MAX. Сохраните нужные данные и не устанавливайте её поверх рабочего ProMax.</p>
+            <div class="download-option">
+              <div>
+                <h4>iPhone</h4>
+                <p class="asset-meta">iOS 17+ · IPA без подписи · 4,06 МБ</p>
+                <p>Подпишите файл своим сертификатом и воспользуйтесь совместимым установщиком.</p>
+              </div>
+              <a class="asset-link" href="https://github.com/stillemptyNOW/ProMax/releases/download/v0.1.0-beta%2B1/ProMax-ios-unsigned.ipa">Скачать IPA <span aria-hidden="true">↓</span></a>
+            </div>
+            <div class="download-option">
+              <div>
+                <h4>Android</h4>
+                <p class="asset-meta">Android 8+ · APK · 7,25 МБ</p>
+                <p>Универсальная сборка подписана прежним ключом и может заменить установленную версию.</p>
+              </div>
+              <a class="asset-link" href="https://github.com/stillemptyNOW/ProMax/releases/download/v0.1.0-beta%2B1/ProMax-universal.apk">Скачать APK <span aria-hidden="true">↓</span></a>
+            </div>
+            <p class="unavailable">Готовых настольных сборок в этой бете нет.</p>
+            <a class="text-link" href="https://github.com/stillemptyNOW/ProMax/releases/tag/v0.1.0-beta%2B1">Описание выпуска и контрольные суммы <span aria-hidden="true">↗</span></a>
+          </div>
+        </details>
+
+        <div class="hero-meta">
+          <span>iOS 17+ / Android 8+</span>
+          <a class="text-link" href="https://github.com/stillemptyNOW/ProMax">Исходный код <span aria-hidden="true">↗</span></a>
+        </div>
+        <p class="caution" role="note">Демо без синхронизации MAX. Не устанавливайте поверх рабочего ProMax.</p>
+      </div>
+      <figure class="hero-art">
+        <img src="/site/fox-1024.png" width="1024" height="1024" alt="Фирменная белая лиса ProMax">
+        <figcaption><span>Фирменная лиса</span><span>iPhone / Android</span></figcaption>
+      </figure>
+    </section>
+
+    <section class="features section" id="features" aria-labelledby="features-title">
+      <div class="section-head">
+        <h2 id="features-title">Что есть в этой бете</h2>
+        <p>Приложения написаны на SwiftUI и Jetpack Compose. Это экспериментальная сборка, а не полноценный клиент MAX.</p>
+      </div>
+      <div class="feature-list">
+        <article>
+          <p class="feature-platform">iPhone и Android</p>
+          <h3>Записи и поиск</h3>
+          <p>Ведите локальные чаты и находите нужные фразы. На iPhone доступен поиск по дате.</p>
+        </article>
+        <article>
+          <p class="feature-platform">iPhone</p>
+          <h3>Фотоистории</h3>
+          <p>Добавляйте снимки в личный архив. Лайки и комментарии остаются на устройстве.</p>
+        </article>
+        <article>
+          <p class="feature-platform">iPhone</p>
+          <h3>Голосовая студия</h3>
+          <p>Записывайте и прослушивайте аудио. Для смены голоса понадобится ваш ключ ElevenLabs; отправка записи требует подтверждения.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section icon-section" id="icons" aria-labelledby="icons-title">
+      <div class="section-head">
+        <h2 id="icons-title">Своя лиса</h2>
+        <p>Четыре иконки для iPhone. Откройте «Настройки» → «Иконка приложения».</p>
+      </div>
+      <div class="icon-gallery">
+        <figure><img src="/site/fox.png" alt="" width="256" height="256" loading="lazy"><figcaption>Классика</figcaption></figure>
+        <figure><img src="/site/Winter.png" alt="" width="256" height="256" loading="lazy"><figcaption>Новый год</figcaption></figure>
+        <figure><img src="/site/Love.png" alt="" width="256" height="256" loading="lazy"><figcaption>14 февраля</figcaption></figure>
+        <figure><img src="/site/Magic.png" alt="" width="256" height="256" loading="lazy"><figcaption>Хэллоуин</figcaption></figure>
+      </div>
+    </section>
+
+    <section class="section faq" id="faq" aria-labelledby="faq-title">
+      <div class="section-head">
+        <h2 id="faq-title">Перед установкой</h2>
+        <p>Что нужно знать о текущей экспериментальной версии.</p>
+      </div>
+      <div class="faq-list">
+        <details open>
+          <summary>Как открыть переписку MAX?<span class="faq-mark" aria-hidden="true"></span></summary>
+          <p>В разделе «Чаты» выберите MAX Web. Откроется сайт web.max.ru. Локальные чаты, контакты и профиль ProMax с аккаунтом MAX пока не синхронизируются. Звонки открывают системное приложение «Телефон».</p>
+        </details>
+        <details>
+          <summary>Что с уведомлениями?<span class="faq-mark" aria-hidden="true"></span></summary>
+          <p>Нативные уведомления MAX в этой бете недоступны. <a href="/push">Web Push</a> работает отдельно и требует привязки.</p>
+        </details>
+        <details>
+          <summary>Какие данные собирает ProMax?<span class="faq-mark" aria-hidden="true"></span></summary>
+          <p>В бете нет собственной аналитики использования. При проверке обновлений приложение обращается к GitHub. MAX Web и ElevenLabs обрабатывают данные по своим правилам.</p>
+        </details>
+        <details>
+          <summary>Как установить бету?<span class="faq-mark" aria-hidden="true"></span></summary>
+          <p>Для Android выберите универсальный APK. На iPhone подпишите IPA своим сертификатом и установите через совместимый установщик. Импорт данных из старого приложения недоступен. Не устанавливайте эту демонстрационную сборку поверх рабочего ProMax.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer wrap">
+    <div><a class="footer-brand" href="/">ProMax</a><p>Независимый проект</p></div>
+    <nav aria-label="Дополнительные ссылки">
+      <a href="https://github.com/stillemptyNOW/ProMax">GitHub</a>
+      <a href="https://github.com/stillemptyNOW/ProMax/releases">Выпуски</a>
+      <a href="/push">Web Push</a>
+      <a href="#top">Наверх <span aria-hidden="true">↑</span></a>
+    </nav>
+  </footer>
+</body>
+</html>
