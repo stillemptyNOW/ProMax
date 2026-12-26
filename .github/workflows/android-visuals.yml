@@ -58,9 +58,20 @@ jobs:
             if (( rc != 0 )); then
               echo '::group::Android emulator failure diagnostics'
               timeout 10 adb devices -l | tee "$diagnostics/adb-devices.txt"
-              # Only system startup and crash logs from this fresh synthetic AVD.
-              if [[ "$(timeout 10 adb get-state 2>/dev/null)" == device ]]; then
-                timeout 15 adb logcat -d -t 800 AndroidRuntime:E ActivityTaskManager:I ActivityManager:I System.err:W '*:S' > "$diagnostics/logcat.txt" 2>&1
+              # Screen, accessible hierarchy and focused window only from this
+              # disposable synthetic AVD, without weakening any scene assertions.
+              if [[ "$(timeout 10 adb get-state 2>/dev/null)" == device ]] &&
+                 [[ "$(timeout 10 adb shell getprop ro.kernel.qemu 2>/dev/null | tr -d '\r')" == 1 ]]; then
+                timeout 15 adb exec-out screencap -p > "$diagnostics/failure-screen.png" 2>"$diagnostics/screencap-error.txt"
+                if timeout 20 adb shell uiautomator dump /data/local/tmp/promax-failure-ui.xml > "$diagnostics/uiautomator.txt" 2>&1; then
+                  timeout 10 adb exec-out cat /data/local/tmp/promax-failure-ui.xml > "$diagnostics/failure-ui.xml"
+                fi
+                timeout 15 adb shell dumpsys window | grep -E 'mCurrentFocus=|mFocusedApp=' > "$diagnostics/focus.txt"
+                timeout 15 adb shell dumpsys activity activities | grep -E 'mResumedActivity:|topResumedActivity=' > "$diagnostics/resumed-activity.txt"
+                # Filter before tailing. A crash on activity creation may be
+                # outside the most recent 800 unfiltered logcat entries.
+                timeout 15 adb logcat -b main -b system -d AndroidRuntime:E ActivityTaskManager:I ActivityManager:I System.err:W '*:S' 2>&1 | tail -n 4000 > "$diagnostics/logcat.txt"
+                timeout 15 adb logcat -b crash -d -t 1600 > "$diagnostics/crash.txt" 2>&1
               fi
               if [[ -f "$diagnostics/emulator.log" ]]; then
                 tail -n 250 "$diagnostics/emulator.log"
