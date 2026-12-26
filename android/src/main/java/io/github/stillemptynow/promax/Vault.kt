@@ -36,7 +36,7 @@ internal class Vault(context: Context) {
     private val key by lazy {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         store.getKey(alias, null) as? SecretKey ?: run {
-            check(!file.exists())
+            check(!file.baseFile.exists())
             val generator = KeyGenerator.getInstance("AES", "AndroidKeyStore")
             generator.init(KeyGenParameterSpec.Builder(alias,
                 KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -46,7 +46,7 @@ internal class Vault(context: Context) {
             generator.generateKey()
         }
     }
-    fun read() = if (!file.exists()) "{}" else Envelope.open(key, file.readFully()).decodeToString()
+    fun read() = if (!file.baseFile.exists()) "{}" else Envelope.open(key, file.readFully()).decodeToString()
     fun save(json: String) {
         val data = Envelope.seal(key, json.toByteArray())
         val stream = file.startWrite()
