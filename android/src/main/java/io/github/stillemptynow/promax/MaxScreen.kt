@@ -468,6 +468,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
         val design = client.designPreview?.takeIf { it.scene == OfflineDesignScene.MEDIA || it.scene == OfflineDesignScene.SECURITY }
         val visibleRows = (results ?: rows.filter { it.text.contains(query,true) }).filter { client.canShowMessage(room.id,it) }
         val maxBubbleWidth = minOf(maxWidth * 0.84f, 320.dp)
+        val selectionBubbleWidth = minOf(maxBubbleWidth,(maxWidth-48.dp).coerceAtLeast(0.dp))
         if (visibleRows.isEmpty() && design == null) {
             when {
                 client.fetching[room.id] == true || running -> ProMaxState(
@@ -506,7 +507,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
                         } else Spacer(Modifier.width(44.dp))
                         if (own) Spacer(Modifier.weight(1f))
                     }
-                    val width = if (selectionMode) minOf(maxBubbleWidth,(maxWidth-48.dp).coerceAtLeast(0.dp)) else maxBubbleWidth
+                    val width = if (selectionMode) selectionBubbleWidth else maxBubbleWidth
                     LineBubble(client,room.id,row,own,room.peer == null,clock,width,
                         selectionMode,selectable,{selectDelete(row)}) { reply = row }
                     if (selectionMode && !own) Spacer(Modifier.weight(1f))
