@@ -156,6 +156,23 @@ enum ContactHeroMotion {
         return y
     }
 
+    // Reserve both native screen edges for navigation (including RTL).
+    // Only the custom observer is excluded; native scrolling still works.
+    static func permitsObserverTouch(_ point:CGPoint,windowBounds:CGRect) -> Bool {
+        guard point.x.isFinite,point.y.isFinite,windowBounds.contains(point) else { return false }
+        let edge: CGFloat = 24
+        return point.x >= windowBounds.minX+edge && point.x <= windowBounds.maxX-edge
+    }
+
+    // Reject horizontal recognizers before UIKit begins them, rather than
+    // merely suppressing the eventual cover action. At this point UIKit may
+    // provide zero translation; only then use its initial velocity.
+    static func permitsNativePanStart(translation:CGSize,velocity:CGSize) -> Bool {
+        guard translation.width.isFinite,translation.height.isFinite else { return false }
+        let direction = translation == .zero ? velocity : translation
+        return verticalCoverDrag(direction) != 0
+    }
+
     static func expansion(expanded:Bool,drag:CGFloat,pull:CGFloat,instant:Bool) -> CGFloat {
         if instant { return expanded ? 1 : 0 }
         let direct = clamp(abs(drag)/150)
@@ -235,11 +252,14 @@ private struct ContactProfileTouchObserver: UIViewRepresentable {
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var observer: ContactProfileTouchObserver
         weak var scroll: UIScrollView?
+        private weak var panTouch: UITouch?
         private var panAdmission: ContactHeroMotion.DragAdmission?
         private var progress: ContactHeroMotion.PanProgress?
         private lazy var pan: UIPanGestureRecognizer = {
             let r = UIPanGestureRecognizer(target:self,action:#selector(handlePan(_:)))
             r.maximumNumberOfTouches = 1
+            r.delaysTouchesBegan = false
+            r.delaysTouchesEnded = false
             r.cancelsTouchesInView = false
             r.delegate = self
             return r
@@ -274,19 +294,46 @@ private struct ContactProfileTouchObserver: UIViewRepresentable {
             if progress != nil { observer.panCancelled() }
             progress = nil
             panAdmission = nil
+            panTouch = nil
             scroll = nil
         }
 
         func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldReceive touch:UITouch) -> Bool {
             guard let window = scroll?.window else { return false }
-            let admission = observer.admit(touch.location(in:window))
-            if gestureRecognizer === tap { return admission.lane == .avatar }
+            let point = touch.location(in:window)
+            guard ContactHeroMotion.permitsObserverTouch(point,windowBounds:window.bounds) else { return false }
+            if gestureRecognizer === tap { return observer.admit(point).lane == .avatar }
             guard gestureRecognizer === pan else { return false }
+            // A second finger can arrive while UIPanGestureRecognizer is
+            // still .possible. Never replace the first touch-down's admission.
+            if let first = panTouch {
+                switch first.phase {
+                case .began,.moved,.stationary:
+                    return first === touch && panAdmission != nil
+                default: break
+                }
+            }
             // Native touch-down precedes scroll movement and interactive cover
             // layout. Preserve that admission even when the cover frame moves.
-            guard progress == nil,admission.lane != .ignored else { return false }
+            guard progress == nil else { return false }
+            let admission = observer.admit(point)
+            guard admission.lane != .ignored else { return false }
+            panTouch = touch
             panAdmission = admission
             return true
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer:UIGestureRecognizer) -> Bool {
+            guard gestureRecognizer === pan else { return true }
+            guard let window = scroll?.window,panAdmission != nil else { clearPan(); return false }
+            let translation = pan.translation(in:window)
+            let velocity = pan.velocity(in:window)
+            let eligible = ContactHeroMotion.permitsNativePanStart(
+                translation:CGSize(width:translation.x,height:translation.y),
+                velocity:CGSize(width:velocity.x,height:velocity.y))
+            // Failure in .possible may not deliver a target-action callback.
+            if !eligible { clearPan() }
+            return eligible
         }
 
         func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,
@@ -312,6 +359,7 @@ private struct ContactProfileTouchObserver: UIViewRepresentable {
                 // Clear state before callback; it can rebuild the SwiftUI view.
                 progress = nil
                 panAdmission = nil
+                panTouch = nil
                 let velocity = sender.velocity(in:window)
                 let predicted = CGSize(width:translation.width+velocity.x*0.12,
                                        height:translation.height+velocity.y*0.12)
@@ -326,6 +374,7 @@ private struct ContactProfileTouchObserver: UIViewRepresentable {
             let hadProgress = progress != nil
             progress = nil
             panAdmission = nil
+            panTouch = nil
             if hadProgress { observer.panCancelled() }
         }
 

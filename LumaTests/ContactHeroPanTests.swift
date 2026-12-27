@@ -16,6 +16,29 @@ final class ContactHeroPanTests: XCTestCase {
         return try XCTUnwrap(tracker.finish(start:start,translation:try XCTUnwrap(offsets.last)))
     }
 
+    func testNativeRecognizerRejectsNavigationEdgesAndHorizontalStarts() {
+        let bounds = CGRect(x:0,y:0,width:402,height:874)
+        for x in [CGFloat(0),12,23,379,390,401] {
+            XCTAssertFalse(ContactHeroMotion.permitsObserverTouch(CGPoint(x:x,y:180),windowBounds:bounds))
+        }
+        for x in [CGFloat(24),201,378] {
+            XCTAssertTrue(ContactHeroMotion.permitsObserverTouch(CGPoint(x:x,y:180),windowBounds:bounds))
+        }
+        XCTAssertFalse(ContactHeroMotion.permitsObserverTouch(CGPoint(x:201,y:-1),windowBounds:bounds))
+        XCTAssertFalse(ContactHeroMotion.permitsObserverTouch(CGPoint(x:CGFloat.nan,y:180),windowBounds:bounds))
+        func accepts(_ translation:CGSize,_ velocity:CGSize = .zero) -> Bool {
+            ContactHeroMotion.permitsNativePanStart(translation:translation,velocity:velocity)
+        }
+        XCTAssertFalse(accepts(CGSize(width:8,height:1),CGSize(width:0,height:500)))
+        XCTAssertFalse(accepts(CGSize(width:8,height:8)))
+        XCTAssertFalse(accepts(.zero,CGSize(width:500,height:0)))
+        XCTAssertFalse(accepts(.zero,.zero))
+        XCTAssertFalse(accepts(CGSize(width:CGFloat.nan,height:-20)))
+        XCTAssertTrue(accepts(CGSize(width:1,height:-8)))
+        XCTAssertTrue(accepts(CGSize(width:1,height:8)))
+        XCTAssertTrue(accepts(.zero,CGSize(width:0,height:-500)))
+    }
+
     func testNativeRecognizerSamplesUseTouchDownAdmissionAndFreshProgress() {
         // The UIKit adapter captures hit admission before the native pan or
         // interactive artwork moves; no SwiftUI GestureState lifecycle is used.
