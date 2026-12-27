@@ -1,0 +1,139 @@
+import XCTest
+@testable import ProMax
+
+final class NativeQuickRepliesTests: XCTestCase {
+    @MainActor private func context(_ owner: Int = 1, generation: Int = 1) throws
+        -> (NativeDraftSendLedger, NativeQuickReplyRoute) {
+        var ledger = NativeDraftSendLedger()
+        ledger.ready(account: owner, generation: generation)
+        let room = try XCTUnwrap(ledger.open(chat: 7, restored: ""))
+        return (ledger, NativeQuickReplyRoute(room: room))
+    }
+
+    @MainActor func testCRUDRoundTripAndIsolation() async throws {
+        var storage: [String: String] = [:]
+        let store = NativeQuickReplyStore(read: { storage[$0] }, write: { storage[$0] = $1 })
+        let (ledger, route) = try context()
+        let current = { NativeQuickReplyRoute.allowed(route.room, ledger: ledger) }
+        let empty = try store.load(route, allowed: current)
+        let first = try NativeQuickReply.make(title: "  Обед  ", text: "Скоро буду 👋")
+        let added = try store.change(.save(first, new: true), expected: empty, route: route, allowed: current)
+        XCTAssertEqual(first.title, "Обед")
+        XCTAssertEqual(try store.load(route, allowed: current), added)
+        XCTAssertEqual(try store.selected(first, expected: added, route: route, allowed: current), first.text)
+        let changed = try NativeQuickReply.make(id: first.id, title: "Звонок", text: "Перезвоню\nпозже")
+        let edited = try store.change(.save(changed, new: false), expected: added, route: route, allowed: current)
+        XCTAssertEqual(edited.items, [changed])
+        let (otherLedger, other) = try context(2)
+        let allowedOther = { NativeQuickReplyRoute.allowed(other.room, ledger: otherLedger) }
+        XCTAssertEqual(try store.load(other, allowed: allowedOther).items, [])
+        XCTAssertThrowsError(try store.change(.remove(first.id), expected: edited, route: other, allowed: allowedOther))
+        let deleted = try store.change(.remove(first.id), expected: edited, route: route, allowed: current)
+        XCTAssertTrue(deleted.items.isEmpty)
+        XCTAssertEqual(try store.load(route, allowed: current), empty)
+        XCTAssertEqual(storage.keys.sorted(), ["quick-replies.v1.account.1"])
+    }
+
+    @MainActor func testPendingOrStaleGenerationRejectsInsertAndStorageAccess() async throws {
+        var reads = 0, writes = 0
+        let store = NativeQuickReplyStore(read: { _ in reads += 1; return nil }, write: { _,_ in writes += 1 })
+        var (ledger, route) = try context()
+        let current = { NativeQuickReplyRoute.allowed(route.room, ledger: ledger) }
+        let empty = try store.load(route, allowed: current)
+        let reply = try NativeQuickReply.make(title: "Ready", text: "reply")
+        ledger.edit("existing", in: route.room)
+        let attempt = try XCTUnwrap(ledger.claim(route.room))
+        XCTAssertFalse(current())
+        XCTAssertThrowsError(try store.load(route, allowed: current))
+        XCTAssertThrowsError(try store.change(.save(reply, new: true), expected: empty, route: route, allowed: current))
+        XCTAssertTrue(ledger.beginTransmission(attempt))
+        ledger.notConfirmed(attempt)
+        XCTAssertFalse(current())
+        ledger.disconnected(generation: 1)
+        ledger.ready(account: 2, generation: 2)
+        _ = ledger.open(chat: 7, restored: "other")
+        XCTAssertFalse(current())
+        ledger.ready(account: 1, generation: 3)
+        _ = ledger.open(chat: 7, restored: "returned")
+        XCTAssertFalse(current())
+        XCTAssertThrowsError(try store.selected(reply, expected: empty, route: route, allowed: current))
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(writes, 0)
+    }
+
+    @MainActor func testCorruptionWriteFailureAndConcurrentMutationDoNotOverwrite() async throws {
+        var storage: String?
+        var failWrite = false
+        let store = NativeQuickReplyStore(read: { _ in storage }, write: {
+            if failWrite { throw NativeQuickReplyError.unavailable }
+            storage = $1
+        })
+        let (_, route) = try context()
+        let blank = try store.load(route, allowed: { true })
+        let item = try NativeQuickReply.make(title: "Reply", text: "Hello")
+        let saved = try store.change(.save(item, new: true), expected: blank, route: route, allowed: { true })
+        let prior = storage
+        XCTAssertThrowsError(try store.change(.save(item, new: true), expected: blank, route: route, allowed: { true }))
+        XCTAssertThrowsError(try store.selected(item, expected: blank, route: route, allowed: { true }))
+        XCTAssertEqual(storage, prior)
+        failWrite = true
+        XCTAssertThrowsError(try store.change(.remove(item.id), expected: saved, route: route, allowed: { true }))
+        XCTAssertEqual(storage, prior)
+        failWrite = false
+        for corrupt in ["{bad", "{\"version\":1,\"owner\":2,\"items\":[]}", String(repeating: "x",count:NativeQuickReplyStore.maxStoredBytes + 1)] {
+            storage = corrupt
+            XCTAssertThrowsError(try store.load(route, allowed: { true }))
+            XCTAssertThrowsError(try store.change(.save(item, new: true), expected: blank, route: route, allowed: { true }))
+            XCTAssertEqual(storage, corrupt)
+        }
+    }
+
+    @MainActor func testRevocationDuringReadCannotExposeOrOverwriteTemplates() async throws {
+        var valid = true
+        var writes = 0
+        let store = NativeQuickReplyStore(read: { _ in valid = false; return nil }, write: { _,_ in writes += 1 })
+        let (_, route) = try context()
+        let current = { valid }
+        let empty = NativeQuickReplySnapshot(version: 1, owner: route.room.account, items: [])
+        let item = try NativeQuickReply.make(title: "Private", text: "example")
+        XCTAssertThrowsError(try store.load(route, allowed: current))
+        valid = true
+        XCTAssertThrowsError(try store.change(.save(item,new:true),expected:empty,route:route,allowed:current))
+        XCTAssertEqual(writes, 0)
+    }
+
+    @MainActor func testValidationAndCapacity() async throws {
+        XCTAssertThrowsError(try NativeQuickReply.make(title: " ", text: "test"))
+        XCTAssertThrowsError(try NativeQuickReply.make(title: "multi\nline", text: "test"))
+        XCTAssertThrowsError(try NativeQuickReply.make(title: "valid", text: "\n "))
+        XCTAssertThrowsError(try NativeQuickReply.make(title: "valid", text: String(repeating: "👋",count:513)))
+        XCTAssertNoThrow(try NativeQuickReply.make(title: "valid", text: String(repeating: "👋",count:512)))
+        var saved: String?
+        let store = NativeQuickReplyStore(read: { _ in saved }, write: { saved = $1 })
+        let (_, route) = try context()
+        var value = try store.load(route, allowed: { true })
+        for i in 0..<NativeQuickReplyStore.maxItems {
+            let item = try NativeQuickReply.make(title: "Item \(i)", text: "Body")
+            value = try store.change(.save(item,new:true), expected:value,route:route,allowed:{ true })
+        }
+        let item = try NativeQuickReply.make(title: "Extra", text: "extra")
+        XCTAssertThrowsError(try store.change(.save(item,new:true),expected:value,route:route,allowed:{ true }))
+        XCTAssertEqual(try store.load(route, allowed: { true }), value)
+    }
+
+    @MainActor func testInsertKeepsDraftAndRemainsEditingUntilExplicitClaim() async throws {
+        var (ledger, route) = try context()
+        ledger.edit("Текущий черновик🙂", in: route.room)
+        let original = try XCTUnwrap(ledger.text(in: route.room))
+        let combined = NativeQuickReplyStore.appended("Шаблон\nстрока 2", to: original)
+        XCTAssertEqual(combined, original + "\nШаблон\nстрока 2")
+        XCTAssertEqual(NativeQuickReplyStore.appended("reply", to: ""), "reply")
+        XCTAssertEqual(NativeQuickReplyStore.appended("reply", to: "a\n"), "a\nreply")
+        XCTAssertTrue(ledger.edit(combined, in: route.room))
+        XCTAssertEqual(ledger.status(in: route.room), .editing)
+        ledger.edit(combined + "!", in: route.room)
+        XCTAssertEqual(ledger.status(in: route.room), .editing)
+        let attempt = try XCTUnwrap(ledger.claim(route.room))
+        XCTAssertEqual(attempt.text, combined + "!")
+    }
+}

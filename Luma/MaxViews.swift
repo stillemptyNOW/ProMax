@@ -236,6 +236,39 @@ struct MaxConversation: View {
     @State private var retryConfirmation: NativeDraftSendLedger.Attempt?
     @State private var releasingWarning = false
     @State private var visible = false
+    @State private var quickRepliesRoute: NativeQuickReplyRoute?
+    @State private var previewQuickReplies: [String: String] = [:]
+
+    private var currentQuickReplyRoom: NativeDraftSendLedger.Room? {
+        guard visible, scenePhase == .active, session.stage == .ready,
+              session.callInbox.current == nil, !recording.busy, let draftRoom,
+              session.chats[draftRoom.chat] != nil, draftRoom.chat == chat.id,
+              session.account == draftRoom.account,
+              NativeQuickReplyRoute.allowed(draftRoom, ledger: session.draftLedger) else { return nil }
+        return draftRoom
+    }
+
+    private func allowsQuickReplies(_ route: NativeQuickReplyRoute) -> Bool {
+        quickRepliesRoute == route && currentQuickReplyRoom == route.room
+    }
+
+    private var quickReplyStore: NativeQuickReplyStore {
+        NativeQuickReplyStore(read: { key in
+            if ScreenshotFixture.active { return previewQuickReplies[key] }
+            return try SessionKey.get(key)
+        }, write: { key, value in
+            if ScreenshotFixture.active { previewQuickReplies[key] = value; return }
+            try SessionKey.set(value, key)
+        })
+    }
+
+    private func insertQuickReply(_ value: String, route: NativeQuickReplyRoute) -> Bool {
+        guard allowsQuickReplies(route), let current = session.draftLedger.text(in: route.room) else { return false }
+        // Use the ordinary draft editor, not the send/claim path. The current
+        // reply, formatting, schedule, and notification options stay intact.
+        session.editDraft(NativeQuickReplyStore.appended(value, to: current), in: route.room)
+        return true
+    }
 
     private var authorizedProfileDestination: ConversationProfileDestination? {
         // The ledger's room is invalidated on socket close before the stage
@@ -437,11 +470,19 @@ struct MaxConversation: View {
         // paint an opaque OLED navigation-bar slab behind its three controls.
         .toolbarBackground(appearance == .oled ? .hidden : .automatic,for:.navigationBar)
         .sheet(isPresented:$delayedList) { DelayedList(chat:chat.id).proMaxPresentation() }
+        .sheet(item:$quickRepliesRoute) { route in
+            NativeQuickRepliesView(route: route, store: quickReplyStore,
+                allowed: { allowsQuickReplies(route) },
+                insert: { insertQuickReply($0, route: route) })
+        }
+        .onChange(of:currentQuickReplyRoom) { _, room in
+            if let route = quickRepliesRoute, route.room != room { quickRepliesRoute = nil }
+        }
         .onAppear { visible = true; refreshDraft() }
         .onChange(of:text) { _,value in
             if !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { recording.cancel() }
         }
-        .onDisappear { visible = false; recording.cancel(); cancelRemoteSearch() }
+        .onDisappear { visible = false; quickRepliesRoute = nil; recording.cancel(); cancelRemoteSearch() }
         .onChange(of:scenePhase) { _, phase in if phase != .active { recording.cancel(); cancelRemoteSearch() } }
         .onChange(of:session.account) { _,_ in
             profileDestination = nil
@@ -514,6 +555,11 @@ struct MaxConversation: View {
 
     private var options: some View {
         Menu {
+            Button("Быстрые ответы", systemImage: "text.bubble") {
+                if let room = currentQuickReplyRoom { quickRepliesRoute = NativeQuickReplyRoute(room: room) }
+            }
+            .disabled(currentQuickReplyRoom == nil)
+            .accessibilityIdentifier("composer-quick-replies")
             Button("Фото, файл или вставка", systemImage:"paperclip") {
                 if let draftRoom,
                    session.attachmentReviewAllowed(account:draftRoom.account,generation:draftRoom.generation,chat:draftRoom.chat) {
