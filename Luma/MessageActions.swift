@@ -17,51 +17,50 @@ enum OutlineBubbleGrouping {
     }
 }
 
-// One continuous outline includes the small tail instead of layering a
-// separate wedge over the border. Reserve the tail margin for grouped rows
-// too, so both sides stay aligned when tails are hidden.
-private struct OutlineBubbleShape: Shape {
+// Keep every OLED bubble on the same contour. Adjacency affects spacing
+// and whether the last bubble has a tail, never the radius of a corner.
+// Both sides are the same path reflected about the proposed bounds.
+struct OutlineBubbleShape: Shape {
     let own: Bool
-    let joinsPrevious: Bool
-    let joinsNext: Bool
+    let endsRun: Bool
+
+    static let gutter: CGFloat = 6
+    static let lineWidth: CGFloat = 0.65
 
     func path(in proposed: CGRect) -> Path {
-        let rect = proposed.insetBy(dx:0.6,dy:0.6)
-        let tailWidth: CGFloat = 6
-        let l = rect.minX + (own ? 0 : tailWidth)
-        let r = rect.maxX - (own ? tailWidth : 0)
-        let t = rect.minY, b = rect.maxY
-        let radius = max(0,min(15,min((r-l)/2,(b-t)/2)))
-        let small = min(radius,6)
-        let tl = !own && joinsPrevious ? small : radius
-        let tr = own && joinsPrevious ? small : radius
-        let bl = !own && joinsNext ? small : radius
-        let br = own && joinsNext ? small : radius
-        let tail = !joinsNext && b-t >= 30 && r-l >= 26
+        let inset = Self.lineWidth / 2 + 0.25
+        guard proposed.width > 2 * inset, proposed.height > 2 * inset else { return Path() }
+        let rect = proposed.insetBy(dx:inset,dy:inset)
+        let gutter = min(Self.gutter,rect.width / 4)
+        let right = rect.width - gutter, bottom = rect.height
+        let radius = min(14,min(right,bottom) / 2)
+        // The contour is defined once in logical outgoing coordinates.
+        // On iOS 17+ Shape mirrors for RTL, just as the row's spacers do.
+        func p(_ x:CGFloat,_ y:CGFloat) -> CGPoint {
+            CGPoint(x:own ? rect.minX + x : rect.maxX - x,y:rect.minY + y)
+        }
+
         var path = Path()
-        path.move(to:CGPoint(x:l+tl,y:t))
-        path.addLine(to:CGPoint(x:r-tr,y:t))
-        path.addQuadCurve(to:CGPoint(x:r,y:t+tr),control:CGPoint(x:r,y:t))
-        if own && tail {
-            path.addLine(to:CGPoint(x:r,y:b-14))
-            path.addQuadCurve(to:CGPoint(x:r+5,y:b-3),control:CGPoint(x:r,y:b-6))
-            path.addQuadCurve(to:CGPoint(x:r-1,y:b-2),control:CGPoint(x:r+4,y:b-1))
-            path.addQuadCurve(to:CGPoint(x:r-9,y:b),control:CGPoint(x:r-4,y:b))
+        path.move(to:p(radius,0))
+        path.addLine(to:p(right-radius,0))
+        path.addQuadCurve(to:p(right,radius),control:p(right,0))
+        path.addLine(to:p(right,bottom-radius))
+        if endsRun {
+            // Reserve the same trailing gutter on every row. The terminal
+            // tail tapers inside it even on a short one-line message.
+            path.addQuadCurve(to:p(right+gutter,bottom-radius*0.08),
+                              control:p(right,bottom-radius*0.22))
+            path.addQuadCurve(to:p(right-radius*0.25,bottom-radius*0.18),
+                              control:p(right+gutter*0.42,bottom))
+            path.addQuadCurve(to:p(right-radius,bottom),
+                              control:p(right-radius*0.53,bottom))
         } else {
-            path.addLine(to:CGPoint(x:r,y:b-br))
-            path.addQuadCurve(to:CGPoint(x:r-br,y:b),control:CGPoint(x:r,y:b))
+            path.addQuadCurve(to:p(right-radius,bottom),control:p(right,bottom))
         }
-        if !own && tail {
-            path.addLine(to:CGPoint(x:l+9,y:b))
-            path.addQuadCurve(to:CGPoint(x:l+1,y:b-2),control:CGPoint(x:l+4,y:b))
-            path.addQuadCurve(to:CGPoint(x:l-5,y:b-3),control:CGPoint(x:l-4,y:b-1))
-            path.addQuadCurve(to:CGPoint(x:l,y:b-14),control:CGPoint(x:l,y:b-6))
-        } else {
-            path.addLine(to:CGPoint(x:l+bl,y:b))
-            path.addQuadCurve(to:CGPoint(x:l,y:b-bl),control:CGPoint(x:l,y:b))
-        }
-        path.addLine(to:CGPoint(x:l,y:t+tl))
-        path.addQuadCurve(to:CGPoint(x:l+tl,y:t),control:CGPoint(x:l,y:t))
+        path.addLine(to:p(radius,bottom))
+        path.addQuadCurve(to:p(0,bottom-radius),control:p(0,bottom))
+        path.addLine(to:p(0,radius))
+        path.addQuadCurve(to:p(radius,0),control:p(0,0))
         path.closeSubpath()
         return path
     }
@@ -201,9 +200,6 @@ struct ConversationBubble: View {
         case .sent: return "Отправлено, подтверждено MAX"
         case nil: return ""
         }
-    }
-    private var receiptColor: Color {
-        receipt == .read ? Color.white : Color(white:0.76)
     }
     private var quoteTint: Color {
         guard let sender=item.quoteSender else { return Color(white:0.82) }
@@ -373,7 +369,7 @@ struct ConversationBubble: View {
     }
 
     private var outlineBubble: some View {
-        let shape = OutlineBubbleShape(own:own,joinsPrevious:joinsPrevious,joinsNext:joinsNext)
+        let shape = OutlineBubbleShape(own:own,endsRun:!joinsNext)
         return VStack(alignment:.leading,spacing:3) {
             if !own && directPeer != item.sender && !joinsPrevious, let name = session.names[item.sender] {
                 Text(name).font(.caption.bold()).foregroundStyle(quoteAccent)
@@ -404,11 +400,12 @@ struct ConversationBubble: View {
             }
         }
         .padding(.horizontal,9).padding(.vertical,5)
-        .padding(own ? .trailing : .leading,6)
+        .padding(own ? .trailing : .leading,OutlineBubbleShape.gutter)
         .foregroundStyle(Color.white)
         .background { shape.fill(ProMaxOLEDPalette.canvas) }
         .overlay {
-            shape.stroke(Color.white.opacity(own ? 0.88 : 0.80),lineWidth:0.55)
+            shape.stroke(Color.white.opacity(0.86),style:StrokeStyle(
+                lineWidth:OutlineBubbleShape.lineWidth,lineJoin:.round))
                 .allowsHitTesting(false)
         }
         .contentShape(shape)
@@ -429,7 +426,7 @@ struct ConversationBubble: View {
     private var metadataText: Text {
         let time = Text(timeString).font(.caption2).foregroundColor(Color(white:0.59))
         if let receipt {
-            return time + Text("\u{00A0}") + ReceiptCheckGlyph.text(receipt,color:receiptColor)
+            return time + Text("\u{00A0}") + ReceiptCheckGlyph.text(receipt,color:.white)
         }
         return time
     }

@@ -16,11 +16,14 @@ final class NativeSettingsNavigationTests: XCTestCase {
                       "Control not usable: \(element), frame \(element.frame)",file:file,line:line)
     }
 
-    @MainActor private func settings() -> XCUIApplication {
+    @MainActor private func settings(largeText:Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["--promax-preview","chats","--promax-preview-theme","oled",
                                "-AppleLanguages","(ru)","-AppleLocale","ru_RU"]
+        if largeText {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName","UICTContentSizeCategoryAccessibilityXL"]
+        }
         app.launch()
         let tab = app.tabBars.buttons["Настройки"]
         XCTAssertTrue(tab.waitForExistence(timeout:20))
@@ -56,6 +59,18 @@ final class NativeSettingsNavigationTests: XCTestCase {
         let date = app.descendants(matching:.any).matching(identifier:"profile-registration-date").firstMatch
         XCTAssertTrue(date.waitForExistence(timeout:12))
         XCTAssertEqual(date.value as? String,"15.06.2025")
+    }
+
+    @MainActor func testMAXAndDeviceProfileRowsExplainScopeAtAccessibilitySize() {
+        let app = settings(largeText:true)
+        let remote=app.buttons["Мой профиль"], local=app.buttons["Профиль на iPhone"]
+        waitUsable(remote); waitUsable(local)
+        XCTAssertEqual(remote.value as? String,"Аккаунт MAX")
+        XCTAssertEqual(local.value as? String,"Фото, цвет и заметки только на этом устройстве")
+        XCTAssertGreaterThanOrEqual(remote.frame.height,44)
+        XCTAssertGreaterThan(local.frame.height,48,"The two-line row must grow with the text")
+        XCTAssertLessThanOrEqual(remote.frame.maxY,local.frame.minY+1)
+        XCTAssertFalse(local.frame.intersects(app.buttons["settings-open-search"].frame))
     }
 
     @MainActor func testSearchOpensRealAppearanceRouteWithoutPermanentSearchBar() {

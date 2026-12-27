@@ -46,6 +46,10 @@ private enum SettingsItem: CaseIterable, Hashable {
         case .website: "Информация о проекте"
         }
     }
+    // The two adjacent profile routes affect different places. Explain that
+    // distinction before a tap, not only in search results.
+    var explainsScope: Bool { self == .profile || self == .deviceProfile }
+
     var keywords: String {
         switch self {
         case .profile: "ID дата регистрации MAX"
@@ -250,7 +254,8 @@ struct NativeSettingsHome: View {
     }
     private var heroGlow: Color {
         // A faint graphite wash, not an opaque, full-width colored cover.
-        scheme == .dark ? Color(red:0.12,green:0.15,blue:0.19) : Color(red:0.36,green:0.42,blue:0.50).opacity(0.16)
+        if appearance == .oled { return .black }
+        return scheme == .dark ? Color(red:0.12,green:0.15,blue:0.19) : Color(red:0.36,green:0.42,blue:0.50).opacity(0.16)
     }
     private var profileAccessibilityValue: String { "\(heroTitle) · \(heroDetail)" }
     private var ready: Bool { ownProfileScope.permits(ownProfileScope.lease,session:session) }
@@ -595,7 +600,7 @@ struct NativeSettingsHome: View {
 
     private var chevron: some View {
         Image(systemName:"chevron.right").font(.system(size:11,weight:.semibold))
-            .foregroundStyle(.tertiary).accessibilityHidden(true)
+            .foregroundStyle(.secondary).accessibilityHidden(true)
     }
 
     private func card(_ items:[SettingsItem]) -> some View {
@@ -611,24 +616,27 @@ struct NativeSettingsHome: View {
     }
 
     @ViewBuilder private func itemButton(_ item:SettingsItem,subtitle:Bool) -> some View {
-        if item == .website {
-            Link(destination:Self.websiteURL) { row(item,subtitle:subtitle) }
-                .buttonStyle(.plain).accessibilityLabel(Text(item.title))
-        } else if item == .profile {
-            let captured = ownProfileScope.lease
-            Button { openOwnProfile(captured) } label: { row(item,subtitle:subtitle) }
-                .buttonStyle(.plain)
-                .disabled(!ownProfileScope.permits(captured,session:session))
-                .accessibilityLabel(Text(item.title))
-        } else if item == .chats {
-            // Capture the exact verified account and connection on this
-            // navigation action, not the account later shown in settings.
-            NavigationLink(value:SettingsRoute.chatSettings(session.chatListConnectionScope)) { row(item,subtitle:subtitle) }
-                .buttonStyle(.plain).accessibilityLabel(Text(item.title))
-        } else {
-            NavigationLink(value:SettingsRoute.item(item)) { row(item,subtitle:subtitle) }
-                .buttonStyle(.plain).accessibilityLabel(Text(item.title))
-        }
+        let detail = subtitle || item.explainsScope ? item.detail : ""
+        Group {
+            if item == .website {
+                Link(destination:Self.websiteURL) { row(item,subtitle:subtitle) }
+                    .buttonStyle(.plain).accessibilityLabel(Text(item.title))
+            } else if item == .profile {
+                let captured = ownProfileScope.lease
+                Button { openOwnProfile(captured) } label: { row(item,subtitle:subtitle) }
+                    .buttonStyle(.plain)
+                    .disabled(!ownProfileScope.permits(captured,session:session))
+                    .accessibilityLabel(Text(item.title))
+            } else if item == .chats {
+                // Capture the exact verified account and connection on this
+                // navigation action, not the account later shown in settings.
+                NavigationLink(value:SettingsRoute.chatSettings(session.chatListConnectionScope)) { row(item,subtitle:subtitle) }
+                    .buttonStyle(.plain).accessibilityLabel(Text(item.title))
+            } else {
+                NavigationLink(value:SettingsRoute.item(item)) { row(item,subtitle:subtitle) }
+                    .buttonStyle(.plain).accessibilityLabel(Text(item.title))
+            }
+        }.accessibilityValue(Text(detail))
     }
 
     private func row(_ item: SettingsItem,subtitle:Bool) -> some View {
@@ -640,7 +648,10 @@ struct NativeSettingsHome: View {
                 .accessibilityHidden(true)
             VStack(alignment:.leading,spacing:2) {
                 Text(item.title).font(.body).foregroundStyle(.primary)
-                if subtitle { Text(item.detail).font(.caption).foregroundStyle(.secondary) }
+                if subtitle || item.explainsScope {
+                    Text(item.detail).font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal:false,vertical:true)
+                }
             }
             Spacer(minLength:2)
             if item == .updates, updates.asset != nil {
