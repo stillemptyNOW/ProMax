@@ -85,6 +85,11 @@ enum ContactHeroMotion {
         clamp(visibility) >= 0.85
     }
 
+    // Keep an actual 4pt vertical safety gutter at full expansion (the
+    // previous cover began at y117 while the safe viewport began at y120).
+    // The decorative top color bridges the gutter; it is not blank content.
+    static func topPadding(expansion:CGFloat) -> CGFloat { 8-4*clamp(expansion) }
+
     static func mix(_ a:CGFloat,_ b:CGFloat,_ progress:CGFloat) -> CGFloat {
         a + (b-a)*clamp(progress)
     }
@@ -264,7 +269,7 @@ struct MaxContactProfile: View {
                         profileHero(width:viewport.size.width)
                             // No blank top seam when the artwork reaches the
                             // full-width upper cover. Compact mode keeps air.
-                            .padding(.top,8*(1-expansion))
+                            .padding(.top,ContactHeroMotion.topPadding(expansion:expansion))
                             .padding(.bottom,8)
                             .background {
                                 GeometryReader { geometry in
@@ -327,7 +332,7 @@ struct MaxContactProfile: View {
         // their native safe bounds. At compact or pinned state it fades out.
         .background(alignment:.top) {
             if hasProfile {
-                Color.clear.frame(height:2)
+                Color.clear.frame(height:ContactHeroMotion.topPadding(expansion:1)+2)
                     .background {
                         coverTop.opacity(Double(expansion*(1-titleVisibility)))
                             .ignoresSafeArea(.container,edges:.top)

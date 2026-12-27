@@ -14,6 +14,15 @@ final class ContactHeroMotionTests: XCTestCase {
         XCTAssertEqual(ContactHeroMotion.expansion(expanded:true,drag:-900,pull:0,instant:false),0)
     }
 
+    func testExpandedCoverKeepsRealFourPointSafetyGutter() {
+        XCTAssertEqual(ContactHeroMotion.topPadding(expansion:0),8)
+        XCTAssertEqual(ContactHeroMotion.topPadding(expansion:0.5),6)
+        XCTAssertEqual(ContactHeroMotion.topPadding(expansion:1),4)
+        XCTAssertEqual(ContactHeroMotion.topPadding(expansion:5),4)
+        XCTAssertEqual(ContactHeroMotion.topPadding(expansion:-1),8)
+        XCTAssertEqual(ContactHeroMotion.topPadding(expansion:.nan),8)
+    }
+
     func testReleaseThresholdSupportsReverseGesture() {
         XCTAssertTrue(ContactHeroMotion.settle(expanded:false,drag:90,predicted:110))
         XCTAssertFalse(ContactHeroMotion.settle(expanded:false,drag:15,predicted:20))

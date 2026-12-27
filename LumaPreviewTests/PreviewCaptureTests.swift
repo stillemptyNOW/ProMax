@@ -20,6 +20,27 @@ final class PreviewCaptureTests: XCTestCase {
         XCTAssertEqual(header.label,name)
     }
 
+    @MainActor private func waitForHistoryTail(_ id:Int,on app:XCUIApplication) -> XCUIElement? {
+        let tail=element("message-\(id)",on:app)
+        if tail.waitForExistence(timeout:12) { return tail }
+        // A lazy list can initially be at a different scroll position.
+        // Make one genuine move to the bottom, not repeated empty swipes.
+        let scroll=app.scrollViews.matching(identifier:"conversation-scroll").firstMatch
+        if scroll.exists { scroll.swipeUp() }
+        if tail.waitForExistence(timeout:8) { return tail }
+        // Fixture-only diagnostics: actual accessible hierarchy, no fake
+        // screenshot/markers. Failing early avoids losing an entire result
+        // bundle to 8 blind swipes per missing card, as in #32.
+        let detail=String(app.debugDescription.prefix(16000))
+        let attachment=XCTAttachment(string:detail)
+        attachment.name="Diagnostic-MissingMessage-\(id)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        print("Synthetic conversation AX hierarchy (missing \(id)):\n\(detail)")
+        XCTFail("Actual authenticated message tail missing: message-\(id)")
+        return nil
+    }
+
     @MainActor private func capture(_ name: String,screenshot:XCUIScreenshot?=nil) {
         let attachment = XCTAttachment(screenshot:screenshot ?? XCUIScreen.main.screenshot())
         attachment.name = "Preview-" + name
@@ -136,6 +157,19 @@ final class PreviewCaptureTests: XCTestCase {
         var recentFrame=CGRect.zero
         var recentViewport=CGRect.zero
         for attempt in 0..<8 {
+            // Skip the expensive full AX viewport walk if this lazy row is
+            // not instantiated. Move a bounded distance inside the middle
+            // of the actual scroll area; the next iteration still measures
+            // every geometry, label and hit condition before capture.
+            if !bubble.exists {
+                if let candidate { return candidate.image }
+                let bounds=scroll.frame.intersection(app.frame)
+                guard !bounds.isNull,bounds.height>160 else { break }
+                let start=scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.52))
+                let step=messageID==208 ? -bounds.height*0.32 : bounds.height*0.32
+                start.press(forDuration:0.08,thenDragTo:start.withOffset(CGVector(dx:0,dy:step)))
+                continue
+            }
             let viewport = scrollViewport(scroll,on:app,composer:true)
             recentViewport=viewport
             if bubble.exists && !bubble.frame.isEmpty && viewport.height > 100 {
@@ -207,6 +241,7 @@ final class PreviewCaptureTests: XCTestCase {
         rich.tap()
         waitForConversation("Саша",on:app)
         wait(element("composer-attachments",on:app))
+        guard waitForHistoryTail(208,on:app) != nil else { return }
         let tab=app.tabBars.firstMatch
         if tab.exists { XCTAssertFalse(tab.isHittable,"Rich conversation must not overlap the native tab bar") }
         // Preserve meaningful independent captures when another card fails;
@@ -448,8 +483,12 @@ final class PreviewCaptureTests: XCTestCase {
         capture("02-ChatList")
         alice.tap()
         waitForConversation("Алиса",on:app)
-        let last = app.descendants(matching:.any).matching(identifier:"message-115").firstMatch
-        wait(last)
+        guard let last=waitForHistoryTail(115,on:app) else { return }
+        // The real bubble must still expose the actual message body, not
+        // just an invisible identifier or a row-width marker.
+        let actualText=last.label.contains("До встречи!") || last.descendants(matching:.staticText)
+            .matching(NSPredicate(format:"label CONTAINS %@","До встречи!")).firstMatch.exists
+        XCTAssertTrue(actualText,"Actual message-115 text is missing from its accessible bubble")
         let header = element("conversation-header-title",on:app)
         XCTAssertLessThan(abs(header.frame.midX-app.frame.midX),18,"Conversation title should be centered")
         XCTAssertGreaterThanOrEqual(header.frame.width,app.frame.width*0.37)
@@ -467,6 +506,10 @@ final class PreviewCaptureTests: XCTestCase {
         wait(input)
         wait(attachments)
         XCTAssertTrue(input.isHittable && attachments.isHittable)
+        let chatScroll=app.scrollViews.matching(identifier:"conversation-scroll").firstMatch
+        wait(chatScroll)
+        XCTAssertTrue(fullFrame(last,in:scrollViewport(chatScroll,on:app,composer:true)),
+                      "The latest actual text bubble must fit above the composer")
         capture("03-Conversation")
         // Exercise the real control near its top edge instead of merely
         // accepting a measured label or tapping the center of the disk.

@@ -226,22 +226,29 @@ struct ConversationBubble: View {
     var body: some View {
         HStack(spacing:4) {
             if own { Spacer(minLength:oled ? 26 : 38) }
-            Group {
-                if oled {
-                    Group {
-                        if standaloneDemo { standaloneMedia }
-                        else { outlineBubble }
-                    }.frame(maxWidth:maxBubbleWidth,alignment:own ? .trailing : .leading)
-                } else { standardBubble }
+            // Own a concrete layout container for the real bubble. A Group
+            // plus conditional gesture/context-menu modifiers can flatten or
+            // replace its AX container, losing the message and media IDs.
+            // Keep the actual visual view, gesture/menu and child semantics
+            // inside a stable, single accessibility container in all themes.
+            VStack(alignment:own ? .trailing : .leading,spacing:0) {
+                Group {
+                    if oled {
+                        Group {
+                            if standaloneDemo { standaloneMedia }
+                            else { outlineBubble }
+                        }.frame(maxWidth:maxBubbleWidth,alignment:own ? .trailing : .leading)
+                    } else { standardBubble }
+                }
+                .modifier(EditorTap(scope:room.map { NativeChatListConnectionScope(owner:$0.account,generation:$0.generation) },
+                                    enabled:own && item.editable && link == nil && overrideText == nil && !ScreenshotFixture.active,
+                                    open:openTappedEditor))
+                .contextMenu { if let target, allows(target) { actions(target) } }
             }
-            .modifier(EditorTap(scope:room.map { NativeChatListConnectionScope(owner:$0.account,generation:$0.generation) },
-                                enabled:own && item.editable && link == nil && overrideText == nil && !ScreenshotFixture.active,
-                                open:openTappedEditor))
-            .contextMenu { if let target, allows(target) { actions(target) } }
-                // Identify the actual bubble bounds, not its spacer row.
-                // Keep child receipt and media accessibility elements.
-                .accessibilityElement(children:.contain)
-                .accessibilityIdentifier("message-\(item.id)")
+            // Identify actual bubble bounds, never the spacer row. Keep
+            // the receipt, text and each real media control accessible.
+            .accessibilityElement(children:.contain)
+            .accessibilityIdentifier("message-\(item.id)")
             if !own { Spacer(minLength:oled ? 26 : 38) }
         }
         .padding(.top,oled && !joinsPrevious ? 2 : 0)

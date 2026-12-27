@@ -124,7 +124,10 @@ enum ScreenshotFixture {
         ["id":208,"time":time+420000,"sender":4,"text":"Запрос E2EE"]
     ]
 
-    private static func response(_ op: Int, _ data: Fields?) throws -> Fields {
+    // The same exact simulator-only protocol fixture is directly exercised
+    // by the regression test through MaxSession.authenticate/history. No
+    // production or non-simulator response path is added.
+    static func response(_ op: Int, _ data: Fields?) throws -> Fields {
         switch op {
         case 17: return ["token":"preview-challenge"]
         case 18: return ["tokenAttrs":["LOGIN":["token":"preview-only"]]]

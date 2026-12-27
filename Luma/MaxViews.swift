@@ -215,6 +215,14 @@ private struct ComposerEmojiGlyph: Shape {
     }
 }
 
+// A single row identity includes the authenticated draft-room generation
+// AND the actual message ID. Repeated .id(room) wrappers inside a LazyVStack
+// are not unique scroll/row identities, even when a later wrapper is unique.
+struct ConversationRowIdentity: Hashable {
+    let room: NativeDraftSendLedger.Room?
+    let message: String
+}
+
 struct MaxConversation: View {
     @EnvironmentObject var session: MaxSession
     @Environment(\.proMaxAppearance) private var appearance
@@ -284,6 +292,11 @@ struct MaxConversation: View {
         if let results, let resultsScope { return session.visibleRemoteMessages(results,in:resultsScope) }
         return session.visibleRemoteMessages(rows,in:chat.id).filter { search.isEmpty || $0.text.localizedCaseInsensitiveContains(search) }
     }
+    private var latestRowAnchor: ConversationRowIdentity? {
+        guard search.isEmpty, results == nil, let latest=filtered.last else { return nil }
+        return ConversationRowIdentity(room:draftRoom,message:latest.id)
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -304,7 +317,8 @@ struct MaxConversation: View {
                         let next = group && index+1 < visible.count && OutlineBubbleGrouping.canJoin(item,visible[index+1])
                         ConversationBubble(item:item,chat:chat.id,room:draftRoom,reply:replyBinding,
                                            joinsPrevious:previous,joinsNext:next,directPeer:chat.peer,
-                                           maxBubbleWidth:bubbleWidth).id(draftRoom).id(item.id)
+                                           maxBubbleWidth:bubbleWidth)
+                            .id(ConversationRowIdentity(room:draftRoom,message:item.id))
                     }
                 }.padding(.horizontal,10).padding(.vertical,5)
             }
@@ -316,7 +330,11 @@ struct MaxConversation: View {
                     Button("👋") { text = "👋" }.font(.system(size:72))
                 }
             }
-            .onChange(of:rows.last?.id) { _, last in if let last, search.isEmpty { proxy.scrollTo(last,anchor:.bottom) } }
+            // The same unique ID is used by the row and ScrollViewReader;
+            // re-anchor if initial history or its authenticated scope changes.
+            .onChange(of:latestRowAnchor,initial:true) { _,last in
+                if let last { proxy.scrollTo(last,anchor:.bottom) }
+            }
         }
         .safeAreaInset(edge:.bottom) {
             VStack(spacing:4) {
