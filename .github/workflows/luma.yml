@@ -58,6 +58,45 @@ jobs:
             xcrun xcresulttool get test-results summary --path "$unit_root/Tests.xcresult" > "$unit_root/summary.json" 2> "$unit_root/summary-error.log" || true
             xcrun xcresulttool get test-results tests --path "$unit_root/Tests.xcresult" > "$unit_root/tests.json" 2> "$unit_root/tests-error.log" || true
           fi
+          # #31 recorded actual SIGSEGV without a symbolized stack in the
+          # xcresult. Collect only this synthetic project's fresh crash
+          # reports, not the runner's unrelated logs, accounts or sysdiagnose.
+          if [ -f "$unit_root/context" ]; then
+            mkdir -p "$unit_root/crashes"
+            python3 - "$unit_root" "${PHONE:-}" <<'PY'
+          import os, re, shutil, sys
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          phone=sys.argv[2]
+          timestamp=(root/"context").stat().st_mtime
+          home=Path.home()
+          folders=[home/"Library/Logs/DiagnosticReports"]
+          if re.fullmatch(r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}",phone):
+              folders.extend([home/"Library/Developer/CoreSimulator/Devices"/phone/"data/Library/Logs/CrashReporter",
+                              home/"Library/Logs/CoreSimulator"/phone])
+          count=0
+          for folder in folders:
+              if not folder.is_dir() or folder.is_symlink():
+                  continue
+              for directory,subdirs,files in os.walk(folder,followlinks=False):
+                  # Bound traversal and capture only exact ProMax process reports.
+                  subdirs[:]=[d for d in subdirs if len(Path(directory).relative_to(folder).parts)<3 and not (Path(directory)/d).is_symlink()]
+                  for name in sorted(files):
+                      if count>=8: break
+                      if not re.fullmatch(r"ProMax(?:[-_][A-Za-z0-9._-]+)?\.(?:ips|crash)",name): continue
+                      path=Path(directory)/name
+                      try:
+                          if path.is_symlink() or not path.is_file(): continue
+                          stats=path.stat()
+                          if stats.st_mtime<timestamp or not 0<stats.st_size<=10_000_000: continue
+                          shutil.copyfile(path,root/"crashes"/f"{count+1}-{name}")
+                          count+=1
+                      except OSError: continue
+                  if count>=8: break
+              if count>=8: break
+          (root/"crash-report-count.txt").write_text(f"Fresh ProMax crash reports: {count}\n")
+          PY
+          fi
       - name: Upload unit test failure diagnostics
         uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && steps.unit_test.outcome == 'failure' && hashFiles(format('UnitTest-{0}-{1}/context', github.run_id, github.run_attempt)) != '' }}

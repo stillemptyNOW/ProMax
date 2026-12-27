@@ -74,53 +74,47 @@ final class NativeCircleMaskRenderer {
     private static let assetDimension = 512
     enum Backend { case gpu, cpu }
     private enum Engine {
-        case coreImage(CIContext,closed:CIImage,open:CIImage)
-        case coreGraphics
+        case coreImage(CIContext,colorSpace:CGColorSpace,closed:CIImage,open:CIImage)
+        case software
     }
     private let engine:Engine
-    private let colorSpace: CGColorSpace
-    private let closedFox: CGImage
-    private let openFox: CGImage
     // BGRA scanline of a neutral, fully opaque fallback; copied before any
     // GPU work so recycled targets cannot expose an earlier frame if render
     // fails. The destination pool must also be dedicated to mask output.
     private let neutralRow = Array(repeating:[UInt8(28),23,22,255],count:480).flatMap { $0 }
 
     init(backend:Backend = .gpu) throws {
-        guard let space = CGColorSpace(name:CGColorSpace.sRGB),
-              let closed = Self.foxArtwork(mouthOpen:false,colorSpace:space),
-              let open = Self.foxArtwork(mouthOpen:true,colorSpace:space) else {
-            throw NativeCircleMaskRenderFailure.unavailable
-        }
-        colorSpace = space
-        closedFox = closed
-        openFox = open
         switch backend {
         case .gpu:
-            // Same cached Core Image GPU pipeline as the original adapter.
-            engine = .coreImage(CIContext(options:[.useSoftwareRenderer:false]),
+            // The original device/default Core Image renderer and artwork.
+            guard let space=CGColorSpace(name:CGColorSpace.sRGB),
+                  let closed=Self.foxArtwork(mouthOpen:false,colorSpace:space),
+                  let open=Self.foxArtwork(mouthOpen:true,colorSpace:space) else {
+                throw NativeCircleMaskRenderFailure.unavailable
+            }
+            engine = .coreImage(CIContext(options:[.useSoftwareRenderer:false]),colorSpace:space,
                                 closed:CIImage(cgImage:closed),open:CIImage(cgImage:open))
         case .cpu:
-            // Actual Core Graphics composition into locked BGRA memory, not
-            // a mock, a screenshot substitute or a raw-camera fallback.
-            // No CIContext/Metal device is initialized for this backend.
-            engine = .coreGraphics
+            // Do not initialize a CGContext, CGImage, color space or
+            // CIContext here: both Apple-simulator CPU/CG tests SIGSEGV'd.
+            // A real bounded Swift rasterizer writes the same opaque art.
+            engine = .software
         }
     }
 
     func render(_ plan: CircleMaskPlan, into target: CVPixelBuffer) throws {
-        let side = CGFloat(Self.dimension)
         guard CVPixelBufferGetWidth(target) == Self.dimension,
               CVPixelBufferGetHeight(target) == Self.dimension,
               CVPixelBufferGetPixelFormatType(target) == kCVPixelFormatType_32BGRA else {
             throw NativeCircleMaskRenderFailure.incompatibleDestination
         }
         try clearDestination(target)
-        let extent = CGRect(x:0,y:0,width:side,height:side)
         // Always start with an opaque full-frame canvas. Loss or absence of
         // tracking is visually neutral and never exposes a person's face.
         switch engine {
-        case .coreImage(let context,let closed,let open):
+        case .coreImage(let context,let colorSpace,let closed,let open):
+            let side=CGFloat(Self.dimension)
+            let extent=CGRect(x:0,y:0,width:side,height:side)
             let image:CIImage
             switch plan.effect {
             case .cover:
@@ -141,61 +135,52 @@ final class NativeCircleMaskRenderer {
                 image = placed.composited(over:canvas).cropped(to:extent)
             }
             context.render(image,to:target,bounds:extent,colorSpace:colorSpace)
-        case .coreGraphics:
-            try renderCPU(plan,into:target,extent:extent)
+        case .software:
+            let pixels = try NativeCircleMaskSoftwareRasterizer.render(plan.effect)
+            try writeDestination(target,pixels:pixels)
         }
     }
 
-    private func renderCPU(_ plan:CircleMaskPlan,into target:CVPixelBuffer,extent:CGRect) throws {
-        // clearDestination already replaced recycled pixels with an opaque
-        // cover. A failed lock/context throws, never exposes stale data.
-        guard CVPixelBufferLockBaseAddress(target,[]) == kCVReturnSuccess else {
+    // Validate the packed target while its successful lock is held. All
+    // CPU copies are bounded by the actual stride and reported data size.
+    private func withDestination(_ target:CVPixelBuffer,_ write:(UnsafeMutableRawPointer,Int)throws->Void) throws {
+        guard !CVPixelBufferIsPlanar(target),
+              CVPixelBufferLockBaseAddress(target,[]) == kCVReturnSuccess else {
             throw NativeCircleMaskRenderFailure.unavailableDestination
         }
         defer { CVPixelBufferUnlockBaseAddress(target,[]) }
-        let stride = CVPixelBufferGetBytesPerRow(target)
-        guard stride >= Self.dimension*4,let base = CVPixelBufferGetBaseAddress(target),
-              let ctx = CGContext(data:base,width:Self.dimension,height:Self.dimension,bitsPerComponent:8,
-                                  bytesPerRow:stride,space:colorSpace,
-                                  bitmapInfo:CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue) else {
+        let stride=CVPixelBufferGetBytesPerRow(target)
+        let (required,overflow)=stride.multipliedReportingOverflow(by:Self.dimension)
+        guard stride>=Self.dimension*4,!overflow,required>0,
+              CVPixelBufferGetDataSize(target)>=required,
+              let base=CVPixelBufferGetBaseAddress(target) else {
             throw NativeCircleMaskRenderFailure.unavailableDestination
         }
-        ctx.setBlendMode(.copy)
-        switch plan.effect {
-        case .cover:
-            ctx.setFillColor(CGColor(red:0.085,green:0.09,blue:0.11,alpha:1))
-            ctx.fill(extent)
-        case .fox(let pose):
-            ctx.setFillColor(CGColor(red:0.055,green:0.075,blue:0.10,alpha:1))
-            ctx.fill(extent)
-            ctx.setBlendMode(.normal)
-            ctx.interpolationQuality = .high
-            let side = CGFloat(Self.dimension),asset = CGFloat(Self.assetDimension)
-            let size = CGFloat(pose.scale)*side/asset
-            ctx.saveGState()
-            ctx.translateBy(x:CGFloat(pose.x)*side,y:CGFloat(pose.y)*side)
-            ctx.rotate(by:CGFloat(pose.rollRadians))
-            ctx.scaleBy(x:size,y:size)
-            ctx.translateBy(x:-asset/2,y:-asset/2)
-            ctx.draw(pose.mouthOpen ? openFox:closedFox,in:CGRect(x:0,y:0,width:asset,height:asset))
-            ctx.restoreGState()
-        }
-        ctx.flush()
+        try write(base,stride)
     }
 
-    private func clearDestination(_ target: CVPixelBuffer) throws {
-        guard !CVPixelBufferIsPlanar(target), CVPixelBufferLockBaseAddress(target,[]) == kCVReturnSuccess else {
+    private func clearDestination(_ target:CVPixelBuffer) throws {
+        try withDestination(target) { base,stride in
+            try neutralRow.withUnsafeBytes { source in
+                guard let from=source.baseAddress else { throw NativeCircleMaskRenderFailure.unavailableDestination }
+                for row in 0..<Self.dimension {
+                    base.advanced(by:row*stride).copyMemory(from:from,byteCount:source.count)
+                }
+            }
+        }
+    }
+
+    private func writeDestination(_ target:CVPixelBuffer,pixels:[UInt8]) throws {
+        let width=Self.dimension*4
+        guard pixels.count==width*Self.dimension else {
             throw NativeCircleMaskRenderFailure.unavailableDestination
         }
-        defer { CVPixelBufferUnlockBaseAddress(target,[]) }
-        let stride = CVPixelBufferGetBytesPerRow(target)
-        guard stride >= neutralRow.count, let base = CVPixelBufferGetBaseAddress(target) else {
-            throw NativeCircleMaskRenderFailure.unavailableDestination
-        }
-        neutralRow.withUnsafeBytes { source in
-            guard let from = source.baseAddress else { return }
-            for row in 0..<Self.dimension {
-                base.advanced(by:row*stride).copyMemory(from:from,byteCount:source.count)
+        try withDestination(target) { base,stride in
+            try pixels.withUnsafeBytes { source in
+                guard let from=source.baseAddress else { throw NativeCircleMaskRenderFailure.unavailableDestination }
+                for row in 0..<Self.dimension {
+                    base.advanced(by:row*stride).copyMemory(from:from.advanced(by:row*width),byteCount:width)
+                }
             }
         }
     }
