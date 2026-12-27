@@ -8,6 +8,11 @@ final class LoginPhoneUITests: XCTestCase {
         app.launch()
         let field = app.textFields["login-phone"]
         XCTAssertTrue(field.waitForExistence(timeout:20))
+        let direct = app.switches["login-direct-tls"]
+        XCTAssertTrue(direct.waitForExistence(timeout:10))
+        XCTAssertEqual(direct.value as? String,"0")
+        direct.coordinate(withNormalizedOffset:CGVector(dx:0.92,dy:0.5)).tap()
+        XCTAssertEqual(direct.value as? String,"1")
         field.tap()
         field.typeText("0000000000")
         let send = app.buttons["Получить код"]

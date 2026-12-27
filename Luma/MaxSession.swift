@@ -190,7 +190,8 @@ enum SessionKey {
         #endif
         return localLogin
     }
-    private var socket: URLSessionWebSocketTask?
+    @Published var directLogin = UserDefaults.standard.bool(forKey:"max.directTLS")
+    private var socket: MaxTransport?
     private var sequence = 0
     private struct Pending {
         let opcode: Int
@@ -278,7 +279,7 @@ enum SessionKey {
         draftDispatches.removeAll()
         remoteDeletions.disconnect(generation:generation)
         generation += 1
-        socket?.cancel(with: .goingAway, reason: nil)
+        socket?.cancel()
         socket = nil
         for request in waiting.values {
             request.timeout.cancel()
@@ -402,7 +403,7 @@ enum SessionKey {
                 guard self.generation == requestGeneration, self.socket === socket,
                       self.waiting[id]?.opcode == op else { return }
                 self.waiting[id]?.transmissionAdmitted = true
-                do { try await socket.send(.data(packet)) }
+                do { try await socket.send(packet) }
                 catch { if self.socket === socket { self.lost() } }
             }
         }
@@ -452,33 +453,30 @@ enum SessionKey {
         if fixture != nil { try acceptHandshake(handshakeFixture?() ?? [:]); return }
         #endif
         sequence = 0
-        var req = URLRequest(url: URL(string: "wss://api.oneme.ru/websocket")!)
-        let agent = MaxConnectionPrivacy.agent
-        req.setValue("https://web.max.ru", forHTTPHeaderField: "Origin")
-        req.setValue(agent, forHTTPHeaderField: "User-Agent")
-        let task = network.webSocketTask(with: req)
+        let task = MaxTransport(network: network, direct: directLogin)
         socket = task
-        task.maximumMessageSize = MaxFrame.limit + 10
-        task.resume()
         activity = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for:.seconds(25)) } catch { return }
-                guard self?.socket === task else { break }
+                guard let self, self.socket === task else { break }
                 guard UIApplication.shared.applicationState == .active else { continue }
-                task.sendPing { error in
-                    if error != nil { Task { @MainActor in if self?.socket === task { self?.lost() } } }
+                if task.direct {
+                    guard self.sequence < 65535 else { self.lost(); return }
+                    self.sequence += 1
                 }
+                do { try await task.ping(sequence:self.sequence) }
+                catch { if self.socket === task { self.lost() }; return }
             }
         }
         Task {
             do {
                 while self.socket === task {
-                    let msg = try await task.receive()
-                    guard self.socket === task, case .data(let data) = msg else { throw WireError.malformed }
+                    let data = try await task.receive()
+                    guard self.socket === task else { break }
                     let f = try await Task.detached { try MaxFrame.parse(data) }.value
                     guard self.socket === task else { break }
                     if f.cmd == 0 {
-                        if f.opcode == 1 { try await task.send(.data(MaxFrame.pack(1,f.sequence,nil,cmd:1))) }
+                        if f.opcode == 1 { try await task.send(MaxFrame.pack(1,f.sequence,nil,cmd:1)) }
                         else { self.event(f) }
                     } else if let pending = self.waiting.removeValue(forKey: f.sequence) {
                         pending.timeout.cancel()
@@ -712,6 +710,7 @@ enum SessionKey {
               let own = strictInteger(me["id"]), own > 0 else { throw WireError.malformed }
         if let expectedOwner, expectedOwner != own { throw WireError.rejected }
         try credentials?.saveVerified((response["token"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? token)
+        if let socket { UserDefaults.standard.set(socket.direct,forKey:"max.directTLS") }
         provisionalLogin.clear()
         if account != own {
             callInbox = MaxCallInbox()
