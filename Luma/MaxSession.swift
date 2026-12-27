@@ -429,6 +429,11 @@ enum SessionKey {
         guard Self.authReplySucceeded(fields) else { throw WireError.rejected }
         countryListSupplied = fields["reg-country-code"] != nil
         loginCountries = LoginCountry.allowed(fields["reg-country-code"])
+        // Legacy _parseRegistrationCountries: MAX can omit its reported region from the list.
+        if !loginCountries.isEmpty, let region = fields["location"] as? String,
+           let home = LoginCountry.allowed([region]).first, !loginCountries.contains(home) {
+            loginCountries.insert(home, at: 0)
+        }
     }
 
     private func connect() async throws {

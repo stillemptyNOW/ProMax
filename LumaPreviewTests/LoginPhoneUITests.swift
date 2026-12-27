@@ -1,6 +1,24 @@
 import XCTest
 
 final class LoginPhoneUITests: XCTestCase {
+    @MainActor func testDefaultPhoneReachesCodeWhenServerListsHomeSeparately() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--promax-preview","login","--promax-preview-theme","oled","-AppleLanguages","(ru)","-AppleLocale","ru_RU"]
+        app.launch()
+        let field = app.textFields["login-phone"]
+        XCTAssertTrue(field.waitForExistence(timeout:20))
+        field.tap()
+        field.typeText("0000000000")
+        let send = app.buttons["Получить код"]
+        if !send.isHittable { app.swipeUp() }
+        send.tap()
+        let confirm = app.buttons["Запросить код"]
+        XCTAssertTrue(confirm.waitForExistence(timeout:10))
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["Код подтверждения"].waitForExistence(timeout:15))
+    }
+
     @MainActor func testMaskedPhoneAndCountryChange() {
         continueAfterFailure = false
         let app = XCUIApplication()

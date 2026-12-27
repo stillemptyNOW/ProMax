@@ -2,12 +2,48 @@ import XCTest
 @testable import ProMax
 
 @MainActor final class RegistrationFlowTests:XCTestCase {
+    func testLegacyHomeCountryOutsideListRequestsCodeOnce() async throws {
+        // Legacy max_web_protocol_test.dart: location RU, list includes KZ but omits RU.
+        let s = MaxSession()
+        var ops = [Int]()
+        s.handshakeFixture = { ["location":"RU","reg-country-code":["AZ","AM","KZ"]] }
+        s.fixture = { op, data in
+            ops.append(op)
+            XCTAssertEqual(data as? [String:String], ["phone":"+70000000000","type":"START_AUTH","language":"ru"])
+            return ["token":"synthetic"]
+        }
+        let ru = try XCTUnwrap(LoginCountry.catalog["RU"])
+        await s.authenticate("+70000000000",country:ru)
+        XCTAssertEqual(ops,[17])
+        XCTAssertEqual(s.stage,.code)
+        XCTAssertNil(s.issue)
+        XCTAssertEqual(s.loginCountries.map(\.id),["RU","AZ","AM","KZ"])
+    }
+
+    func testServerLocationCannotOverrideMalformedListOrAddUnknownCountries() async {
+        for (codes,location,expected) in [
+            (["KZ","RU"] as Any,"ru" as Any,["KZ","RU"]),
+            (["KZ"],"by",["BY","KZ"]),
+            (["KZ"],"ZZ",["KZ"]),
+            (["KZ"],true,["KZ"]),
+            (["KZ"]," RU",["KZ"]),
+            (["KZ",false] as [Any],"RU",[]),
+            ([] as [String],"RU",[])
+        ] {
+            let s = MaxSession()
+            s.fixture = { _,_ in XCTFail("No code request"); return [:] }
+            s.handshakeFixture = { ["location":location,"reg-country-code":codes] }
+            await s.loadLoginCountries()
+            XCTAssertEqual(s.loginCountries.map(\.id),expected)
+        }
+    }
+
     func testCountryRefreshRejectsChangedListBeforeCode() async throws {
         let session = MaxSession()
         session.fixture = { _,_ in XCTFail("No code should be requested"); return [:] }
         session.handshakeFixture = { ["reg-country-code":["KZ","RU"],"location":"BY"] }
         await session.loadLoginCountries()
-        XCTAssertEqual(session.loginCountries.map(\.id),["KZ","RU"])
+        XCTAssertEqual(session.loginCountries.map(\.id),["BY","KZ","RU"])
         let country = try XCTUnwrap(session.loginCountries.last)
         session.handshakeFixture = { ["reg-country-code":["KZ"]] }
         await session.authenticate("+70000000000",country:country)
