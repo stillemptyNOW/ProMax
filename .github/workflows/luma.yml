@@ -25,6 +25,7 @@ jobs:
           unzip -q generator.zip
           ./xcodegen/bin/xcodegen generate
       - name: Compile
+        id: release_compile
         run: |
           set -o pipefail
           xcodebuild -project ProMax.xcodeproj -scheme ProMax -configuration Release -destination generic/platform=iOS -derivedDataPath build CODE_SIGNING_ALLOWED=NO build | tee log | grep -E 'error:|warning:|BUILD '
@@ -65,10 +66,12 @@ jobs:
           path: UnitTest-${{ github.run_id }}-${{ github.run_attempt }}/
           retention-days: 7
       - uses: actions/upload-artifact@v4
+        if: ${{ success() && steps.release_compile.outcome == 'success' && steps.unit_test.outcome == 'success' }}
         with:
           name: ProMax-iOS
           path: ProMax-ios-unsigned.ipa
       - name: Capture native login
+        if: ${{ success() && steps.unit_test.outcome == 'success' }}
         continue-on-error: true
         run: |
           set -euo pipefail
@@ -81,12 +84,13 @@ jobs:
           sleep 5
           xcrun simctl io "$PHONE" screenshot Login.png
       - uses: actions/upload-artifact@v4
-        if: hashFiles('Login.png') != ''
+        if: ${{ success() && steps.unit_test.outcome == 'success' && hashFiles('Login.png') != '' }}
         with:
           name: Native-iOS-Preview
           path: Login.png
       - name: Prepare fresh result directory for this capture
         id: capture_context
+        if: ${{ !cancelled() && steps.release_compile.outcome == 'success' && (steps.unit_test.outcome == 'success' || (github.ref == 'refs/heads/dot/cloud-integration-20261227' && steps.unit_test.outcome == 'failure')) }}
         run: |
           set -euo pipefail
           # A new directory is required. A pre-existing path must fail this
@@ -96,8 +100,13 @@ jobs:
           mkdir "$capture_root"
           printf '%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$capture_root/context"
           echo "preparing" > "$capture_root/attempt"
+          # A failed unit step may not have selected a simulator. Select a
+          # fresh available iOS 26 target for this preview-only route.
+          id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for key,v in reversed(list(json.load(sys.stdin)["devices"].items())) if "iOS-26-" in key for d in v if d["name"].startswith("iPhone")))')
+          echo "PHONE=$id" >> "$GITHUB_ENV"
       - name: Capture interface on iOS Simulator (synthetic fixtures)
         id: capture_interface
+        if: ${{ !cancelled() && steps.capture_context.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 35
         run: |
@@ -156,6 +165,8 @@ jobs:
         if: ${{ !cancelled() && steps.capture_context.outcome == 'success' && (steps.capture_interface.outcome == 'success' || steps.capture_interface.outcome == 'failure' || steps.capture_interface.outcome == 'cancelled') }}
         timeout-minutes: 8
         env:
+          PREVIEW_COMPILE_OUTCOME: ${{ steps.release_compile.outcome }}
+          PREVIEW_UNIT_OUTCOME: ${{ steps.unit_test.outcome }}
           PREVIEW_CAPTURE_OUTCOME: ${{ steps.capture_interface.outcome }}
           PREVIEW_CAPTURE_ATTEMPTS: ${{ steps.capture_interface.outputs.attempts }}
           PREVIEW_AX_RETRY: ${{ steps.capture_interface.outputs.ax_retry }}
@@ -277,6 +288,13 @@ jobs:
           except (OSError, subprocess.SubprocessError):
               xcode = "unverified"
               diagnostics.append("Xcode metadata unavailable.")
+          compile_outcome = os.environ["PREVIEW_COMPILE_OUTCOME"]
+          unit_outcome = os.environ["PREVIEW_UNIT_OUTCOME"]
+          diagnostic_only = unit_outcome == "failure"
+          if compile_outcome != "success" or unit_outcome not in ("success", "failure"):
+              raise SystemExit("Unverified build/test outcomes; no screenshot artifact.")
+          if diagnostic_only and os.environ["GITHUB_REF"] != "refs/heads/dot/cloud-integration-20261227":
+              raise SystemExit("Unit-red capture is restricted to the cloud integration branch.")
           capture_outcome = os.environ.get("PREVIEW_CAPTURE_OUTCOME", "unknown")
           complete = (capture_outcome == "success" and export_state == "success" and
                       set(captured) == set(expected) and "runtime" in device and xcode != "unverified")
@@ -285,6 +303,10 @@ jobs:
                         "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
                         "result_selection": os.environ["PREVIEW_SELECTION"],
                         "fixture_data": True, "device": device,
+                        "compile_outcome": compile_outcome,
+                        "unit_test_outcome": unit_outcome,
+                        "diagnostic_only": diagnostic_only,
+                        "unit_gate_passed": not diagnostic_only,
                         "visual_mockups": ["10-RichChat-Consent", "11-RichChat-MissedCall",
                                            "13-RichChat-File", "14-RichChat-Video", "15-RichChat-Sticker",
                                            "16-RichChat-Voice", "17-RichChat-Photo", "18-ArchiveMock",
@@ -307,21 +329,22 @@ jobs:
               ready.write("artifact_ready=true\n")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
               summary.write(f"### Native iOS interface screenshots\n\n"
-                            f"Release app and unit tests passed before capture. "
+                            f"Release compile: {compile_outcome}; unit test gate: **{unit_outcome}**. " +
+                            ("Diagnostic only (no release IPA uploaded). " if diagnostic_only else "") +
                             f"Visual status: **{visual_status}** ({len(captured)}/{len(expected)} PNGs). "
                             f"Capture: {capture_outcome}; export: {export_state}.\n")
           if not complete:
-              raise SystemExit("iOS screenshot capture is incomplete/unverified; the IPA artifact is independent.")
+              raise SystemExit("iOS screenshot capture is incomplete/unverified; the unit/release gate is independent.")
           PY
       - name: Upload native iOS screenshots and provenance
         uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && steps.export_interface.outputs.artifact_ready == 'true' && hashFiles(format('Native-iOS-Preview-{0}-{1}/*.png', github.run_id, github.run_attempt)) != '' }}
         with:
-          name: Native-iOS-Screenshots
+          name: ${{ steps.unit_test.outcome == 'failure' && 'Native-iOS-Screenshots-Unit-Gate-Red-Diagnostic' || 'Native-iOS-Screenshots' }}
           path: Native-iOS-Preview-${{ github.run_id }}-${{ github.run_attempt }}/
       - name: Upload iOS screenshot failure diagnostics
         uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && steps.export_interface.outputs.artifact_ready == 'true' && hashFiles(format('Native-iOS-Preview-{0}-{1}/provenance.json', github.run_id, github.run_attempt)) != '' && hashFiles(format('Native-iOS-Preview-{0}-{1}/*.png', github.run_id, github.run_attempt)) == '' }}
         with:
-          name: Native-iOS-Screenshot-Diagnostics
+          name: ${{ steps.unit_test.outcome == 'failure' && 'Native-iOS-Screenshot-Diagnostics-Unit-Gate-Red' || 'Native-iOS-Screenshot-Diagnostics' }}
           path: Native-iOS-Preview-${{ github.run_id }}-${{ github.run_attempt }}/
