@@ -37,6 +37,7 @@ struct RemoteMessage: Identifiable {
         let ambiguousChat: Bool
     }
     let replyReference: ReplyReference?
+    fileprivate var plainSendReceipt: NativeOwnDeletion.Receipt?
     let editable: Bool
     let fire:Int?
     private(set) var spans:[Fields]
@@ -355,7 +356,7 @@ enum SessionKey {
         if let fixture {
             if op == 64, let beforeSendFixture { await beforeSendFixture() }
             if op == NativeFolderWire.get, let beforeFolderGetFixture { await beforeFolderGetFixture() }
-            if [67,178,179].contains(op), let beforeMessageActionFixture { await beforeMessageActionFixture() }
+            if [66,67,178,179].contains(op), let beforeMessageActionFixture { await beforeMessageActionFixture() }
             guard beforeTransmit?() != false else { throw BeforeTransmissionError.blocked }
             if op == 64, let delayedSendFixture { return try await delayedSendFixture(data) }
             return try fixture(op,data)
@@ -1135,6 +1136,7 @@ enum SessionKey {
                               at date: Date?, notify: Bool, scope: NativeRemoteDeletionLedger.Scope,
                               attempt: NativeDraftSendLedger.Attempt?) async -> Bool {
         guard remoteMessageScope(id) == scope, !text.isEmpty, validReply(reply,in:id) else { return false }
+        let plainPeer = reply == nil && !formatted && date == nil ? deletionPeer(id) : nil
         let current = scope.generation, owner = scope.owner
         do {
             let content = MessageFormat(text,enabled:formatted)
@@ -1168,7 +1170,11 @@ enum SessionKey {
                 }
                 return true
             }
-            if let confirmed, let row = RemoteMessage(confirmed) {
+            if let confirmed, var row = RemoteMessage(confirmed) {
+                if let plainPeer, deletionPeer(id) == plainPeer {
+                    row.plainSendReceipt = NativeOwnDeletion.Receipt(confirmed:confirmed,response:result,
+                        sent:text,scope:scope,peer:plainPeer)
+                }
                 merge([row],id)
                 return true
             }
@@ -1412,6 +1418,43 @@ extension MaxSession {
         else { throw WireError.rejected }
     }
 
+    private func deletionPeer(_ id: Int) -> Int? {
+        guard let chat = chats[id], chat.kind == .dialog, chat.knownMetadata.contains(.peer),
+              let peer = chat.peer, peer > 0, peer != account else { return nil }
+        return peer
+    }
+
+    func canDeleteForEveryone(_ target: MessageAction) -> Bool {
+        let chat = target.room.chat
+        guard accepts(target), target.message.sender == target.room.account,
+              let proof = target.message.plainSendReceipt, !proof.used, proof.id == target.id,
+              remoteMessageScope(chat) == proof.scope, deletionPeer(chat) == proof.peer,
+              let loaded = messages[chat]?.first(where:{ $0.id == target.message.id }),
+              loaded.plainSendReceipt === proof, !loaded.isDeletedReplyPlaceholder else { return false }
+        return true
+    }
+
+    func deleteForEveryone(_ target: MessageAction, confirmed: Bool,
+                           stillPresented: @escaping @MainActor () -> Bool) async throws {
+        try Task.checkCancellation()
+        guard confirmed, stillPresented(), canDeleteForEveryone(target),
+              let proof = target.message.plainSendReceipt else { throw WireError.rejected }
+        let chat = target.room.chat
+        let cancellation = ActionCancellation()
+        let response = try await withTaskCancellationHandler {
+            try await request(NativeOwnDeletion.opcode,NativeOwnDeletion.payload(chat:chat,id:target.id),
+                beforeTransmit:{
+                    cancellation.allowed && stillPresented() && self.canDeleteForEveryone(target) && proof.take()
+                })
+        } onCancel: { cancellation.cancel() }
+        // Once sent, a genuine ACK is authoritative even if the bubble has
+        // disappeared. Never carry it across a reconnect/account switch.
+        guard remoteMessageScope(chat) == proof.scope, deletionPeer(chat) == proof.peer,
+              draftLedger.room(chat:chat) == target.room,
+              NativeOwnDeletion.confirms(response,chat:chat,id:target.id) else { throw WireError.rejected }
+        observeDeletion(.removed(chat:chat,ids:[target.id]))
+    }
+
     func react(_ target: MessageAction, emoji: String?) async throws {
         var body: Fields = ["chatId":target.room.chat,"messageId":target.id]
         if let emoji { body["reaction"] = ["reactionType":"EMOJI","id":emoji] }
@@ -1427,6 +1470,7 @@ extension MaxSession {
         ])
         try Task.checkCancellation()
         guard accepts(target) else { throw WireError.disconnected }
+        updated.plainSendReceipt = nil
         updated.text = text
         merge([updated],target.room.chat)
     }
