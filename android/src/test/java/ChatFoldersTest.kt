@@ -18,7 +18,7 @@ class ChatFoldersTest {
 
     @Test fun requestOrderAndMembershipThroughWire() = runBlocking {
         val response = JSONObject("""{"folderSync":5,"foldersOrder":[42,"one"],"folders":[
-            {"id":"one","title":"Manual","include":["-7"],"unknownMetadata":true},
+            {"id":"one","title":"Manual","include":["-7"],"updateTime":123,"emoji":"★","favorites":[-7],"widgets":[]},
             {"id":"all.chat.folder","title":"All"},
             {"id":42,"title":"Types","filters":[2,"3","DIALOG"],"options":["HIDE_EMPTY"]}]}""")
         val client = ChatFolders(11, 2, { op, fields ->
@@ -237,4 +237,53 @@ class ChatFoldersTest {
         session.refresh()
         assertEquals(1, session.state.value.list.tabs.size)
     }
+    @Test fun unknownTopLevelRulesAndImportedWidgetFoldersAreNotEvaluated() {
+        for ((key,value) in listOf("futureMembershipRule" to JSONObject().put("exclude",JSONArray().put(-7)),
+            "unknownMetadata" to true,"sourceId" to 11,"widgets" to JSONArray().put(JSONObject()),
+            "widgets" to false,"favorites" to JSONArray().put(true),"emoji" to true,"updateTime" to "12")) {
+            val input=page()
+            input.getJSONArray("folders").getJSONObject(0).put(key,value)
+            val decoded=FolderWire.decode(input)
+            assertTrue(key,decoded.partial)
+            assertTrue(key,decoded.tabs.isEmpty())
+        }
+        val mixed=page()
+        mixed.getJSONArray("folders").put(JSONObject().put("id","unknown").put("title","Hidden").put("unfamiliar",true))
+        assertEquals(listOf("one"),FolderWire.decode(mixed).tabs.map{it.id})
+        assertTrue(FolderWire.decode(mixed).partial)
+        val known=page().apply {getJSONArray("folders").getJSONObject(0).put("sourceId",JSONObject.NULL)
+            .put("widgets",JSONObject.NULL).put("filterSubjects",JSONObject.NULL)}
+        assertFalse(FolderWire.decode(known).partial)
+        // Verified legacy explicit membership may include a locally archived
+        // row in a server folder. The archive is not an access/security lock.
+        assertTrue(FolderWire.decode(known).tabs.single().contains(room(-7,"DIALOG"),setOf(-7)))
+    }
+
+    @Test fun unreadableArchiveHidesNormalFilteredSearchAndArchiveRowsUntilSuccessfulRead()=runBlocking {
+        var raw="[true]"
+        val session=ChatFolders(11,2,{_,_->page()},{raw},{_,_->error("Unexpected write")})
+        val rows=listOf(room(-7,"DIALOG").copy(title="synthetic first"),room(9,"DIALOG").copy(title="synthetic second"))
+        session.refresh()
+        val manual=session.state.value.list.tabs.single()
+        fun assertHidden() {
+            val state=session.state.value
+            assertTrue(state.visibleTabs(rows).isEmpty())
+            assertTrue(state.visibleRooms(rows,null,false,"",null).isEmpty())
+            assertTrue(state.visibleRooms(rows,null,false,"synthetic",null).isEmpty())
+            assertTrue(state.visibleRooms(rows,manual,false,"",null).isEmpty())
+            assertTrue(state.visibleRooms(rows,null,true,"",null).isEmpty())
+        }
+        assertHidden()
+        session.loadArchive()
+        assertTrue(session.state.value.archiveError)
+        assertFalse(session.archive(setOf(9),true))
+        assertHidden()
+        raw="[-7]";session.loadArchive()
+        val restored=session.state.value
+        assertFalse(restored.archiveError)
+        assertEquals(listOf(9L),restored.visibleRooms(rows,null,false,"",null).map { it.id })
+        assertEquals(listOf(-7L),restored.visibleRooms(rows,null,true,"",null).map { it.id })
+        assertEquals(listOf(-7L),restored.visibleRooms(rows,manual,false,"",null).map { it.id })
+    }
+
 }

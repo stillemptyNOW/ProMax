@@ -34,9 +34,22 @@ internal object FolderWire {
         return List(array.length()) { array.get(it) }
     }
 
+    // Exact legacy chat_folder.dart model plus native hideEmpty. Favorites,
+    // emoji and updateTime are verified display/order metadata. Imported or
+    // widget/subject definitions may encode rules we cannot evaluate.
+    private val knownKeys=setOf("id","title","include","filters","options","favorites","hideEmpty",
+        "widgets","filterSubjects","updateTime","sourceId","emoji","error")
     // A restriction we cannot evaluate must never broaden a folder.
     private fun parse(item: JSONObject, key: String): ChatFolder {
         require(!item.hasWireError())
+        require(item.keys().asSequence().all { it in knownKeys })
+        require(item.isNull("sourceId"))
+        require(item.isNull("widgets") || item.getJSONArray("widgets").length()==0)
+        require(item.isNull("emoji") || item.opt("emoji") is String)
+        require(item.isNull("updateTime") || item.wireLong("updateTime")?.let { it>=0L } == true)
+        require(item.values("favorites",10000).all {
+            val raw=id(it);raw.toLongOrNull()?.let { n -> n!=0L && n.toString()==raw } == true
+        })
         val title = (item.opt("title") as? String)?.trim().orEmpty()
         require(title.isNotBlank() && title.length <= 128 && title.none { it.isISOControl() })
         require(item.isNull("filterSubjects") || item.getJSONObject("filterSubjects").length() == 0)
@@ -88,17 +101,22 @@ internal data class FolderState(
     val list: FolderList = FolderList(), val refreshing: Boolean = false, val failed: Boolean = false,
     val archived: Set<Long>? = null, val saving: Boolean = false, val archiveError: Boolean = false
 ) {
-    fun visibleTabs(rooms: Collection<Room>) = list.tabs.filter { folder ->
-        !folder.hideEmpty || rooms.any { folder.contains(it, archived.orEmpty()) }
+    fun visibleTabs(rooms: Collection<Room>):List<ChatFolder> {
+        val known=archived ?:return emptyList()
+        return list.tabs.filter { folder -> !folder.hideEmpty || rooms.any { folder.contains(it,known) } }
     }
 
-    fun visibleRooms(rooms: Collection<Room>, folder: ChatFolder?, archive: Boolean, query: String, peer: Long?) =
-        rooms.filter { room ->
-            val hidden = room.id in archived.orEmpty()
-            val visible = if (archive) hidden else folder?.contains(room, archived.orEmpty()) ?: !hidden
-            visible && (room.title.contains(query, true) || room.preview.contains(query, true) ||
-                (peer != null && room.peer == peer))
+    fun visibleRooms(rooms:Collection<Room>,folder:ChatFolder?,archive:Boolean,query:String,peer:Long?):List<Room> {
+        // Null means the local archive record is unknown/unreadable, not an
+        // empty archive. Keep the list hidden until a genuine read succeeds.
+        val known=archived ?:return emptyList()
+        return rooms.filter { room ->
+            val hidden=room.id in known
+            val visible=if (archive) hidden else folder?.contains(room,known) ?: !hidden
+            visible && (room.title.contains(query,true) || room.preview.contains(query,true) ||
+                (peer!=null && room.peer==peer))
         }.sortedByDescending { it.time }
+    }
 }
 
 // One instance per verified connection. All state transitions run on the session's UI actor.

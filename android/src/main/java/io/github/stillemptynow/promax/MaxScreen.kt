@@ -164,12 +164,15 @@ import java.util.Date
             }
         }
     } else {
-        ProMaxCompactSearch(lookup,{lookup = it},"Чаты, сообщения или ID",Modifier.fillMaxWidth())
+        val state = key(folders) { folders?.state?.collectAsState()?.value ?:
+            if (client.liveAccounts) FolderState() else FolderState(archived=emptySet()) }
         val id = ContactMetadata.parseID(lookup)
-        if (id != null) TextButton(enabled=client.captureProfile(id)!=null,onClick = { lookupContact = client.captureProfile(id) }) { Text("Найти пользователя MAX по ID $id") }
-        val state = key(folders) { folders?.state?.collectAsState()?.value ?: FolderState() }
+        if (state.archived!=null) {
+            ProMaxCompactSearch(lookup,{lookup = it},"Чаты, сообщения или ID",Modifier.fillMaxWidth())
+            if (id != null) TextButton(enabled=client.captureProfile(id)!=null,onClick = { lookupContact = client.captureProfile(id) }) { Text("Найти пользователя MAX по ID $id") }
+        }
         val archived = state.archived.orEmpty()
-        val tabs = remember(client.rooms, state.list, archived) {
+        val tabs = remember(client.rooms, state.list, state.archived) {
             state.visibleTabs(client.rooms.values)
         }
         val active = tabs.firstOrNull { it.id == tab }
@@ -185,14 +188,16 @@ import java.util.Date
                 client.changeArchive(folders, selected, add)
                 selected = emptySet()
             })
-        val rooms = remember(client.rooms, active, archive, archived, lookup) {
+        val rooms = remember(client.rooms, active, archive, state.archived, lookup) {
             state.visibleRooms(client.rooms.values, active, archive, lookup, id)
         }
-        val showArchive = state.archived != null && !archive && active == null && lookup.isBlank()
+        val showArchive = folders != null && state.archived != null && !archive && active == null && lookup.isBlank()
         val roomDesign = client.designPreview?.takeIf { it.scene == OfflineDesignScene.ROOMS }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (folders != null && state.archived == null && !state.archiveError) {
-                CircularProgressIndicator(Modifier.align(Alignment.Center))
+            if (state.archived==null) {
+                if (state.archiveError) ProMaxState("Архив недоступен","Повторите чтение локального архива, чтобы восстановить список чатов.",
+                    Modifier.align(Alignment.Center))
+                else CircularProgressIndicator(Modifier.align(Alignment.Center))
             } else if (rooms.isEmpty() && roomDesign == null && !showArchive) {
                 val searching = lookup.isNotBlank()
                 ProMaxState(
@@ -212,7 +217,7 @@ import java.util.Date
                 items(rooms,key = { it.id }) { row ->
                     val checked = row.id in selected
                     val toggle: () -> Unit = { selected = if (checked) selected - row.id else selected + row.id }
-                    val action = if (state.archived == null || state.saving || row.id == 0L) {
+                    val action = if (folders == null || state.archived == null || state.saving || row.id == 0L) {
                         Modifier.clickable { if (selected.isEmpty()) client.openRoom = row.id }
                     } else Modifier.combinedClickable(onLongClickLabel = "Выбрать чат", onLongClick = toggle,
                         onClick = { if (selected.isEmpty()) client.openRoom = row.id else toggle() })

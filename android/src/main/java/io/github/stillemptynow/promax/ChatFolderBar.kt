@@ -44,7 +44,7 @@ internal fun ChatFolderBar(
     if (state.failed || state.archiveError) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(when {
-                state.archiveError && state.archived == null -> "Архив недоступен. Показаны все чаты."
+                state.archiveError && state.archived == null -> "Не удалось прочитать архив. Список чатов временно скрыт."
                 state.archiveError -> "Архив не сохранён. Выберите чаты повторно."
                 else -> "Не удалось загрузить папки MAX."
             }, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
