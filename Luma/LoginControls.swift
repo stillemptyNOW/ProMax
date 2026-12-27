@@ -123,7 +123,7 @@ struct LoginDeviceEditor: View {
                     }
                 }
                 Section {
-                    Text("Меняются только заявленные имя, ОС и экран. Сессия остаётся WEB. IP и часовой пояс видны MAX. Настройка сохраняется на этом устройстве.")
+                    Text("Меняются только заявленные имя, ОС и экран. Сессия остаётся WEB. Часовой пояс — UTC. MAX видит IP и идентификатор установки. Настройка сохраняется на этом устройстве.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }.autocorrectionDisabled().textInputAutocapitalization(.never)

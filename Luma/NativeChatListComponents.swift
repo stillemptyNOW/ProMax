@@ -116,6 +116,7 @@ private struct ChatListCompactTitle:View {
 }
 
 private struct NativeChatListRowView:View {
+    @Environment(\.locale) private var locale
     let row:NativeListChatRow
     let editing:Bool
     let selected:Bool
@@ -143,8 +144,8 @@ private struct NativeChatListRowView:View {
                         else if row.muted == true { Image(systemName:"bell.slash.fill").font(.caption2).foregroundStyle(.secondary) }
                         Spacer(minLength:4)
                         if let time = row.time {
-                            Text(Calendar.current.isDateInToday(time) ? time.formatted(date:.omitted,time:.shortened) :
-                                 time.formatted(.dateTime.day().month(.abbreviated)))
+                            Text(Calendar.current.isDateInToday(time) ? time.formatted(.dateTime.hour().minute().locale(locale)) :
+                                 time.formatted(.dateTime.day().month(.abbreviated).locale(locale)))
                                 .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
@@ -171,6 +172,7 @@ private struct NativeChatListRowView:View {
 }
 
 struct NativeNewMessageSheet:View {
+    @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
     let people:[NativeListPerson]
     let openExisting:(Int)->Void
@@ -209,7 +211,7 @@ struct NativeNewMessageSheet:View {
                                 VStack(alignment:.leading,spacing:3) {
                                     Text(person.name).font(.subheadline.weight(.medium))
                                     if person.existingChatID == nil { Text("Новый диалог пока недоступен").font(.caption2).foregroundStyle(.secondary) }
-                                    else if let seen=person.lastSeen { Text(seen.formatted(date:.abbreviated,time:.shortened)).font(.caption2).foregroundStyle(.secondary) }
+                                    else if let seen=person.lastSeen { Text(seen.formatted(.dateTime.day().month(.abbreviated).year().hour().minute().locale(locale))).font(.caption2).foregroundStyle(.secondary) }
                                 }
                             }
                         }.buttonStyle(.plain).disabled(person.existingChatID == nil)

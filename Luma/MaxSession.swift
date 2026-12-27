@@ -264,7 +264,9 @@ enum SessionKey {
     @Published private var draftOptions: [Int: DraftOptions] = [:]
     // The queued request has one dispatch owner even before its wire starts.
     private var draftDispatches: [NativeDraftSendLedger.Room: NativeDraftSendLedger.Attempt] = [:]
-    private let network = URLSession(configuration: .ephemeral)
+    private let network = URLSession(configuration:MaxConnectionPrivacy.configuration(),delegate:MaxNoRedirect(),delegateQueue:nil)
+
+    deinit { network.invalidateAndCancel() }
 
     private func close() {
         challenge = ""
@@ -438,7 +440,7 @@ enum SessionKey {
         #endif
         sequence = 0
         var req = URLRequest(url: URL(string: "wss://api.oneme.ru/websocket")!)
-        let agent = "ProMax/0.1.0 (iPhone; iOS \(UIDevice.current.systemVersion))"
+        let agent = MaxConnectionPrivacy.agent
         req.setValue("https://web.max.ru", forHTTPHeaderField: "Origin")
         req.setValue(agent, forHTTPHeaderField: "User-Agent")
         let task = network.webSocketTask(with: req)
@@ -449,6 +451,7 @@ enum SessionKey {
             while !Task.isCancelled {
                 do { try await Task.sleep(for:.seconds(25)) } catch { return }
                 guard self?.socket === task else { break }
+                guard UIApplication.shared.applicationState == .active else { continue }
                 task.sendPing { error in
                     if error != nil { Task { @MainActor in if self?.socket === task { self?.lost() } } }
                 }
@@ -478,8 +481,7 @@ enum SessionKey {
         let device = UserDefaults.standard.string(forKey:"max.device") ?? UUID().uuidString.lowercased()
         UserDefaults.standard.set(device,forKey:"max.device")
         let model = LoginDevice.restore(UserDefaults.standard.string(forKey:LoginDevice.key))
-        let screen = UIScreen.main
-        let profile: Fields = ["deviceType":"WEB","pushDeviceType":"WEBPUSH","locale":"ru","deviceLocale":"ru","osVersion":model == .standard ? "iOS" : model.os,"deviceName":model == .standard ? "ProMax iPhone" : model.name,"headerUserAgent":agent,"isPwa":false,"appVersion":"26.9.6","screen":model == .standard ? "\(Int(screen.bounds.height))x\(Int(screen.bounds.width)) \(screen.scale)x" : model.screen,"timezone":TimeZone.current.identifier]
+        let profile = MaxConnectionPrivacy.profile(model)
         let hello = try await request(6,["deviceId":device,"userAgent":profile])
         guard socket === task else { throw WireError.disconnected }
         try acceptHandshake(hello)
@@ -667,7 +669,7 @@ enum SessionKey {
         stage = .syncing
         let current = generation
         let expectedOwner = provisionalLogin.expectedOwner
-        let response = try await request(19, ["token":token,"interactive":true,"presenceSync":-1,"chatsSync":-1,"contactsSync":-1])
+        let response = try await request(19, ["token":token,"interactive":false,"presenceSync":-1,"chatsSync":-1,"contactsSync":-1])
         guard current == generation else { throw WireError.disconnected }
         guard Self.authReplySucceeded(response) else { throw WireError.rejected }
         guard let profile = response["profile"] as? Fields, let me = profile["contact"] as? Fields,
@@ -1460,7 +1462,7 @@ extension MaxSession {
 extension MaxSession {
     func delayed(_ chat:Int) async throws -> [RemoteMessage] {
         guard stage == .ready, let scope = deletionScope(chat) else { throw WireError.missing }
-        let page = try await request(49,["chatId":chat,"itemType":"DELAYED","from":1,"backward":150,"forward":0,"backwardTime":0,"forwardTime":0,"getChat":false,"getMessages":true,"interactive":true])
+        let page = try await request(49,["chatId":chat,"itemType":"DELAYED","from":1,"backward":150,"forward":0,"backwardTime":0,"forwardTime":0,"getChat":false,"getMessages":true,"interactive":false])
         guard stage == .ready, deletionScope(chat) == scope,
               NativeRemoteDeletionWire.matches(page,chat:chat), let rows = page["messages"] as? [Fields] else { throw WireError.malformed }
         // DELAYED is a separate item type: do not infer regular tombstones
@@ -1635,9 +1637,11 @@ extension MaxSession {
         return MaxContactMetadata.exact(response, id: id)
     }
 
-    func searchMessages(_ text:String,in chat:Int) async throws -> [RemoteMessage] {
+    func searchMessages(_ text:String,in chat:Int, admitted: @escaping @MainActor () -> Bool = { true }) async throws -> [RemoteMessage] {
         guard stage == .ready, let scope = deletionScope(chat), !text.isEmpty else { throw WireError.missing }
-        let result = try await request(73,["query":text,"chatId":chat,"count":50])
+        let result = try await request(73,["query":text,"chatId":chat,"count":50],beforeTransmit:{
+            self.stage == .ready && self.deletionScope(chat) == scope && admitted()
+        })
         guard stage == .ready, deletionScope(chat) == scope, NativeRemoteDeletionWire.matchesRegular(result,chat:chat),
               let rows = result["result"] as? [Fields] else { throw WireError.malformed }
         let raw = rows.compactMap { envelope -> Fields? in

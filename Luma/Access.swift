@@ -124,7 +124,7 @@ struct Access: View {
                             .font(.subheadline.bold()).foregroundStyle(scheme == .dark ? Color.yellow : Color.brown)
                         Text(registering ? "MAX предложил создать новый аккаунт. Проверьте имя перед подтверждением." : phone ? "ProMax — экспериментальный клиент. Без двухэтапной проверки вход может завершить другие сеансы MAX." : code ? "Проверьте сообщения в MAX. Код может прийти туда вместо SMS. Никому его не сообщайте." : "Введите пароль двухэтапной проверки MAX. Не передавайте его другим людям.")
                         if phone && model != .standard {
-                            Text("Подмена меняет имя, ОС и параметры экрана в сессии. IP и часовой пояс остаются видимыми. MAX может запросить дополнительную проверку.")
+                            Text("Подмена меняет имя, ОС и параметры экрана в сессии. Часовой пояс — UTC. IP остаётся видимым. MAX может запросить дополнительную проверку.")
                         }
                     }.font(.footnote).frame(maxWidth:.infinity,alignment:.leading).padding(16)
                         .background(.orange.opacity(0.10),in:RoundedRectangle(cornerRadius:22))
@@ -134,7 +134,7 @@ struct Access: View {
                         Text(phone ? "Получить код" : registering ? "Создать аккаунт" : "Продолжить").font(.headline).frame(maxWidth:.infinity,minHeight:28)
                     }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
                         .disabled(phone ? country.number(digits) == nil : registering ? !validName : input.isEmpty)
-                    Text("Данные отправляются напрямую в MAX. Сессия WEB сохраняется в Связке ключей iPhone.")
+                    Text("MAX видит IP и идентификатор установки. Точная версия iOS и местный часовой пояс не отправляются. Сессия WEB хранится в Связке ключей.")
                         .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
                 if !phone && !session.busy {

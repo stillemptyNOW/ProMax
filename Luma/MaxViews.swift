@@ -283,6 +283,8 @@ struct MaxConversation: View {
     @State private var searching = false
     @State private var searchError = false
     @State private var queryID = UUID()
+    @State private var searchPermission: NativeRemoteDeletionLedger.Scope?
+    @State private var askSearch = false
     @State private var confirm = false
     @AppStorage("confirmFirst") private var protect = true
     @AppStorage("showGreeting") private var greeting = false
@@ -322,6 +324,10 @@ struct MaxConversation: View {
                     }
                 }.padding(.horizontal,10).padding(.vertical,5)
             }
+            // Clip only the scrolling transcript to the safe viewport;
+            // the navigation controls keep their individual glass backgrounds.
+            .padding(.top,1)
+            .clipped()
             .accessibilityIdentifier("conversation-scroll")
             .background { NativeConversationWallpaper(chat:chat.id,room:draftRoom) }
             .proMaxCanvas().defaultScrollAnchor(.bottom)
@@ -378,8 +384,7 @@ struct MaxConversation: View {
             }.proMaxCanvas()
         }
         .onChange(of:search) { _,_ in
-            queryID = UUID()
-            searching = false
+            cancelRemoteSearch()
             results = nil
             resultsScope = nil
             searchError = false
@@ -387,7 +392,21 @@ struct MaxConversation: View {
         .onChange(of:session.remoteDeletionRevision) { _,_ in
             if let resultsScope, let results { self.results = session.visibleRemoteMessages(results,in:resultsScope) }
         }
-        .onSubmit(of:.search) { searchServer() }
+        .onSubmit(of:.search) {
+            guard !search.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                  !searching, let scope = session.remoteMessageScope(chat.id) else { return }
+            searchPermission = scope
+            askSearch = true
+        }
+        .alert("Искать на сервере MAX?",isPresented:$askSearch) {
+            Button("Отправить запрос") {
+                if let scope = searchPermission { searchServer(scope) }
+                searchPermission = nil
+            }
+            Button("Искать только на устройстве",role:.cancel) { searchPermission = nil }
+        } message: {
+            Text("Поиск по загруженным сообщениям уже работает на устройстве. Для поиска по всей истории MAX получит текст запроса и ID чата.")
+        }
         .navigationTitle(chat.title).navigationBarTitleDisplayMode(.inline)
         // The default navigation toolbar centers principal content; the
         // editor role previously shifted the capsule to the leading edge.
@@ -409,7 +428,7 @@ struct MaxConversation: View {
                 }
             }
         }
-        .searchable(text:$search,prompt:"Поиск по чату · Enter для MAX")
+        .searchable(text:$search,prompt:"Поиск на устройстве · Enter для MAX")
         .navigationDestination(item:$profileDestination) { route in
             if authorizedProfileDestination == route, let currentChat = session.chats[route.room.chat] {
                 MaxContactProfile(id:route.peer,knownName:session.names[route.peer] ?? currentChat.title,showChat:false)
@@ -424,8 +443,8 @@ struct MaxConversation: View {
         .onChange(of:text) { _,value in
             if !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { recording.cancel() }
         }
-        .onDisappear { visible = false; recording.cancel() }
-        .onChange(of:scenePhase) { _, phase in if phase != .active { recording.cancel() } }
+        .onDisappear { visible = false; recording.cancel(); cancelRemoteSearch() }
+        .onChange(of:scenePhase) { _, phase in if phase != .active { recording.cancel(); cancelRemoteSearch() } }
         .onChange(of:session.account) { _,_ in
             profileDestination = nil
             recording.cancel()
@@ -460,15 +479,24 @@ struct MaxConversation: View {
         }
     }
 
-    private func searchServer() {
+    private func cancelRemoteSearch() {
+        searchPermission = nil
+        askSearch = false
+        queryID = UUID()
+        searching = false
+    }
+
+    private func searchServer(_ scope: NativeRemoteDeletionLedger.Scope) {
         let term = search.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !term.isEmpty, !searching, let scope = session.remoteMessageScope(chat.id) else { return }
+        guard !term.isEmpty, !searching, visible, scenePhase == .active, session.remoteMessageScope(chat.id) == scope else { return }
         let current = UUID()
         queryID = current
         searching = true
         searchError = false
         Task {
-            let hits = try? await session.searchMessages(term,in:chat.id)
+            let hits = try? await session.searchMessages(term,in:chat.id) {
+                visible && scenePhase == .active && queryID == current && session.remoteMessageScope(chat.id) == scope
+            }
             guard queryID == current else { return }
             searching = false
             guard session.remoteMessageScope(chat.id) == scope else { results = nil; resultsScope = nil; return }
