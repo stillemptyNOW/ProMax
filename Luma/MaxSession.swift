@@ -38,6 +38,10 @@ struct RemoteMessage: Identifiable {
     }
     let replyReference: ReplyReference?
     fileprivate var plainSendReceipt: NativeOwnDeletion.Receipt?
+    // Receipt eligibility and previous SEND acknowledgement are distinct.
+    // Even an acknowledged row without a deletion receipt must not serve
+    // as a new notification witness for another in-flight SEND.
+    fileprivate var acknowledgedSend = false
     let editable: Bool
     let fire:Int?
     private(set) var spans:[Fields]
@@ -1134,6 +1138,71 @@ enum SessionKey {
         return row
     }
 
+    // IDs already known at actual wire admission cannot prove this SEND
+    // created a new message. Keep only numeric identity, not message bodies.
+    private func knownSendIDs(in chat:Int) -> Set<Int> {
+        var ids = Set((messages[chat] ?? []).compactMap { Int($0.id) }.filter { $0 > 0 })
+        if let previewID = chats[chat]?.previewMessageID { ids.insert(previewID) }
+        return ids
+    }
+
+    private func sameOptionalSendText(_ a:String?,_ b:String?) -> Bool {
+        switch (a,b) {
+        case (nil,nil): return true
+        case (let left?,let right?): return left.utf8.elementsEqual(right.utf8)
+        default: return false
+        }
+    }
+
+    private func sameSendNotification(_ existing:RemoteMessage,_ confirmed:RemoteMessage) -> Bool {
+        guard existing.id == confirmed.id, existing.sender == confirmed.sender,
+              existing.time == confirmed.time, existing.text.utf8.elementsEqual(confirmed.text.utf8),
+              existing.fire == confirmed.fire, existing.editable == confirmed.editable,
+              !existing.isDeletedReplyPlaceholder, !existing.acknowledgedSend, existing.plainSendReceipt == nil,
+              sameOptionalSendText(existing.quote,confirmed.quote), existing.quoteSender == confirmed.quoteSender,
+              (existing.replyReference == nil) == (confirmed.replyReference == nil),
+              existing.replyReference?.id == confirmed.replyReference?.id,
+              existing.replyReference?.chat == confirmed.replyReference?.chat,
+              existing.replyReference?.ambiguousChat == confirmed.replyReference?.ambiguousChat else { return false }
+        if existing.spans.isEmpty && confirmed.spans.isEmpty { return true }
+        // The wire encoder is deterministic for native span shapes. Unknown
+        // or unencodable shapes cannot corroborate this exact SEND.
+        guard let left = try? MaxFrame.pack(64,0,["elements":existing.spans]),
+              let right = try? MaxFrame.pack(64,0,["elements":confirmed.spans]) else { return false }
+        return left == right
+    }
+
+    private func canInstallSend(_ row:RemoteMessage,in chat:Int,knownAtDispatch:Set<Int>) -> Bool {
+        guard let id = positiveMessageID(row.id), !knownAtDispatch.contains(id) else { return false }
+        // A noncanonical numeric alias also counts as a conflict, not a
+        // separate message. Only a genuinely new exact notification can
+        // corroborate the current correlated ACK.
+        let matching = (messages[chat] ?? []).filter { Int($0.id) == id }
+        guard matching.count <= 1 else { return false }
+        if let existing = matching.first, !sameSendNotification(existing,row) { return false }
+        if let preview = chats[chat], preview.previewMessageID == id,
+           (preview.time != row.time || !preview.preview.utf8.elementsEqual(row.text.utf8)) { return false }
+        return true
+    }
+
+    private func rejectConflictingSend(_ row:RemoteMessage,in chat:Int) {
+        if let id = positiveMessageID(row.id), var existing = messages[chat] {
+            var revoked = false
+            for index in existing.indices where Int(existing[index].id) == id {
+                if existing[index].plainSendReceipt != nil {
+                    existing[index].plainSendReceipt = nil
+                    revoked = true
+                }
+            }
+            // Preserve all visible content; deliberately revoke any now
+            // ambiguous destructive capability, including captured copies.
+            if revoked { messages[chat] = existing }
+        }
+        // Do not immediately merge a history response over the conflicting
+        // known row. The SEND remains uncertain until explicit reconciliation.
+        issue = "MAX вернул противоречивый ID сообщения. Проверьте историю перед повтором."
+    }
+
     func send(_ text: String, to id: Int, reply:RemoteMessage? = nil, formatted:Bool = false, at date:Date? = nil, notify:Bool = true) async -> Bool {
         guard let scope = remoteMessageScope(id) else { return false }
         return await transmitText(text,to:id,reply:reply,formatted:formatted,at:date,notify:notify,scope:scope,attempt:nil)
@@ -1161,6 +1230,7 @@ enum SessionKey {
             }
             let cancellation = ActionCancellation()
             var dispatchAdmitted = false
+            var knownAtDispatch = Set<Int>()
             let result = try await withTaskCancellationHandler {
                 try await request(64,["chatId":id,"message":body,"notify":notify],beforeTransmit: {
                     guard cancellation.allowed, self.remoteMessageScope(id) == scope,
@@ -1169,6 +1239,7 @@ enum SessionKey {
                         guard attempt.room.account == owner, attempt.room.generation == current,
                               attempt.room.chat == id, self.draftLedger.beginTransmission(attempt) else { return false }
                     }
+                    if expectedTime == nil { knownAtDispatch = self.knownSendIDs(in:id) }
                     dispatchAdmitted = true
                     return true
                 })
@@ -1183,6 +1254,11 @@ enum SessionKey {
                 return true
             }
             if let confirmed, var row = RemoteMessage(confirmed) {
+                guard canInstallSend(row,in:id,knownAtDispatch:knownAtDispatch) else {
+                    rejectConflictingSend(row,in:id)
+                    return false
+                }
+                row.acknowledgedSend = true
                 // A delivered SEND still reconciles after cancellation;
                 // it may not grant a new destructive action capability.
                 if let plainPeer, cancellation.allowed, !Task.isCancelled, deletionPeer(id) == plainPeer {
