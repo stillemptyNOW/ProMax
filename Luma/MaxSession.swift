@@ -179,7 +179,19 @@ enum SessionKey {
     private var retry: Task<Void,Never>?
     @Published var exhausted = Set<Int>()
     @Published var loading = Set<Int>()
-    private(set) var account = 0
+    private lazy var deviceReminderCenter = MessageReminders.device()
+    #if DEBUG
+    private lazy var fixtureReminderCenter = MessageReminders.preview()
+    #endif
+    var messageReminders: MessageReminders {
+        #if DEBUG
+        if fixture != nil { return fixtureReminderCenter }
+        #endif
+        return deviceReminderCenter
+    }
+    private(set) var account = 0 {
+        didSet { if account > 0 { messageReminders.bind(account) } }
+    }
     private var challenge = ""
     // A single user-initiated retry belongs to this in-memory, current connection.
     // The local minimum mirrors the legacy UI; it is not a promise from MAX.
@@ -760,6 +772,7 @@ enum SessionKey {
     }
 
     private func resetLocalState() {
+        messageReminders.signOut()
         logoutEpoch += 1
         provisionalLogin.clear()
         close()
@@ -1054,6 +1067,8 @@ enum SessionKey {
     private func recordDeletedIDs(_ scope: NativeRemoteDeletionLedger.Scope, ids: Set<Int>) -> Bool {
         let wasQuarantined = remoteDeletions.isQuarantined(scope)
         guard remoteDeletions.observe(scope,ids:ids) else { return false }
+        messageReminders.deleted(account:scope.owner,chat:scope.chat,
+                                 messages:remoteDeletions.isQuarantined(scope) ? nil : ids)
         if !wasQuarantined { noteDeletionQuarantine(scope) }
         return true
     }
@@ -1082,6 +1097,7 @@ enum SessionKey {
             guard let scope = deletionScope(chat) else { return }
             let wasQuarantined = remoteDeletions.isQuarantined(scope)
             guard remoteDeletions.quarantine(scope) else { return }
+            messageReminders.deleted(account:scope.owner,chat:scope.chat,messages:nil)
             if !wasQuarantined { noteDeletionQuarantine(scope) }
             reconcileDeletedChat(scope); reconcileReferences(to:chat)
         }

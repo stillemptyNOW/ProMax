@@ -153,6 +153,20 @@ struct ConversationBubble: View {
     @State private var local = false
     @State private var update = false
     @State private var failure = false
+    // Pin only identifiers while the picker is presented, not a second copy
+    // of message content. Revalidate the live bubble/room on each admission.
+    private struct ReminderTarget {
+        let room:NativeDraftSendLedger.Room
+        let id:Int
+        let sender:Int
+        let time:Int
+    }
+    @State private var reminding: ReminderTarget?
+    private func permitsReminder(_ pending:ReminderTarget) -> Bool {
+        guard let live = target, live.room == pending.room, live.id == pending.id,
+              live.message.sender == pending.sender, live.message.time == pending.time else { return false }
+        return allows(live)
+    }
     @State private var reaction: String?
     @Environment(\.scenePhase) private var forwardPhase
     @State private var forwardPicker: MaxSession.ForwardPicker?
@@ -296,6 +310,12 @@ struct ConversationBubble: View {
             Button("Закрыть") { bookmarkNotice=nil }
         } message:{ Text(bookmarkNotice ?? "") }
         .alert("Не удалось применить изменение",isPresented:$failure) { Button("Закрыть") {} }
+        .sheet(isPresented:Binding(get:{ reminding != nil },set:{ if !$0 { reminding = nil } })) {
+            if let captured = reminding {
+                NewMessageReminderSheet(reminders:session.messageReminders,owner:captured.room.account,
+                    chat:captured.room.chat,message:captured.id,allowed:{ permitsReminder(captured) })
+            }
+        }
     }
 
     @ViewBuilder private var demoMedia: some View {
@@ -497,6 +517,10 @@ struct ConversationBubble: View {
             catch MessageBookmarkIndex.Failure.full { bookmarkNotice="Список заполнен. Уберите ненужную закладку." }
             catch { bookmarkNotice="Не удалось сохранить закладку." }
         }
+        Button("Напомнить",systemImage:"bell.badge") {
+            if allows(captured) { reminding = ReminderTarget(room:captured.room,id:captured.id,
+                sender:captured.message.sender,time:captured.message.time) }
+        }.accessibilityIdentifier("message-reminder-open")
         Button("Копировать",systemImage:"doc.on.doc") { if allows(captured) { UIPasteboard.general.string = value } }
         Divider()
         Button("Изменить локально",systemImage:"iphone") { beginEdit(captured,deviceOnly:true) }

@@ -808,6 +808,13 @@ private struct NativeNotificationSettings: View {
                 }
             } footer: { Text("Оповещения при активном соединении ProMax с MAX.") }
             Section {
+                NavigationLink("Напоминания о сообщениях") {
+                    PendingMessageRemindersView(scope:session.chatListConnectionScope)
+                        .id(session.chatListConnectionScope)
+                }.disabled(session.chatListConnectionScope == nil).proMaxRow()
+                    .accessibilityIdentifier("message-reminder-list")
+            }
+            Section {
                 Button("Web Push для закрытого приложения") { push = true }
                     .disabled(ScreenshotFixture.active || session.stage != .ready).proMaxRow()
             } footer: { Text("Отдельное подключение через веб-приложение на этом iPhone.") }
