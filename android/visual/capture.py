@@ -247,6 +247,67 @@ def channel_filter():
     absent("Семейный чат", anchor="Дневник дизайна")
 
 
+def loaded_chat_search_roundtrip():
+    # The screenshot APK has no Internet permission. Exercise the real local
+    # search in its existing conversation, never inject or claim server hits.
+    hint = "Поиск по чату"
+    close = "Закрыть поиск"
+    found = "Посмотри, здесь собрала всё:"
+    unrelated = "Спасибо, уже открываю"
+    quote = "Цитата: Посмотрим макет вместе?"
+    empty = "Сообщения не найдены"
+
+    def open_search():
+        tap("Открыть пользователя", allow_merged=True)
+        tap(hint, allow_merged=True)
+        node(close, allow_merged=True)
+        node(hint, allow_merged=True)
+
+    def assert_chat_restored():
+        node("Открыть пользователя", allow_merged=True)
+        node(unrelated, allow_merged=True)
+        node(quote, allow_merged=True)
+        node(found, allow_merged=True)
+        absent(close, anchor=unrelated)
+
+    open_search()
+    # Case-insensitive match for one existing URL. Check the message body,
+    # not merely the same text in the editable query field.
+    tap(hint, allow_merged=True)
+    term = "EXAMPLE.COM"
+    adb("shell", "input", "text", term)
+    node(term, allow_merged=True)
+    node(found, allow_merged=True)
+    absent(unrelated, anchor=found)
+    absent(quote, anchor=found)
+
+    # Clear the actual editable field using native input, while still in
+    # search. The unrelated message and old history must reappear.
+    adb("shell", "input", "keyevent", "KEYCODE_MOVE_END", *(["KEYCODE_DEL"] * len(term)))
+    node(hint, allow_merged=True)
+    node(unrelated, allow_merged=True)
+    absent("Искать на сервере MAX", anchor=unrelated)
+
+    tap(hint, allow_merged=True)
+    nonmatch = "no-match-48129"
+    adb("shell", "input", "text", nonmatch)
+    node(nonmatch, allow_merged=True)
+    node(empty, allow_merged=True)
+    absent(found, anchor=empty)
+    absent(unrelated, anchor=empty)
+
+    # The header back button must close search, not leave the conversation.
+    tap("Назад", allow_merged=True)
+    assert_chat_restored()
+    open_search()
+    # Reopening must begin empty, and system Back (no focused text field)
+    # must return to the same conversation too.
+    absent(nonmatch, anchor=hint)
+    node(unrelated, allow_merged=True)
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    assert_chat_restored()
+
+
 def capture():
     global launcher_recoveries
     launcher_recoveries = 0
@@ -296,6 +357,7 @@ def capture():
             node("example.com", allow_merged=True)
             node("Прочитано собеседником", allow_merged=True)
             node("Отправлено, подтверждено MAX", allow_merged=True)
+            loaded_chat_search_roundtrip()
         elif scene == "settings":
             tap("Оформление", allow_merged=True)
             node("OLED Black использует чёрный фон.", allow_merged=True)

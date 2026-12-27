@@ -482,12 +482,13 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
     val clock = remember { java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()) }
     LaunchedEffect(room.id) { client.load(room.id) }
     LaunchedEffect(query) { results = null; resultsScope = null }
-    BackHandler {
-        if (deleting) return@BackHandler
+    fun backFromConversation() {
+        if (deleting) return
         if (selectedDeletes.isNotEmpty()) selectedDeletes = emptySet()
         else if (searching) { searching = false; query = "" }
         else if (!sending) exit()
     }
+    BackHandler { backFromConversation() }
     fun captureSubmission(): AndroidTextSubmission? {
         val expected = sendScope ?: return null
         if (sending || sendWarning != null || !replyVisible || !restored || draft.isBlank() ||
@@ -568,7 +569,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
     val header: @Composable (Boolean) -> Unit = { glass ->
         val capsule = if (glass) headerSurface.copy(alpha=0.76f) else headerSurface
         Row(Modifier.fillMaxWidth().heightIn(min=52.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
-            IconButton(onClick={ if (selectionMode) selectedDeletes=emptySet() else exit() },
+            IconButton(onClick={ backFromConversation() },
                 enabled=!sending && !deleting,modifier=Modifier.size(48.dp).clip(CircleShape).background(capsule).border(1.dp,headerEdge,CircleShape)) {
                 if (selectionMode || !oled) Icon(if (selectionMode) Icons.Default.Close else Icons.Default.ArrowBack,
                     if (selectionMode) "Отменить выбор" else "Назад",modifier=Modifier.size(22.dp))
