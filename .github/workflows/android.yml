@@ -42,7 +42,7 @@ jobs:
           tools="$ANDROID_HOME/build-tools/36.0.0"
           "$tools/apksigner" sign --ks "$key" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out ProMax-universal.apk android/build/outputs/apk/release/*unsigned.apk
           "$tools/apksigner" verify --print-certs ProMax-universal.apk | grep -F e83be69ec2ea9cc8f418b533636c1a114824bfc05a940fca6060205f390d72b6
-          "$tools/aapt" dump badging ProMax-universal.apk | grep -F "package: name='io.github.stillemptynow.promax.preview' versionCode='5005'"
+          "$tools/aapt" dump badging ProMax-universal.apk | grep -F "package: name='io.github.stillemptynow.promax.preview' versionCode='5006'"
       - uses: actions/upload-artifact@v4
         with:
           name: ProMax-Android

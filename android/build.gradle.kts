@@ -9,8 +9,8 @@ android {
         applicationId = "io.github.stillemptynow.promax.preview"
         minSdk = 26
         targetSdk = 37
-        versionCode = 5005
-        versionName = "0.1.0-beta"
+        versionCode = 5006
+        versionName = "0.1.1-rc1"
     }
     // An isolated CI-only UI preview: debug signing; no shared app data or Internet.
     buildTypes {
