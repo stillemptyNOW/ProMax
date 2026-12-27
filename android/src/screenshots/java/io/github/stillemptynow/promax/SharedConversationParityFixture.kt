@@ -1,6 +1,5 @@
 package io.github.stillemptynow.promax
 
-import org.json.JSONArray
 import org.json.JSONObject
 
 /** Synthetic cross-platform screenshot dataset. Only the network-disabled screenshots source set compiles it. */
@@ -11,11 +10,17 @@ internal fun sharedConversationParityFixture(): OfflineUiSnapshot {
     val room=41L
     val scope=ReceiptScope(owner,0,room)
     fun row(id:Long, at:Long, author:Long, text:String, quote:String?=null): Line {
-        val fields=JSONObject().put("id",id).put("time",at).put("sender",author).put("chatId",room)
+        val fields=JSONObject().put("id",id).put("time",at).put("sender",author).put("chatId",room).put("text",text)
         val ack=if (author==owner) checkNotNull(scope.confirmed(fields,JSONObject().put("chatId",room))) else null
         if (quote!=null) fields.put("link",JSONObject().put("type","REPLY").put("chatId",room)
             .put("message",JSONObject().put("id",108L).put("sender",peer).put("text",quote)))
-        return checkNotNull(AndroidMessageRows.parse(fields,scope,ack)).copy(editable=false)
+        val parsed=checkNotNull(AndroidMessageRows.parse(fields,scope,ack))
+        // Fail closed on fixture drift before rendering the screenshot. In
+        // particular a missing wire text would otherwise render as an event.
+        check(parsed.text==text && parsed.quote==quote && parsed.quoteSender==(if (quote==null) null else peer)) {
+            "Parity fixture message $id lost text or reply metadata"
+        }
+        return parsed.copy(editable=false)
     }
     val lines=listOf(
         row(96,now-390000,2,"Всё в силе на сегодня?"),
