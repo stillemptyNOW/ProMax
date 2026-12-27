@@ -11,9 +11,11 @@ struct RemoteChat: Identifiable {
     var unread: Int
     var muted: Bool
     var peerReadMark: Int? = nil
-    enum Metadata: Hashable { case title, peer, muted, unread, peerReadMark }
+    enum Metadata: Hashable { case title, peer, muted, unread, peerReadMark, kind }
     // Identity of preview text, if the server provided a canonical ID.
     var previewMessageID: Int? = nil
+    // Actual server chat.type only. Unknown/partial data is not inferred.
+    var kind: NativeListChatKind? = nil
     var knownMetadata: Set<Metadata> = []
     var liveMetadata: Set<Metadata> = []
 }
@@ -196,6 +198,28 @@ enum SessionKey {
         return verifiedCallConnection
     }
 
+    // Reuse the already authenticated connection witness rather than
+    // inventing a generation from displayed chats or a saved credential.
+    var chatListConnectionScope:NativeChatListConnectionScope? {
+        guard !busy,let connection=currentCallConnection,connection.account > 0 else { return nil }
+        return NativeChatListConnectionScope(owner:connection.account,generation:connection.generation)
+    }
+    @Published private(set) var chatFolderRevision:UInt64 = 0
+
+    func requestNativeFolder(_ opcode:Int,payload:Fields,scope:NativeChatListConnectionScope) async throws -> Fields {
+        guard chatListConnectionScope == scope,NativeFolderWire.validRequest(opcode,payload:payload) else {
+            throw WireError.missing
+        }
+        try Task.checkCancellation()
+        let response = try await request(opcode,payload,beforeTransmit:{
+            !Task.isCancelled && self.chatListConnectionScope == scope
+        })
+        try Task.checkCancellation()
+        guard chatListConnectionScope == scope else { throw WireError.disconnected }
+        guard Self.authReplySucceeded(response) else { throw WireError.rejected }
+        return response
+    }
+
     private func revokeCallConnection() {
         verifiedCallConnection = nil
         callInbox.current = nil
@@ -266,6 +290,9 @@ enum SessionKey {
     // Deterministic wait before the actual synthetic wire admission guard.
     // Exists only with the DEBUG fixture; never used by live connections.
     var beforeSendFixture: (() async -> Void)?
+    // Synthetic fixture only: let tests hold a folder read immediately
+    // before the real beforeTransmit admission check. No live wire hook.
+    var beforeFolderGetFixture: (() async -> Void)?
     private(set) var fixtureDrafts: [String: String] = [:]
     func replaceFixtureDraft(_ text: String, account: Int, chat: Int) {
         guard fixture != nil else { return }
@@ -318,6 +345,7 @@ enum SessionKey {
         #if DEBUG
         if let fixture {
             if op == 64, let beforeSendFixture { await beforeSendFixture() }
+            if op == NativeFolderWire.get, let beforeFolderGetFixture { await beforeFolderGetFixture() }
             guard beforeTransmit?() != false else { throw BeforeTransmissionError.blocked }
             if op == 64, let delayedSendFixture { return try await delayedSendFixture(data) }
             return try fixture(op,data)
@@ -429,7 +457,10 @@ enum SessionKey {
                 let saved = try credentials?.candidate()
                 removalFailure = nil
                 if saved == nil && value.isEmpty {
-                    if stage == .offline { close() }
+                    // A ready refresh without a persisted credential must
+                    // revoke its authenticated transport/call/draft scope
+                    // before showing login. Do not erase local account data.
+                    if stage == .offline || stage == .ready { close() }
                     stage = .initial
                     return
                 }
@@ -635,6 +666,10 @@ enum SessionKey {
             } else { dialogPeer = nil }
             var entry = RemoteChat(id:id,peer:dialogPeer,title:title ?? "Чат \(id)",preview:last?["text"] as? String ?? "",time:last?["time"] as? Int ?? 0,unread:unread ?? 0,muted:muted ?? false)
             entry.previewMessageID = NativeRemoteDeletionWire.messageID(last?["id"])
+            if item["type"] != nil {
+                entry.kind = NativeListChatKind.parse(type)
+                entry.knownMetadata.insert(.kind)
+            }
             if title != nil { entry.knownMetadata.insert(.title) }
             if let type, type != "DIALOG" || dialogPeer != nil { entry.knownMetadata.insert(.peer) }
             if let peer = dialogPeer, let mark = MaxReadReceiptPolicy.mark(participants?[String(peer)]) {
@@ -657,6 +692,7 @@ enum SessionKey {
                 }
                 if preserve.contains(.title) { entry.title = current.title }
                 if preserve.contains(.peer) { entry.peer = current.peer }
+                if preserve.contains(.kind) { entry.kind = current.kind }
                 if entry.peer == current.peer {
                     // A valid peer watermark is monotonic. Missing, malformed
                     // or older snapshots cannot roll it back.
@@ -1122,6 +1158,14 @@ enum SessionKey {
     private func event(_ frame: MaxFrame) {
         guard stage == .ready || stage == .syncing else { return }
         let data = frame.fields
+        if frame.opcode == NativeFolderWire.notification {
+            // Notification is an invalidation, never an authoritative delta.
+            if chatListConnectionScope != nil,
+               NativeFolderWire.matchesNotification(cmd:frame.cmd,opcode:frame.opcode,fields:data) {
+                chatFolderRevision &+= 1
+            }
+            return
+        }
         var alert = false
         // An unauthenticated/reconnecting transport must not ring, even if the
         // old display stage has not changed yet. Do not poison the replay

@@ -1,0 +1,354 @@
+import SwiftUI
+import UIKit
+import UserNotifications
+
+private struct NativeHomeLease:Hashable {
+    let connection:NativeChatListConnectionScope
+    let store:NativeChatListStore.Scope
+}
+private struct NativeChatListRoute:Hashable {
+    let chatID:Int
+    let lease:NativeHomeLease
+}
+private enum NativeHomeSheetKind:Hashable {
+    case notes, push, deviceContacts, lookup(Int), storyArchive
+}
+private struct NativeHomeSheetRoute:Identifiable,Hashable {
+    let kind:NativeHomeSheetKind
+    let lease:NativeHomeLease
+    var archivedLookupAcknowledged:Bool = false
+    var id:Self { self }
+}
+private struct NativeHomeStoryRoute:Identifiable {
+    let story:SavedStory
+    let lease:NativeHomeLease
+    var id:UUID { story.id }
+}
+
+@MainActor
+struct NativeMaxHome: View {
+    @EnvironmentObject private var session:MaxSession
+    @Environment(\.scenePhase) private var phase
+    @StateObject private var listStore=NativeChatListStore()
+    @State private var activeConnection:NativeChatListConnectionScope?
+    @State private var route:NativeChatListRoute?
+    @State private var search=""
+    @State private var signOut=false
+    @State private var pendingSignOut:NativeHomeLease?
+    @State private var presentation:NativeHomeSheetRoute?
+    @State private var pendingArchivedLookup:NativeHomeSheetRoute?
+    @State private var showLocalStories=false
+    @State private var localStories:[SavedStory] = []
+    @State private var localThumbnails:[UUID:UIImage] = [:]
+    @State private var openedStory:NativeHomeStoryRoute?
+    @State private var storyIssue=false
+    @AppStorage("max.alerts") private var alerts=false
+
+    private var validLease:NativeHomeLease? {
+        guard let live=session.chatListConnectionScope,live==activeConnection,
+              let scope=listStore.scope else { return nil }
+        return NativeHomeLease(connection:live,store:scope)
+    }
+    private func isCurrent(_ lease:NativeHomeLease) -> Bool { validLease == lease }
+
+    private var rows:[NativeListChatRow] {
+        guard validLease != nil,listStore.archiveReady else { return [] }
+        return session.chats.values.sorted {
+            $0.time == $1.time ? $0.id < $1.id : $0.time > $1.time
+        }.map { chat in
+            let time = MaxReadReceiptPolicy.mark(chat.time).map { Date(timeIntervalSince1970:Double($0)/1000) }
+            // Current preview comes exclusively from MaxSession, including
+            // V3's remove-only reconciliation. No second preview cache.
+            // There is no verified cross-route chat-lock integration; never
+            // invent a protected state or a server avatar from a name.
+            return NativeListChatRow(id:chat.id,title:chat.title,
+                peerID:chat.knownMetadata.contains(.peer) ? chat.peer:nil,
+                preview:chat.preview.isEmpty ? nil:chat.preview,time:time,
+                unread:chat.knownMetadata.contains(.unread) && chat.unread >= 0 ? chat.unread:nil,
+                muted:chat.knownMetadata.contains(.muted) ? chat.muted:nil,
+                kind:chat.kind,protected:false)
+        }
+    }
+
+    private var people:[NativeListPerson] {
+        guard validLease != nil,listStore.archiveReady else { return [] }
+        var seen=Set<Int>()
+        return rows.compactMap { chat in
+            // Known exact dialog peers only. The local archive stays hidden
+            // in the new-message list/search as well as ordinary folders.
+            guard !listStore.archived.contains(chat.id),chat.kind == .dialog,
+                  let peer=chat.peerID,peer > 0,peer != session.account,
+                  seen.insert(peer).inserted else { return nil }
+            return NativeListPerson(id:peer,name:session.names[peer] ?? chat.title,
+                                    existingChatID:chat.id,lastSeen:nil)
+        }
+    }
+
+    private var storyTiles:[NativeListStory] {
+        guard let lease=validLease,showLocalStories,phase == .active,!ScreenshotFixture.active else { return [] }
+        return localStories.map { story in
+            NativeListStory(id:story.id.uuidString,
+                name:localStories.count == 1 ? "Моя история":story.added.formatted(date:.omitted,time:.shortened),
+                local:true,thumbnail:localThumbnails[story.id],open:{
+                    guard isCurrent(lease),showLocalStories,phase == .active,
+                          localStories.contains(where:{$0.id==story.id}) else { return }
+                    openedStory=NativeHomeStoryRoute(story:story,lease:lease)
+                })
+        }
+    }
+
+    var body:some View {
+        NavigationStack {
+            homeContent
+            .navigationDestination(item:$route) { route in
+                if isCurrent(route.lease),listStore.archiveReady,let chat=session.chats[route.chatID] {
+                    MaxConversation(chat:chat)
+                } else {
+                    ContentUnavailableView("Подключение изменилось",systemImage:"lock")
+                }
+            }
+            .confirmLocalSessionRemoval($signOut) {
+                guard let lease=pendingSignOut,isCurrent(lease) else { pendingSignOut=nil;return }
+                pendingSignOut=nil
+                session.clear()
+                resetPresentation()
+            }
+        }
+        .task(id:session.chatListConnectionScope) {
+            await configure(for:session.chatListConnectionScope)
+        }
+        .onChange(of:session.chatListConnectionScope) { _,next in
+            if next != activeConnection { resetPresentation() }
+        }
+        .onChange(of:session.chatFolderRevision) { _,_ in
+            if let lease=validLease {
+                Task { await listStore.refresh(scope:lease.store) }
+            }
+        }
+        .onChange(of:phase) { _,next in
+            if next == .active && showLocalStories { reloadLocalStories() }
+            else if next != .active { localThumbnails.removeAll();openedStory=nil }
+        }
+        .sheet(item:$presentation,onDismiss:reloadLocalStories) { route in
+            sheetContent(route).proMaxPresentation()
+        }
+        .confirmationDialog("Диалог находится в локальном архиве",isPresented:Binding(
+            get:{ pendingArchivedLookup != nil },set:{ if !$0 { pendingArchivedLookup=nil } }),
+            titleVisibility:.visible,presenting:pendingArchivedLookup) { captured in
+                Button("Открыть профиль MAX") {
+                    guard isCurrent(captured.lease),listStore.archiveReady,
+                          case .lookup(let id)=captured.kind,id > 0 else { return }
+                    pendingArchivedLookup=nil
+                    Task { @MainActor in
+                        await Task.yield()
+                        guard isCurrent(captured.lease),listStore.archiveReady,
+                              presentation == nil,pendingArchivedLookup == nil else { return }
+                        presentation=NativeHomeSheetRoute(kind:captured.kind,lease:captured.lease,
+                                                          archivedLookupAcknowledged:true)
+                    }
+                }
+                Button("Отмена",role:.cancel) {}
+            } message:{ _ in
+                Text("Профиль и чат можно открыть по вашему выбору. Диалог останется в архиве на этом iPhone; архив не блокирует доступ.")
+            }
+        .fullScreenCover(item:$openedStory,onDismiss:reloadLocalStories) { route in
+            if isCurrent(route.lease),showLocalStories,phase == .active {
+                StoryReader(story:route.story,changed:{ changed in
+                    guard isCurrent(route.lease),showLocalStories else { return }
+                    if let index=localStories.firstIndex(where:{ $0.id==changed.id }) { localStories[index]=changed }
+                })
+            } else {
+                ContentUnavailableView("История недоступна",systemImage:"lock")
+            }
+        }
+        .alert("Локальные истории недоступны",isPresented:$storyIssue) { Button("Закрыть",role:.cancel) {} }
+        .alert("ProMax",isPresented:Binding(get:{ session.issue != nil },set:{ if !$0 { session.issue=nil } })) {
+            Button("Закрыть") { session.issue=nil }
+        } message:{ Text(session.issue ?? "") }
+    }
+
+    @ViewBuilder private var homeContent:some View {
+        if let lease=validLease {
+            chatList(lease:lease)
+        } else {
+            VStack(spacing:8) {
+                if session.stage == .ready {
+                    ProgressView("Подготовка списка чатов…")
+                } else {
+                    ContentUnavailableView("Нет подключения",systemImage:"wifi.slash")
+                }
+            }.frame(maxWidth:.infinity,maxHeight:.infinity).proMaxCanvas()
+        }
+    }
+
+    private func chatList(lease:NativeHomeLease) -> some View {
+        let localContacts:(()->Void)? = ScreenshotFixture.active ? nil : {
+            present(.deviceContacts,lease:lease)
+        }
+        return NativeChatListContent(store:listStore,query:$search,scope:lease.store,rows:rows,people:people,
+            stories:storyTiles,
+            openChat:{ id in openChat(id,lease:lease) },
+            openNotes:{ present(.notes,lease:lease) },
+            openDeviceContacts:localContacts,
+            searchID:{ id in present(.lookup(id),lease:lease) },
+            refreshChats:{ await refreshChats(lease:lease) }) {
+                extraMenu(lease:lease)
+            }
+            .id(lease)
+    }
+
+    @ViewBuilder private func sheetContent(_ route:NativeHomeSheetRoute) -> some View {
+        if isCurrent(route.lease),listStore.archiveReady {
+            switch route.kind {
+            case .lookup(let id):
+                if isArchivedPeer(id,lease:route.lease) && !route.archivedLookupAcknowledged {
+                    ContentUnavailableView("Диалог в локальном архиве",systemImage:"archivebox")
+                } else {
+                    MaxContactLookupSheet(id:id)
+                        .safeAreaInset(edge:.bottom,spacing:0) {
+                            if isArchivedPeer(id,lease:route.lease) {
+                                Label("Диалог в архиве на iPhone",systemImage:"archivebox")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                                    .frame(maxWidth:.infinity).padding(10).proMaxCanvas()
+                                    .accessibilityIdentifier("native-archived-lookup-warning")
+                            }
+                        }
+                }
+            case .notes:
+                if !ScreenshotFixture.active { ChatsView() }
+            case .push:
+                if !ScreenshotFixture.active { PushSetup() }
+            case .deviceContacts:
+                if !ScreenshotFixture.active { PeopleView() }
+            case .storyArchive:
+                if !ScreenshotFixture.active {
+                    NavigationStack {
+                        StoryArchive()
+                            .toolbar {
+                                ToolbarItem(placement:.cancellationAction) {
+                                    Button("Закрыть") {
+                                        if presentation == route { presentation=nil }
+                                    }
+                                }
+                            }
+                    }
+                }
+            }
+        } else {
+            ContentUnavailableView("Подключение изменилось",systemImage:"lock")
+        }
+    }
+
+    private func isArchivedPeer(_ id:Int,lease:NativeHomeLease) -> Bool {
+        guard isCurrent(lease),listStore.archiveReady,id > 0 else { return false }
+        return session.chats.values.contains {
+            $0.knownMetadata.contains(.peer) && $0.peer == id && listStore.archived.contains($0.id)
+        }
+    }
+
+    private func present(_ kind:NativeHomeSheetKind,lease:NativeHomeLease) {
+        guard isCurrent(lease),listStore.archiveReady else { return }
+        let route=NativeHomeSheetRoute(kind:kind,lease:lease)
+        switch kind {
+        case .lookup(let id):
+            guard id > 0 else { return }
+            // The archive is a local list decision, not a security lock.
+            // An explicit numeric directory lookup is still allowed, but
+            // accessing a known archived dialog via profile is deliberate.
+            if isArchivedPeer(id,lease:lease) {
+                pendingArchivedLookup=route
+                return
+            }
+        default:
+            guard !ScreenshotFixture.active else { return }
+        }
+        presentation=route
+    }
+
+    @ViewBuilder private func extraMenu(lease:NativeHomeLease)->some View {
+        Button("Локальные заметки") { present(.notes,lease:lease) }
+            .disabled(!isCurrent(lease) || !listStore.archiveReady || ScreenshotFixture.active)
+        Button("Архив локальных историй") { present(.storyArchive,lease:lease) }
+            .disabled(!isCurrent(lease) || !listStore.archiveReady || ScreenshotFixture.active)
+        Button(showLocalStories ? "Скрыть локальные истории":"Показать локальные истории") {
+            guard isCurrent(lease),listStore.archiveReady,!ScreenshotFixture.active else { return }
+            showLocalStories.toggle()
+            reloadLocalStories()
+        }.disabled(!isCurrent(lease) || !listStore.archiveReady || ScreenshotFixture.active)
+        Button("Web Push для закрытого приложения") { present(.push,lease:lease) }
+            .disabled(!isCurrent(lease) || !listStore.archiveReady || ScreenshotFixture.active)
+        Button(alerts ? "Отключить оповещения":"Оповещения при подключении") {
+            guard isCurrent(lease),!ScreenshotFixture.active else { return }
+            if alerts { alerts=false }
+            else {
+                Task {
+                    let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])) == true
+                    if isCurrent(lease) { alerts=granted }
+                }
+            }
+        }.disabled(!isCurrent(lease) || ScreenshotFixture.active)
+        Button("Удалить сессию с устройства",role:.destructive) {
+            guard isCurrent(lease),!session.busy else { return }
+            pendingSignOut=lease;signOut=true
+        }.disabled(!isCurrent(lease) || session.busy)
+    }
+
+    private func configure(for connection:NativeChatListConnectionScope?) async {
+        // A cancelled older .task must never clear a newer account's store.
+        guard !Task.isCancelled,connection == session.chatListConnectionScope else { return }
+        if activeConnection != connection { resetPresentation() }
+        guard let connection else {
+            activeConnection=nil
+            listStore.configure(owner:nil,transport:nil)
+            return
+        }
+        if activeConnection != connection || listStore.scope == nil {
+            listStore.configure(owner:connection.owner,transport:{ [weak session] opcode,payload in
+                guard let session else { throw WireError.disconnected }
+                return try await session.requestNativeFolder(opcode,payload:payload,scope:connection)
+            },fixtureArchive:ScreenshotFixture.nativeListArchiveIDs,current:{ [weak session] in
+                session?.chatListConnectionScope == connection
+            },knownChatIDs:{ [weak session] in
+                guard let session,session.chatListConnectionScope == connection else { return [] }
+                return Set(session.chats.keys)
+            })
+            activeConnection=connection
+        }
+        guard let lease=validLease else { return }
+        await listStore.refresh(scope:lease.store)
+    }
+
+    private func openChat(_ id:Int,lease:NativeHomeLease) {
+        guard isCurrent(lease),listStore.archiveReady,session.chats[id] != nil else { return }
+        route=NativeChatListRoute(chatID:id,lease:lease)
+    }
+
+    private func refreshChats(lease:NativeHomeLease) async {
+        guard isCurrent(lease),!ScreenshotFixture.active else { return }
+        await session.authenticate()
+        // The new connection's .task configures a fresh folder scope.
+    }
+
+    private func resetPresentation() {
+        route=nil;search="";signOut=false;pendingSignOut=nil;presentation=nil;pendingArchivedLookup=nil
+        showLocalStories=false;openedStory=nil;localStories=[];localThumbnails=[:];storyIssue=false
+    }
+
+    private func reloadLocalStories() {
+        // Device-only photos are private, not MAX profiles/stories. Load
+        // thumbnails ONLY after this session's explicit shelf opt-in.
+        guard showLocalStories,validLease != nil,listStore.archiveReady,phase == .active,!ScreenshotFixture.active else {
+            localStories=[];localThumbnails=[:];return
+        }
+        do {
+            let loaded=try SavedStory.load()
+            let now=Date()
+            localStories=Array(loaded.items.filter { $0.isActive(at:now) }.prefix(8))
+            localThumbnails=Dictionary(uniqueKeysWithValues:localStories.compactMap { story in
+                guard let image=UIImage(contentsOfFile:story.preview.path) else { return nil }
+                return (story.id,image)
+            })
+            if loaded.incomplete { storyIssue=true }
+        } catch { localStories=[];localThumbnails=[:];storyIssue=true }
+    }
+}

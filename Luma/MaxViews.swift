@@ -3,89 +3,9 @@ import UserNotifications
 
 
 
+@MainActor
 struct MaxHome: View {
-    @EnvironmentObject var session: MaxSession
-    @State private var search = ""
-    @State private var signOut = false
-    @State private var notes = false
-    @State private var push = false
-    @State private var lookupContact: ContactLookupID?
-    @AppStorage("max.alerts") private var alerts = false
-    private var list: [RemoteChat] {
-        let id = MaxContactMetadata.parseID(search)
-        return session.chats.values.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || $0.preview.localizedCaseInsensitiveContains(search) || (id != nil && $0.peer == id) }.sorted { $0.time > $1.time }
-    }
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if session.stage == .ready {
-                    List {
-                        #if DEBUG && targetEnvironment(simulator)
-                        if ScreenshotFixture.active && search.isEmpty {
-                            Text("Тестовая сцена").font(.caption2).foregroundStyle(.secondary)
-                                .listRowSeparator(.hidden).proMaxRow()
-                            NavigationLink { RichDemoArchive() } label: { Label("Архив чатов",systemImage:"archivebox") }
-                                .proMaxRow()
-                        }
-                        #endif
-                        if let id = MaxContactMetadata.parseID(search) {
-                            Button("Найти пользователя MAX по ID \(id)") { lookupContact = ContactLookupID(id:id) }
-                        }
-                        ForEach(list) { chat in
-                        NavigationLink { MaxConversation(chat:chat) } label: {
-                            HStack(spacing:12) {
-                                ContactInitialAvatar(name:chat.title,size:44)
-                                VStack(alignment:.leading,spacing:3) {
-                                    Text(chat.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                                    #if DEBUG && targetEnvironment(simulator)
-                                    if ScreenshotFixture.active, let kind = RichScreenshotDemo.kind(chat.id) {
-                                        Text(kind).font(.caption2).foregroundStyle(.secondary)
-                                    }
-                                    #endif
-                                    Text(chat.preview).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
-                                }
-                                Spacer()
-                                if chat.unread > 0 { Text("\(chat.unread)").font(.caption.bold()).padding(6).background(.indigo,in:Capsule()).foregroundStyle(.white) }
-                            }
-                        }.proMaxRow()
-                        }
-                    }.listStyle(.plain).proMaxList().proMaxBars(tabBar:true)
-                    .overlay { if list.isEmpty && MaxContactMetadata.parseID(search) == nil { ContentUnavailableView("Чаты не найдены",systemImage:"magnifyingglass") } }
-                    .searchable(text:$search,prompt:"Чаты, сообщения или ID")
-                    .onSubmit(of:.search) {
-                        if let id = MaxContactMetadata.parseID(search) { lookupContact = ContactLookupID(id:id) }
-                    }
-                    .refreshable { await session.authenticate() }
-                }
-            }
-            .navigationTitle(session.stage == .ready ? "Чаты" : "")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                Menu {
-                    Button("Локальные заметки") { notes = true }
-                    if session.stage == .ready {
-                        Button("Web Push для закрытого приложения") { push = true }
-                        Button(alerts ? "Отключить оповещения" : "Оповещения при подключении") {
-                            if alerts { alerts = false }
-                            else { Task { alerts = (try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])) == true } }
-                        }
-                    }
-                    if session.stage != .initial {
-                        Button("Удалить сессию с устройства",role:.destructive) { signOut = true }.disabled(session.busy)
-                    }
-                } label: { Label("Меню",systemImage:"ellipsis.circle") }
-            }
-            .confirmLocalSessionRemoval($signOut) { session.clear(); search = "" }
-        }
-        .sheet(item:$lookupContact) { MaxContactLookupSheet(id:$0.id).proMaxPresentation() }
-        .sheet(isPresented:$push) { PushSetup().proMaxPresentation() }
-        .sheet(isPresented:$notes) { ChatsView().proMaxPresentation() }
-        .alert("ProMax",isPresented:Binding(get:{ session.issue != nil },set:{ if !$0 { session.issue = nil } })) {
-            Button("Закрыть") { session.issue = nil }
-        } message: { Text(session.issue ?? "") }
-    }
-
+    var body: some View { NativeMaxHome() }
 }
 
 // A fallback is derived only from actual displayed letters, never from

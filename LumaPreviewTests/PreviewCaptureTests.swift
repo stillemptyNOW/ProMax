@@ -219,14 +219,84 @@ final class PreviewCaptureTests: XCTestCase {
         return date
     }
 
-    @MainActor func testArchiveMock() {
+    @MainActor func testLocalArchiveAndRestore() {
         let app = launch("chats")
-        let archive = row(app,"Архив чатов")
+        let archive=element("native-chat-archive",on:app)
+        let archivedChat=element("native-chat-row-47",on:app)
+        let search=element("native-chat-search",on:app)
+        wait(archive)
+        wait(search)
+        XCTAssertFalse(archivedChat.exists,"Local archive must be excluded from the normal list")
+        search.tap()
+        search.typeText("Старые проекты")
+        let empty=element("native-chat-empty",on:app)
+        wait(empty)
+        XCTAssertFalse(archivedChat.exists,"Normal search must not reveal a locally archived chat")
+        let clear=app.buttons["Очистить поиск"]
+        wait(clear)
+        clear.tap()
+        search.tap()
+        search.typeText("5")
+        let lookup = app.buttons["Найти пользователя MAX по ID 5"]
+        wait(lookup)
+        XCTAssertFalse(element("native-chat-row-48",on:app).exists,
+                       "Numeric ordinary search must not reveal the archived dialog")
+        lookup.tap()
+        let proceed=app.buttons["Открыть профиль MAX"]
+        wait(proceed)
+        XCTAssertFalse(element("profile-id-copy",on:app).exists,
+                       "A known archived dialog needs explicit confirmation before directory profile navigation")
+        proceed.tap()
+        let warning=element("native-archived-lookup-warning",on:app)
+        wait(warning)
+        let copy=element("profile-id-copy",on:app)
+        wait(copy)
+        XCTAssertEqual(copy.label,"Скопировать ID MAX 5")
+        let close=app.buttons["Закрыть"].firstMatch
+        wait(close)
+        close.tap()
+        wait(search)
+        wait(clear)
+        XCTAssertFalse(element("native-chat-row-48",on:app).exists)
+        clear.tap()
         wait(archive)
         archive.tap()
-        wait(app.navigationBars["Архив чатов"])
-        wait(app.staticTexts["Старые проекты"])
+        let title=element("native-chat-list-title",on:app)
+        wait(title)
+        XCTAssertEqual(title.label,"Архив чатов")
+        wait(archivedChat)
+        XCTAssertTrue(archivedChat.label.contains("Старые проекты"))
+        let keyboard=app.keyboards.firstMatch
+        let dismissed=XCTNSPredicateExpectation(predicate:NSPredicate { object,_ in
+            guard let element=object as? XCUIElement else { return false }
+            return !element.exists
+        },object:keyboard)
+        XCTAssertEqual(XCTWaiter.wait(for:[dismissed],timeout:6),.completed)
+        // Keep the historical artifact label; this is now the actual
+        // locally scoped archive, using only synthetic account/chat data.
         capture("18-ArchiveMock")
+
+        let edit=element("native-chat-list-edit",on:app)
+        wait(edit)
+        edit.tap()
+        archivedChat.tap()
+        let restore=element("native-chat-list-archive-selection",on:app)
+        wait(restore)
+        XCTAssertTrue(restore.isEnabled && restore.isHittable)
+        restore.tap()
+        let removed=XCTNSPredicateExpectation(predicate:NSPredicate { object,_ in
+            guard let item=object as? XCUIElement else { return false }
+            return !item.exists
+        },object:archivedChat)
+        XCTAssertEqual(XCTWaiter.wait(for:[removed],timeout:8),.completed)
+        let back=element("native-chat-list-back",on:app)
+        wait(back)
+        back.tap()
+        wait(search)
+        search.tap()
+        search.typeText("Старые проекты")
+        wait(archivedChat)
+        XCTAssertTrue(archivedChat.label.contains("Старые проекты"))
     }
 
     @MainActor func testRichContactProfile() {
@@ -335,8 +405,21 @@ final class PreviewCaptureTests: XCTestCase {
 
     @MainActor func testChatListAndConversation() {
         let app = launch("chats")
+        // The list must wait for the real synthetic GET272 response, not a
+        // screenshot-only row. Verify one actual folder filter and restore All.
+        let groups=element("native-folder-preview-groups",on:app)
+        let all=element("native-folder-all",on:app)
         let alice = row(app, "Алиса")
+        wait(groups)
+        wait(all)
+        groups.tap()
+        let team=element("native-chat-row-42",on:app)
+        wait(team)
+        XCTAssertTrue(team.label.contains("Команда"))
+        XCTAssertFalse(element("native-chat-row-41",on:app).exists)
+        all.tap()
         wait(alice)
+        XCTAssertFalse(element("native-chat-row-47",on:app).exists)
         capture("02-ChatList")
         alice.tap()
         waitForConversation("Алиса",on:app)

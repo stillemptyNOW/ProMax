@@ -11,6 +11,17 @@ enum ScreenshotFixture {
         #endif
     }
 
+    // Synthetic local archive only. Never read or alter an account's actual
+    // keychain archive while running an interface fixture.
+    static var nativeListArchiveIDs:Set<Int> {
+        #if DEBUG && targetEnvironment(simulator)
+        guard scenario == .chats || scenario == .incomingCall else { return [] }
+        return [47,48,49]
+        #else
+        return []
+        #endif
+    }
+
     // Select the actual theme for CI capture without changing persisted preferences.
     static var appearanceOverride: NativeAppearance? {
         #if DEBUG && targetEnvironment(simulator)
@@ -122,7 +133,8 @@ enum ScreenshotFixture {
                 ["id":1, "names":[["type":"ONEME","name":"Алекс"] as Fields]],
                 ["id":2, "names":[["type":"ONEME","name":"Алиса"] as Fields]],
                 ["id":3, "names":[["type":"ONEME","name":"Миша"] as Fields]],
-                ["id":4, "names":[["type":"ONEME","name":"Саша"] as Fields]]
+                ["id":4, "names":[["type":"ONEME","name":"Саша"] as Fields]],
+                ["id":5, "names":[["type":"ONEME","name":"Лена"] as Fields]]
             ]
             let chats: [Fields] = [
                 ["id":41,"type":"DIALOG","participants":["1":time+380000,"2":time+300000] as Fields,
@@ -136,15 +148,33 @@ enum ScreenshotFixture {
                 ["id":45,"title":"Саша","type":"DIALOG","participants":["1":time+420000,"4":time+210000] as Fields,
                  "lastMessage":["text":"Запрос E2EE","time":time+420000] as Fields,"newMessages":1],
                 ["id":46,"title":"Новости","type":"CHANNEL",
-                 "lastMessage":["text":"Новый пост","time":time+120000] as Fields,"newMessages":6]
+                 "lastMessage":["text":"Новый пост","time":time+120000] as Fields,"newMessages":6],
+                ["id":47,"title":"Старые проекты","type":"CHAT",
+                 "lastMessage":["text":"Проект завершён","time":time-720000] as Fields,"newMessages":0],
+                ["id":48,"type":"DIALOG","participants":["1":time-740000,"5":time-750000] as Fields,
+                 "lastMessage":["text":"До встречи!","time":time-740000] as Fields,"newMessages":0],
+                ["id":49,"title":"Объявления","type":"CHANNEL",
+                 "lastMessage":["text":"Последний пост","time":time-780000] as Fields,"newMessages":0]
             ]
             return ["profile":["contact":["id":1]],"contacts":contacts,"chats":chats]
         case 32:
             guard let ids = data?["contactIds"] as? [Int], ids.count == 1, let id = ids.first else { throw WireError.malformed }
-            let names = [1:"Алекс",2:"Алиса",3:"Миша",4:"Саша"]
+            let names = [1:"Алекс",2:"Алиса",3:"Миша",4:"Саша",5:"Лена"]
             guard let name = names[id] else { return ["contacts":[Fields]()] }
             return ["contacts":[["id":id,"registrationTime":1750000000000,
                                  "names":[["type":"ONEME","name":name] as Fields]] as Fields]]
+        case 272:
+            guard NativeFolderWire.validRequest(op,payload:data ?? [:]) else { throw WireError.malformed }
+            func folder(_ id:String,_ title:String,_ filters:[Int]) -> Fields {
+                ["id":id,"title":title,"include":[Int](),"filters":filters,"options":[Int](),"favorites":[Int]()]
+            }
+            let folders=[
+                folder(NativeServerFolder.allID,"Все",[]),
+                folder("preview-dialogs","Личные",[4]),
+                folder("preview-groups","Группы",[3]),
+                folder("preview-channels","Каналы",[2])
+            ]
+            return ["folders":folders,"foldersOrder":[NativeServerFolder.allID,"preview-dialogs","preview-groups","preview-channels"],"folderSync":1]
         case 49:
             let id = data?["chatId"] as? Int
             return ["messages":id == 41 ? rows : id == RichScreenshotDemo.chatID ? richRows : [Fields]()]
