@@ -81,7 +81,9 @@ final class NativeCircleMaskRenderer {
     // BGRA scanline of a neutral, fully opaque fallback; copied before any
     // GPU work so recycled targets cannot expose an earlier frame if render
     // fails. The destination pool must also be dedicated to mask output.
-    private let neutralRow = Array(repeating:[UInt8(28),23,22,255],count:480).flatMap { $0 }
+    // Keep every component UInt8. Mixed integer literals inferred [Any],
+    // whose raw storage is much larger than one packed BGRA scanline.
+    private let neutralRow: [UInt8] = Array(repeating:[UInt8]([28,23,22,255]),count:480).flatMap { $0 }
 
     init(backend:Backend = .gpu) throws {
         switch backend {
@@ -162,7 +164,7 @@ final class NativeCircleMaskRenderer {
     private func clearDestination(_ target:CVPixelBuffer) throws {
         try withDestination(target) { base,stride in
             try neutralRow.withUnsafeBytes { source in
-                guard let from=source.baseAddress else { throw NativeCircleMaskRenderFailure.unavailableDestination }
+                guard source.count == Self.dimension * 4, let from=source.baseAddress else { throw NativeCircleMaskRenderFailure.unavailableDestination }
                 for row in 0..<Self.dimension {
                     base.advanced(by:row*stride).copyMemory(from:from,byteCount:source.count)
                 }
