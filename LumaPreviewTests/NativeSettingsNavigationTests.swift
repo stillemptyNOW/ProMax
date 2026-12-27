@@ -1,6 +1,21 @@
 import XCTest
 
 final class NativeSettingsNavigationTests: XCTestCase {
+    @MainActor private func waitUsable(_ element:XCUIElement,timeout:TimeInterval=10,
+                                       file:StaticString=#filePath,line:UInt=#line) {
+        XCTAssertTrue(element.waitForExistence(timeout:timeout),file:file,line:line)
+        // Existence may precede the end of the actual tab transition.
+        // Still require a real enabled/hittable control; no coordinate or
+        // alternate-label fallback can make a broken button pass.
+        if !element.isHittable || !element.isEnabled {
+            let ready=XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND hittable == true AND enabled == true"),object:element)
+            XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:timeout),.completed,
+                           "Control did not become usable: \(element)",file:file,line:line)
+        }
+        XCTAssertTrue(element.isHittable && element.isEnabled,
+                      "Control not usable: \(element), frame \(element.frame)",file:file,line:line)
+    }
+
     @MainActor private func settings() -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -10,7 +25,7 @@ final class NativeSettingsNavigationTests: XCTestCase {
         let tab = app.tabBars.buttons["Настройки"]
         XCTAssertTrue(tab.waitForExistence(timeout:20))
         tab.tap()
-        XCTAssertTrue(app.buttons["settings-open-search"].waitForExistence(timeout:8))
+        waitUsable(app.buttons["settings-open-search"])
         return app
     }
 
@@ -20,8 +35,9 @@ final class NativeSettingsNavigationTests: XCTestCase {
         let title = app.staticTexts.matching(identifier:"settings-expanded-title").firstMatch
         let hero = app.buttons.matching(identifier:"settings-open-profile").firstMatch
         XCTAssertTrue(title.waitForExistence(timeout:8))
-        XCTAssertTrue(hero.waitForExistence(timeout:8))
-        XCTAssertTrue(hero.isHittable && hero.isEnabled && search.isHittable)
+        waitUsable(hero)
+        waitUsable(search)
+        XCTAssertEqual(app.buttons.matching(identifier:"settings-open-search").count,1)
         XCTAssertEqual(title.label,"Настройки")
         XCTAssertLessThan(abs(title.frame.midX-app.frame.midX),18)
         XCTAssertGreaterThanOrEqual(search.frame.width,44)
@@ -62,8 +78,7 @@ final class NativeSettingsNavigationTests: XCTestCase {
         let scroll = app.scrollViews.firstMatch
         scroll.swipeUp()
         let pinned = app.buttons.matching(identifier:"settings-compact-title").firstMatch
-        XCTAssertTrue(pinned.waitForExistence(timeout:8))
-        XCTAssertTrue(pinned.isHittable && pinned.isEnabled)
+        waitUsable(pinned)
         let expanded = app.buttons.matching(identifier:"settings-open-profile").firstMatch
         if expanded.exists {
             XCTAssertFalse(expanded.isHittable || expanded.isEnabled,
@@ -72,6 +87,9 @@ final class NativeSettingsNavigationTests: XCTestCase {
         XCTAssertTrue((pinned.value as? String)?.contains("ID 1") == true)
         XCTAssertLessThan(abs(pinned.frame.midX-app.frame.midX),18)
         let search = app.buttons["settings-open-search"]
+        waitUsable(search)
+        XCTAssertGreaterThanOrEqual(search.frame.width,44)
+        XCTAssertGreaterThanOrEqual(search.frame.height,44)
         XCTAssertLessThan(pinned.frame.maxX,search.frame.minX,
                           "Pinned profile must not cover search")
         let transfer = app.buttons["Настройки по ссылке"]
@@ -83,10 +101,11 @@ final class NativeSettingsNavigationTests: XCTestCase {
         let back = profileNav.buttons.firstMatch
         XCTAssertTrue(back.isHittable)
         back.tap()
-        XCTAssertTrue(search.waitForExistence(timeout:8))
+        waitUsable(search)
         app.scrollViews.firstMatch.swipeDown()
-        XCTAssertTrue(app.buttons["Мой профиль"].isHittable)
-        XCTAssertTrue(app.buttons.matching(identifier:"settings-open-profile").firstMatch.isHittable)
+        waitUsable(app.buttons["Мой профиль"])
+        waitUsable(app.buttons.matching(identifier:"settings-open-profile").firstMatch)
+        waitUsable(search)
     }
 
     @MainActor func testBrandRowLinksToRealTools() {

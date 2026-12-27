@@ -17,10 +17,15 @@ enum NativeSettingsIdentity {
 }
 
 enum NativeSettingsHeaderMotion {
-    /// Hysteresis keeps the pinned title steady during small scroll bounces.
-    static func compact(current:Bool, heroBottom:CGFloat) -> Bool {
-        guard heroBottom.isFinite else { return current }
-        if current { return heroBottom < 64 }
-        return heroBottom <= 46
+    static let headerHeight: CGFloat = 48
+    static let controlSize: CGFloat = 44
+
+    /// The fixed header is outside the scroll viewport. The hero is fully
+    /// above the viewport at y <= 0. Require 18pt of visible hero before
+    /// expanding again to keep the pinned title steady during small bounces.
+    static func compact(current:Bool, heroBottomInScroll:CGFloat) -> Bool {
+        guard heroBottomInScroll.isFinite else { return current }
+        if current { return heroBottomInScroll < 18 }
+        return heroBottomInScroll <= 0
     }
 }

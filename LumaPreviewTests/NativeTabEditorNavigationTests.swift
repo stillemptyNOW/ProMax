@@ -6,7 +6,12 @@ import XCTest
 final class NativeTabEditorNavigationTests:XCTestCase {
     @MainActor private func waitUsable(_ element:XCUIElement,file:StaticString=#filePath,line:UInt=#line) {
         XCTAssertTrue(element.waitForExistence(timeout:20),file:file,line:line)
-        XCTAssertTrue(element.isHittable && element.isEnabled,"Expected usable control: \(element)",file:file,line:line)
+        if !element.isHittable || !element.isEnabled {
+            let ready=XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND hittable == true AND enabled == true"),object:element)
+            XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:10),.completed,
+                           "Control did not become usable: \(element)",file:file,line:line)
+        }
+        XCTAssertTrue(element.isHittable && element.isEnabled,"Expected usable control: \(element), frame \(element.frame)",file:file,line:line)
     }
 
     @MainActor private func hiddenTabs(_ app:XCUIApplication,file:StaticString=#filePath,line:UInt=#line) {
@@ -56,7 +61,11 @@ final class NativeTabEditorNavigationTests:XCTestCase {
         defaultTabs(app)
         waitUsable(app.buttons["native-folder-all"])
         app.tabBars.buttons["Настройки"].tap()
-        waitUsable(app.buttons["settings-open-search"])
+        let search=app.buttons["settings-open-search"]
+        waitUsable(search)
+        XCTAssertEqual(app.buttons.matching(identifier:"settings-open-search").count,1)
+        XCTAssertGreaterThanOrEqual(search.frame.width,44)
+        XCTAssertGreaterThanOrEqual(search.frame.height,44)
         let appearance=app.buttons["Оформление"]
         if !appearance.isHittable { app.scrollViews.firstMatch.swipeUp() }
         waitUsable(appearance)
@@ -99,7 +108,9 @@ final class NativeTabEditorNavigationTests:XCTestCase {
         XCTAssertTrue(app.navigationBars["Оформление"].waitForExistence(timeout:12))
         hiddenTabs(app)
         back(app,from:"Оформление")
-        waitUsable(app.buttons["settings-open-search"])
+        waitUsable(search)
+        XCTAssertGreaterThanOrEqual(search.frame.width,44)
+        XCTAssertGreaterThanOrEqual(search.frame.height,44)
         customizedTabs(app)
         XCTAssertTrue(app.tabBars.buttons["Настройки"].isSelected,
                       "Stable selected tab ID must survive reordering")

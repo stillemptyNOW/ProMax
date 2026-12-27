@@ -263,7 +263,10 @@ struct NativeSettingsHome: View {
 
     var body: some View {
         NavigationStack(path:$path) {
-            ZStack(alignment:.top) {
+            // The header owns its own fixed-height layout lane. Neither
+            // the scroll view nor an offscreen hero can overlap its controls.
+            VStack(spacing:0) {
+                headerControls
                 GeometryReader { viewport in
                     ScrollView {
                         VStack(spacing:0) {
@@ -282,18 +285,17 @@ struct NativeSettingsHome: View {
                                 card([.transfer])
                             }.padding(.horizontal,16).padding(.top,8)
                              // Even short lists can scroll the hero clear of the pinned toolbar.
-                             .frame(minHeight:max(0,viewport.size.height - 46),alignment:.top)
+                             .frame(minHeight:max(0,viewport.size.height),alignment:.top)
                         }
                     }
                     .coordinateSpace(name:Self.scrollSpace)
                     .safeAreaInset(edge:.bottom,spacing:0) { Color.clear.frame(height:20).accessibilityHidden(true) }
                     .onPreferenceChange(SettingsHeroBottom.self) { y in
-                        let next = NativeSettingsHeaderMotion.compact(current:compact, heroBottom:y)
+                        let next = NativeSettingsHeaderMotion.compact(current:compact,heroBottomInScroll:y)
                         guard compact != next else { return }
                         withAnimation(reduceMotion ? nil : .spring(response:0.28,dampingFraction:0.94)) { compact = next }
                     }
                 }
-                headerControls
             }
             .background(canvas.ignoresSafeArea())
             .navigationTitle("Настройки").navigationBarTitleDisplayMode(.inline)
@@ -422,9 +424,9 @@ struct NativeSettingsHome: View {
             .accessibilityValue(Text(profileAccessibilityValue))
             .accessibilityIdentifier("settings-open-profile")
         }
-        // Padding belongs to the layout, not the profile button's hit area.
-        // Its active target starts below the separate 44pt search control.
-        .padding(.top,48).padding(.bottom,6)
+        // The fixed header is now a sibling above this scroll content,
+        // so the hero no longer needs a padding spacer beneath an overlay.
+        .padding(.bottom,6)
         .background { heroBackdrop }
         .accessibilityHidden(compact)
     }
@@ -447,7 +449,7 @@ struct NativeSettingsHome: View {
                 .foregroundStyle(.primary)
                 .padding(.horizontal,14)
                 .frame(minHeight:38)
-                .background { glass(Capsule()) }
+                .background { glass(Capsule()).allowsHitTesting(false).accessibilityHidden(true) }
                 .frame(minHeight:44)
                 .contentShape(Rectangle())
             }
@@ -459,39 +461,54 @@ struct NativeSettingsHome: View {
             .accessibilityIdentifier("settings-compact-title")
         }
         .frame(maxWidth:216)
-        .padding(.horizontal,60)
         .transition(.opacity)
     }
 
     private var headerControls: some View {
-        ZStack {
-            if compact {
-                pinnedProfile
-            } else {
-                Text("Настройки").font(.headline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("settings-expanded-title")
-                    .transition(.opacity)
-            }
-            HStack {
-                Spacer()
-                NavigationLink(value:SettingsRoute.search) {
-                    Image(systemName:"magnifyingglass").font(.system(size:17,weight:.semibold))
+        // Equal side lanes keep the title centered without using an
+        // overlay. Search remains a stable independent 44pt Button even
+        // while the middle lane animates between the expanded and pinned
+        // title. The button appends the same actual navigation route.
+        HStack(spacing:8) {
+            Color.clear.frame(width:NativeSettingsHeaderMotion.controlSize,
+                              height:NativeSettingsHeaderMotion.controlSize)
+                .allowsHitTesting(false).accessibilityHidden(true)
+            Group {
+                if compact {
+                    pinnedProfile
+                } else {
+                    Text("Настройки").font(.headline.weight(.semibold))
                         .foregroundStyle(.primary)
-                        .frame(width:40,height:40)
-                        .background { glass(Circle()) }
-                        .frame(width:44,height:44)
-                        .contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                 .accessibilityLabel("Поиск в настройках")
-                 .accessibilityIdentifier("settings-open-search")
-            }.padding(.horizontal,12)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("settings-expanded-title")
+                        .transition(.opacity)
+                }
+            }
+            .frame(maxWidth:.infinity)
+            Button {
+                path.append(.search)
+            } label: {
+                Image(systemName:"magnifyingglass").font(.system(size:17,weight:.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width:40,height:40)
+                    .background { glass(Circle()).allowsHitTesting(false).accessibilityHidden(true) }
+                    .frame(width:NativeSettingsHeaderMotion.controlSize,
+                           height:NativeSettingsHeaderMotion.controlSize)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Поиск в настройках")
+            .accessibilityIdentifier("settings-open-search")
         }
-        .frame(minHeight:46)
+        .padding(.horizontal,12)
+        .frame(height:NativeSettingsHeaderMotion.headerHeight)
         .background {
             if compact {
-                Rectangle().fill(.ultraThinMaterial).ignoresSafeArea(edges:.top)
+                Rectangle().fill(.ultraThinMaterial)
+                    .ignoresSafeArea(edges:.top).allowsHitTesting(false).accessibilityHidden(true)
+            } else {
+                heroGlow.ignoresSafeArea(edges:.top)
+                    .allowsHitTesting(false).accessibilityHidden(true)
             }
         }
     }
