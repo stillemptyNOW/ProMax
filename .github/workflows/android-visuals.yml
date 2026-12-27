@@ -27,6 +27,17 @@ jobs:
         run: |
           set -euo pipefail
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0' 'platform-tools' 'emulator' 'system-images;android-35;google_apis;x86_64'
+      - name: Run Android JVM tests on the exact checkout
+        working-directory: android
+        run: gradle testDebugUnitTest
+      - name: Upload Android JVM test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProMax-Android-Unit-Tests
+          path: android/build/test-results/testDebugUnitTest/*.xml
+          if-no-files-found: warn
+          retention-days: 7
       - name: Build isolated APK (no release keys or network permission)
         working-directory: android
         shell: bash
@@ -40,7 +51,7 @@ jobs:
             echo 'Network permission must not be present in UI snapshot builds.' >&2; exit 1
           fi
           cp "${apks[0]}" "$RUNNER_TEMP/promax-screenshots.apk"
-      - name: Render nine screens in the real emulator
+      - name: Render verified native scenes and offline previews on an API 35 emulator
         id: render
         shell: bash
         run: |

@@ -47,6 +47,7 @@ internal class CaptureApplication : ProMaxApplication(), OfflineUiSnapshotSource
 
     private fun scene(name: String): OfflineUiSnapshot {
         when (name) {
+            "parity-conversation" -> return sharedConversationParityFixture()
             "login" -> return OfflineUiSnapshot(Stage.PHONE)
             "code" -> return OfflineUiSnapshot(Stage.CODE)
             "offline" -> return OfflineUiSnapshot(Stage.OFFLINE)

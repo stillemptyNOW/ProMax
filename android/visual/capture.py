@@ -19,6 +19,7 @@ SCENES = [
     ("code", "Код подтверждения", None),
     ("rooms", "Мира", None),
     ("conversation", "Спасибо, уже открываю", None),
+    ("parity-conversation", "До встречи!", None),
     ("contacts", "Контакты MAX", "Контакты"),
     ("calls", "Звонки MAX", "Звонки"),
     ("settings", "Настройки по ссылке", "Настройки"),
@@ -281,6 +282,9 @@ def capture():
             node("Мой профиль MAX · ID 901", allow_merged=True)
             tap("Мой профиль MAX · ID 901")
             node("ID MAX: 901", allow_merged=True)
+        elif scene == "parity-conversation":
+            for label in ("Алиса", "Хорошо, жду", "До встречи!", "Подожди у входа", "Отправлено, подтверждено MAX"):
+                node(label, allow_merged=True)
         elif scene == "conversation":
             node("Цитата: Посмотрим макет вместе?", allow_merged=True)
             node("example.com", allow_merged=True)
@@ -341,6 +345,8 @@ def capture():
                     folder_fixture="Synthetic GET272 via actual FolderWire; account-scoped in-memory archive; restore/rearchive and filter interactions asserted",
                     appearance="oled", theme_source="screenshots-only persisted OLED Black preference; OLED-only explanatory text on actual appearance page",
                     system_night_mode=night_mode,
+                    viewport_density=adb("shell","wm","density"), viewport_size=adb("shell","wm","size"),
+                    font_scale=adb("shell","settings","get","system","font_scale"),
                     api=adb("shell","getprop","ro.build.version.sdk"),
                     model=adb("shell","getprop","ro.product.model"), images=records)
     (OUT / "manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding="utf-8")
