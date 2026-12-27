@@ -71,7 +71,7 @@ struct MaxFrame {
         }
         // SEND provenance and DELETE confirmation must not depend on
         // last-key-wins decoding of contradictory evidence.
-        reader.requireUniqueKeys = [6,17,18,19,22,23,64,66,115].contains(op)
+        reader.requireUniqueKeys = [6,17,18,19,22,23,32,48,49,64,66,115,128].contains(op)
         let value = try reader.read(0)
         guard reader.offset == reader.data.count else { throw WireError.malformed }
         if let fields = value as? Fields { return Self(cmd: cmd, sequence: seq, opcode: op, fields: fields) }

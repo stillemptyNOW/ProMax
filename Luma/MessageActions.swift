@@ -154,6 +154,8 @@ struct ConversationBubble: View {
     @State private var update = false
     @State private var failure = false
     @State private var reaction: String?
+    @Environment(\.scenePhase) private var forwardPhase
+    @State private var forwardPicker: MaxSession.ForwardPicker?
     @State private var overrideText: String?
     private var own: Bool { item.sender == session.account }
     @State private var active = false
@@ -258,7 +260,22 @@ struct ConversationBubble: View {
             guard let target, allows(target) else { return }
             overrideText = try? SessionKey.get(target.storage)
         }
-        .onDisappear { active = false; deleting = false; deleteTarget = nil; pending?.cancel() }
+        .sheet(item:$forwardPicker) { picker in
+            if session.forwardCurrent(picker) {
+                NativeForwardSheet(source:picker.source,recipients:picker.recipients,sendMany:{ choices in
+                    await session.sendForward(picker,destinations:choices.map(\.id),confirmed:true) {
+                        forwardPicker?.id == picker.id && active && overrideText == nil &&
+                            UIApplication.shared.applicationState == .active
+                    }
+                }).proMaxPresentation()
+            }
+        }
+        .onChange(of:forwardPhase) { _,phase in if phase != .active { forwardPicker = nil } }
+        .onChange(of:session.currentForwardScope) { _,_ in forwardPicker = nil }
+        .onChange(of:forwardPicker.map { session.forwardCurrent($0) }) { _,valid in
+            if valid == false { forwardPicker = nil }
+        }
+        .onDisappear { forwardPicker = nil; active = false; deleting = false; deleteTarget = nil; pending?.cancel() }
         .alert("Удалить сообщение у всех?",isPresented:$deleting,presenting:deleteTarget) { captured in
             Button("Удалить у всех",role:.destructive) { confirmDeletion(captured) }
             Button("Отмена",role:.cancel) { deleteTarget = nil }
@@ -298,10 +315,18 @@ struct ConversationBubble: View {
         }
     }
 
+    @ViewBuilder private var forwardHeader: some View {
+        if let origin = item.forwardAttribution {
+            NativeForwardedHeader(attribution:origin,senderName:origin.originalSenderID.flatMap { session.names[$0] },
+                                  tint:own ? .white : .accentColor)
+        }
+    }
+
     private var standardBubble: some View {
         VStack(alignment:.leading,spacing:4) {
+            forwardHeader
             if !own, let name = session.names[item.sender] { Text(name).font(.caption.bold()).foregroundStyle(.indigo) }
-            if let quote = item.quote {
+            if item.forwardAttribution == nil, let quote = item.quote {
                 VStack(alignment:.leading,spacing:2) {
                     if let quoteAuthor { Text(quoteAuthor).font(.caption.bold()) }
                     Text(quote).lineLimit(2).font(.caption)
@@ -333,7 +358,7 @@ struct ConversationBubble: View {
             if !own && directPeer != item.sender && !joinsPrevious, let name = session.names[item.sender] {
                 Text(name).font(.caption.bold()).foregroundStyle(quoteAccent)
             }
-            if let quote = item.quote { quoteBlock(quote) }
+            if item.forwardAttribution == nil, let quote = item.quote { quoteBlock(quote) }
             if hasDemoMedia {
                 VStack(alignment:.trailing,spacing:3) {
                     VStack(alignment:.leading,spacing:3) {
@@ -342,9 +367,10 @@ struct ConversationBubble: View {
                     }
                     outlineFooter
                 }
-            } else if link != nil || update || reaction != nil || overrideText != nil {
+            } else if item.forwardAttribution != nil || link != nil || update || reaction != nil || overrideText != nil {
                 VStack(alignment:.trailing,spacing:3) {
                     VStack(alignment:.leading,spacing:3) {
+                        forwardHeader
                         messageText.fixedSize(horizontal:false,vertical:true)
                         linkPreview
                     }
@@ -450,6 +476,15 @@ struct ConversationBubble: View {
                 Button("Удалить у всех",systemImage:"trash",role:.destructive) {
                     requestDeletion(captured)
                 }
+            }
+            if overrideText == nil, item.forwardRecord != nil, item.replyReference == nil,
+               item.forwardAttribution == nil, item.forwardRecord?.kinds.isEmpty == true,
+               session.forwardSource(captured.message,in:captured.room.chat) != nil {
+                Button("Переслать",systemImage:"arrowshape.turn.up.right") {
+                    guard allows(captured), forwardPhase == .active, overrideText == nil, !editing,
+                          !deleting, !update, forwardPicker == nil else { return }
+                    forwardPicker = session.forwardPicker(captured)
+                }.accessibilityIdentifier("forward-open")
             }
             Button("Ответить",systemImage:"arrowshape.turn.up.left") { if allows(captured) { reply = captured.message } }
             if own && item.editable && overrideText == nil {

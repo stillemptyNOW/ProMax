@@ -11,6 +11,7 @@ struct RemoteChat: Identifiable {
     var unread: Int
     var muted: Bool
     var peerReadMark: Int? = nil
+    var suspectsForwardProtection = false
     enum Metadata: Hashable { case title, peer, muted, unread, peerReadMark, kind }
     // Identity of preview text, if the server provided a canonical ID.
     var previewMessageID: Int? = nil
@@ -38,6 +39,10 @@ struct RemoteMessage: Identifiable {
     }
     let replyReference: ReplyReference?
     fileprivate var plainSendReceipt: NativeOwnDeletion.Receipt?
+    let forwardRecord: NativeForwardRecord?
+    let forwardProof: NativeForwardProof?
+    let suspectsForwardProtection: Bool
+    let forwardAttribution: NativeForwardAttribution?
     let editable: Bool
     let fire:Int?
     private(set) var spans:[Fields]
@@ -59,6 +64,11 @@ struct RemoteMessage: Identifiable {
         spans = raw["elements"] as? [Fields] ?? []
         let link = raw["link"] as? Fields
         let quoted = link?["message"] as? Fields
+        let linkType = (link?["type"] as? String)?.uppercased()
+        forwardRecord = NativeForwardRecord.plainSource(raw)
+        forwardAttribution = linkType == "FORWARD" ? NativeForwardRecord.decode(raw)?.attribution : nil
+        forwardProof = NativeForwardProof.decode(raw)
+        suspectsForwardProtection = NativeForwardRecord.suspectedProtection(raw)
         quote = quoted?["text"] as? String
         // Legacy MAX reply documents link.type=REPLY, link.message.sender.
         // Forwarded/unknown links never imply an author of a reply.
@@ -90,9 +100,9 @@ struct RemoteMessage: Identifiable {
                 quoteSender = nil
             }
         } else { quoteSender = nil; replyReference = nil }
-        editable = raw["text"] is String && (raw["attaches"] as? [Any] ?? []).isEmpty && (raw["elements"] as? [Any] ?? []).isEmpty
+        editable = linkType != "FORWARD" && raw["text"] is String && (raw["attaches"] as? [Any] ?? []).isEmpty && (raw["elements"] as? [Any] ?? []).isEmpty
         sender = MaxReadReceiptPolicy.integer(raw["sender"]) ?? 0
-        text = (raw["text"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Вложение или событие"
+        text = (raw["text"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? forwardAttribution?.summary ?? "Вложение или событие"
     }
 }
 
@@ -221,6 +231,8 @@ enum SessionKey {
     var fixturePushRecords: [String:String] = [:]
     #endif
     private var generation = 0
+    private var forwardLedger = NativeForwardLedger()
+    private var forwardDispatchInProgress = false
     @Published private var remoteDeletions = NativeRemoteDeletionLedger()
     private var historyBefore: [Int: Int] = [:]
     // Stage can remain .ready while a replacement socket is authenticating.
@@ -890,6 +902,9 @@ enum SessionKey {
                 dialogPeer = other
             } else { dialogPeer = nil }
             var entry = RemoteChat(id:id,peer:dialogPeer,title:title ?? "Чат \(id)",preview:last?["text"] as? String ?? "",time:last?["time"] as? Int ?? 0,unread:unread ?? 0,muted:muted ?? false)
+            entry.suspectsForwardProtection = chats[id]?.suspectsForwardProtection == true ||
+                NativeForwardRecord.suspectedProtection(item) ||
+                (last.map { NativeForwardRecord.suspectedProtection($0) } ?? false)
             entry.previewMessageID = NativeRemoteDeletionWire.messageID(last?["id"])
             if item["type"] != nil {
                 entry.kind = NativeListChatKind.parse(type)
@@ -1116,7 +1131,12 @@ enum SessionKey {
         guard let scope = deletionScope(id) else { return }
         var merged: [String: RemoteMessage] = [:]
         for row in visibleRemoteMessages(messages[id] ?? [],in:id) { merged[row.id] = row }
-        for row in visibleRemoteMessages(rows,in:id) { merged[row.id] = row }
+        for row in visibleRemoteMessages(rows,in:id) {
+            merged[row.id] = row
+            if let proof = row.forwardProof {
+                forwardLedger.resolve(accountID:account,destination:id,proof:proof)
+            }
+        }
         messages[id] = merged.values.sorted { ($0.time,$0.id) < ($1.time,$1.id) }
         if let latest = messages[id]?.last, var chat = chats[id], latest.time >= chat.time {
             chat.preview = latest.text; chat.time = latest.time
@@ -1801,5 +1821,143 @@ extension MaxSession {
         var ids = Set<String>()
         return acceptedRemoteRows(raw,scope:scope,source:.search)
             .filter { ids.insert($0.id).inserted }.sorted { $0.time < $1.time }
+    }
+}
+
+extension MaxSession {
+    struct ForwardPicker: Identifiable {
+        let id = UUID()
+        let action: MessageAction
+        let source: NativeForwardSource
+        let origin: NativeForwardRecipient
+        let recipients: [NativeForwardRecipient]
+    }
+
+    var currentForwardScope: NativeForwardScope? {
+        guard let scope = chatListConnectionScope, callInbox.current == nil else { return nil }
+        return NativeForwardScope(accountID:scope.owner,generation:scope.generation)
+    }
+
+    private func forwardArchive() -> Set<Int>? {
+        #if DEBUG
+        if fixture != nil { return ScreenshotFixture.nativeListArchiveIDs }
+        #endif
+        return try? NativeArchivePersistence.device.read(account)
+    }
+
+    private func forwardRecipient(_ id: Int) -> NativeForwardRecipient? {
+        guard let chat = chats[id], let kind = chat.kind, id != 0,
+              kind != .dialog || chat.peer != nil,
+              let scope = remoteMessageScope(id), !remoteDeletions.isQuarantined(scope),
+              !chat.suspectsForwardProtection, !NativeForwardRecord.suspectedOpaqueText(chat.preview),
+              messages[id]?.contains(where: { $0.suspectsForwardProtection }) != true else { return nil }
+        // Never put the destination's last message in a forwarding sheet.
+        return .init(id:id,title:chat.title,preview:"",isContact:kind == .dialog,peer:chat.peer,kind:kind)
+    }
+
+    func forwardRecipients() -> [NativeForwardRecipient] {
+        guard currentForwardScope != nil, let archive = forwardArchive() else { return [] }
+        return chats.values.filter { !archive.contains($0.id) }.sorted {
+            $0.time == $1.time ? $0.id < $1.id : $0.time > $1.time
+        }.compactMap { forwardRecipient($0.id) }
+    }
+
+    func forwardSource(_ item: RemoteMessage, in chatID: Int) -> NativeForwardSource? {
+        guard let scope = currentForwardScope, let chat = forwardRecipient(chatID),
+              let record = item.forwardRecord, item.replyReference == nil, record.attribution == nil,
+              record.kinds.isEmpty, record.text == item.text, item.id == String(record.id),
+              chat.kind != .dialog || record.senderID == scope.accountID || record.senderID == chat.peer,
+              let row = messages[chatID]?.first(where: { $0.id == item.id }),
+              row.forwardRecord == record, row.text == item.text, row.replyReference == nil else { return nil }
+        return NativeForwardSource(scope:scope,chatID:chatID,title:chat.title,
+            author:record.senderID == account ? "Вы" : (names[record.senderID] ?? "Пользователь MAX"), records:[record])
+    }
+
+    private func originalVisible(_ action: MessageAction) -> Bool {
+        #if DEBUG
+        if fixture != nil { return true }
+        #endif
+        do { return try SessionKey.get(action.storage) == nil }
+        catch { return false }
+    }
+
+    func forwardPicker(_ action: MessageAction) -> ForwardPicker? {
+        guard accepts(action), originalVisible(action), let source = forwardSource(action.message,in:action.room.chat),
+              let origin = forwardRecipient(source.chatID) else { return nil }
+        return ForwardPicker(action:action,source:source,origin:origin,
+                             recipients:forwardRecipients().filter { $0.id != source.chatID })
+    }
+
+    func forwardCurrent(_ picker: ForwardPicker) -> Bool {
+        accepts(picker.action) && forwardRecipient(picker.source.chatID) == picker.origin &&
+            forwardSource(picker.action.message,in:picker.source.chatID) == picker.source
+    }
+
+    func sendForward(_ picker: ForwardPicker, destinations: [Int], confirmed: Bool,
+                     presented: @escaping @MainActor () -> Bool) async -> NativeForwardReport {
+        let source = picker.source
+        guard !forwardDispatchInProgress else {
+            return NativeForwardService.notSent(source,destinations:destinations,problem:.busy)
+        }
+        let selected = Set(destinations)
+        let snapshot = Dictionary(uniqueKeysWithValues:picker.recipients.filter { selected.contains($0.id) }.map { ($0.id,$0) })
+        guard snapshot.count == selected.count, confirmed, forwardCurrent(picker), presented() else {
+            return NativeForwardService.notSent(source,destinations:destinations,
+                                                problem:confirmed ? .scopeChanged : .confirmationRequired)
+        }
+        forwardDispatchInProgress = true
+        defer { forwardDispatchInProgress = false }
+        let cancellation = ActionCancellation()
+        let valid: @MainActor () -> Bool = {
+            cancellation.allowed && presented() && self.forwardCurrent(picker)
+        }
+        let available: @MainActor (Int) -> Bool = { id in
+            if id == source.chatID { return self.forwardRecipient(id) == picker.origin }
+            guard let target = snapshot[id] else { return false }
+            return self.forwardRecipient(id) == target
+        }
+        let transport = NativeForwardTransport(
+            currentScope: { valid() ? source.scope : nil },
+            chatAvailable: available,
+            locallyProtected: { !available($0) },
+            request: { op,body in
+                guard valid(), !Task.isCancelled else { throw NativeForwardProblem.scopeChanged }
+                let target = body["chatId"] as? Int
+                var known = Set<Int>()
+                let reply: Fields
+                do {
+                    reply = try await self.request(op,body,beforeTransmit:{
+                        guard valid() else { return false }
+                        if op == 64 {
+                            guard self.originalVisible(picker.action), let target, snapshot[target] != nil, available(target),
+                                  self.forwardArchive()?.contains(target) == false else { return false }
+                            known = self.knownSendIDs(in:target)
+                        }
+                        return true
+                    })
+                } catch BeforeTransmissionError.blocked { throw NativeForwardProblem.scopeChanged }
+                if op == 64, let target {
+                    guard valid(), available(target) else { throw WireError.disconnected }
+                    guard let cid = (body["message"] as? Fields)?["cid"] as? Int,
+                          let row = self.confirmedSendRow(reply,owner:source.scope.accountID,chat:target,cid:cid,expectedTime:nil),
+                          let id = NativeRemoteDeletionWire.messageID(row["id"]),
+                          let scope = self.remoteMessageScope(target), self.remoteDeletions.visible(scope,id:id),
+                          !known.contains(id), !self.knownSendIDs(in:target).contains(id) else { throw WireError.malformed }
+                }
+                return reply
+            },
+            acknowledge: { _,_ in }, // Only normal on-open history populates the destination.
+            identityMatches: { id,kind,peer in
+                guard available(id), let current = self.chats[id] else { return false }
+                return current.kind == NativeListChatKind.parse(kind) && current.peer == peer
+            },
+            previouslyUncertain: { self.forwardLedger.blocks($0) },
+            recordUncertain: { attempt in
+                self.forwardLedger.mark(attempt)
+            })
+        let report = await withTaskCancellationHandler {
+            await NativeForwardService.send(source,destinations:destinations,confirmed:true,transport:transport)
+        } onCancel: { cancellation.cancel() }
+        return report
     }
 }
