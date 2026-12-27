@@ -49,13 +49,19 @@ internal object AndroidMessageRows {
             "FORWARD" -> rawQuote // independent forwarded content, not a reply cache
             else -> null
         }
+        // The author is metadata of a proven same-chat reply, not the sender
+        // of the current row. A forwarded/unknown/cross-chat copy cannot
+        // establish that participant's identity in this chat.
+        val quoteSender=if (quote!=null && reply?.id!=null && !reply.ambiguousChat &&
+            (reply.chat?:scope.chat)==scope.chat && quoted?.opt("status")!="REMOVED" &&
+            quoted?.hasWireError()==false) quoted?.wireLong("sender")?.takeIf { it>0L } else null
         val text=(row.opt("text") as? String).orEmpty().ifBlank { "Вложение или событие" }
         val editable=row.opt("text") is String && listOf("attaches","elements").all {
             !row.has(it) || row.optJSONArray(it)?.length()==0
         }
         return Line(id.toString(),sender,time,text,quote,editable,
             row.optJSONArray("elements")?:JSONArray(),fire,proof?.takeIf { it==scope },
-            strictRegularPayload=AndroidDeletionWire.regularShape(row),displayScope=scope,replyReference=reply)
+            strictRegularPayload=AndroidDeletionWire.regularShape(row),displayScope=scope,replyReference=reply,quoteSender=quoteSender)
     }
 
     /** An explicit reference to an unestablished other chat does not get
@@ -66,9 +72,9 @@ internal object AndroidMessageRows {
         if (row.quote==null) return row
         // An explicitly contradictory/malformed source chat cannot safely
         // inherit the surrounding room. Its copied quote is unavailable.
-        if (reference.ambiguousChat) return row.copy(quote="Сообщение недоступно")
+        if (reference.ambiguousChat) return row.copy(quote="Сообщение недоступно",quoteSender=null)
         val target=reference.chat?:chat
         if (target!=chat && !knownChat(target)) return row
-        return if (visible(target,reference.id)) row else row.copy(quote="Сообщение недоступно")
+        return if (visible(target,reference.id)) row else row.copy(quote="Сообщение недоступно",quoteSender=null)
     }
 }

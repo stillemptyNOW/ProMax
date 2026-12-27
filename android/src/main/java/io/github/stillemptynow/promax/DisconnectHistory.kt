@@ -16,7 +16,7 @@ internal fun disconnectSnapshot(
     val rows = visible.takeLast(50).filter {
         it.displayScope == scope && it.confirmed == scope && it.deleteProof == scope &&
             it.sender == scope.owner && it.strictRegularPayload && it.fire == 0L &&
-            it.quote == null && it.replyReference == null && !it.unavailableReply &&
+            it.quote == null && it.quoteSender == null && it.replyReference == null && !it.unavailableReply &&
             it.time > 0 && deletionMessageId(it.id) != null && it.text.isNotBlank() &&
             it.text.length <= 4096
     }.map { CachedHistoryLine(it.id,it.time,it.sender,it.text,"") }

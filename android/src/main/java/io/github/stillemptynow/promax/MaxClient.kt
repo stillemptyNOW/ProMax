@@ -28,7 +28,8 @@ internal data class Line(val id:String,val sender:Long,val time:Long,val text:St
                          val deleteProof:ReceiptScope? = null,
                          val unavailableReply:Boolean = false,
                          val displayScope:ReceiptScope? = null,
-                         val replyReference:MessageReplyReference? = null)
+                         val replyReference:MessageReplyReference? = null,
+                         val quoteSender:Long? = null)
 internal enum class Stage { PHONE, CODE, PASSWORD, SYNC, READY, OFFLINE }
 private fun fields(vararg pairs: Pair<String,Any>) = JSONObject().apply { pairs.forEach { put(it.first,it.second) } }
 private fun JSONArray?.objects() = if (this==null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
@@ -650,7 +651,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         rows.filter { canShowMessage(chat,it) }.map { row ->
             if (offlineUi != null) row
             else if (row.quote != null && row.replyReference?.chat?.let { it != chat && locked(it) } == true)
-                row.copy(quote="Сообщение недоступно")
+                row.copy(quote="Сообщение недоступно",quoteSender=null)
             else AndroidMessageRows.redactQuote(row,chat,rooms::containsKey) { target,id ->
                 deletions.visible(deleteScope(target),id)
             }

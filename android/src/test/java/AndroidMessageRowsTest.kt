@@ -62,4 +62,32 @@ class AndroidMessageRowsTest {
         assertEquals("synthetic copied quote",redact(item("REPLY",43).apply {getJSONObject("link").put("chatId",43)}).quote)
     }
 
+    @Test fun quoteAuthorRequiresAnUnambiguousSameChatReplyAndStrictSender() {
+        fun linked(sender:Any,type:String="REPLY",sourceChat:Any=42L,nestedID:Any=8L,
+                   status:String="ACTIVE",error:Any?=null):Line {
+            val nested=JSONObject().put("id",nestedID).put("sender",sender).put("text","source")
+                .put("chatId",sourceChat).put("status",status)
+            if (error!=null) nested.put("error",error)
+            val link=JSONObject().put("type",type).put("messageId",8L).put("message",nested)
+            return checkNotNull(AndroidMessageRows.parse(row(9).put("link",link),scope))
+        }
+        assertEquals(17L,linked(17L).quoteSender)
+        for (sender in listOf(true,"17",0L,-17L,17.0,JSONObject.NULL)) assertNull(linked(sender).quoteSender)
+        assertNull(linked(17L,type="FORWARD").quoteSender)
+        assertNull(linked(17L,sourceChat=43L).quoteSender)
+        assertNull(linked(17L,sourceChat="42").quoteSender)
+        assertNull(linked(17L,nestedID=9L).quoteSender)
+        assertNull(linked(17L,status="REMOVED").quoteSender)
+        assertNull(linked(17L,error="source unavailable").quoteSender)
+        val source=linked(17L)
+        val visible=AndroidMessageRows.redactQuote(source,42,{true}) { _,_->true }
+        assertEquals(17L,visible.quoteSender)
+        val removed=AndroidMessageRows.redactQuote(source,42,{true}) { _,_->false }
+        assertNull(removed.quoteSender)
+        assertEquals("Сообщение недоступно",removed.quote)
+        val cleared=AndroidSendWire.unavailableReply(source)
+        assertNull(cleared.quoteSender)
+        assertNull(cleared.quote)
+    }
+
 }

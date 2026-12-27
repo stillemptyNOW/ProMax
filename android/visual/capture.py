@@ -283,8 +283,14 @@ def capture():
             tap("Мой профиль MAX · ID 901")
             node("ID MAX: 901", allow_merged=True)
         elif scene == "parity-conversation":
-            for label in ("Алиса", "Хорошо, жду", "До встречи!", "Подожди у входа", "Отправлено, подтверждено MAX"):
+            for label in ("Алиса", "Хорошо, жду", "До встречи!", "Подожди у входа", "Отправлено, подтверждено MAX",
+                          "Автор цитаты: Алиса", "Цитата: Напиши, когда будешь рядом"):
                 node(label, allow_merged=True)
+            tap("Открыть пользователя", allow_merged=True)
+            tap("Поиск по чату", allow_merged=True)
+            node("Поиск по чату", allow_merged=True)
+            tap("Закрыть поиск", allow_merged=True)
+            node("Автор цитаты: Алиса", allow_merged=True)
         elif scene == "conversation":
             node("Цитата: Посмотрим макет вместе?", allow_merged=True)
             node("example.com", allow_merged=True)

@@ -29,6 +29,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.TextStyle
@@ -436,6 +438,14 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
         if (results==null) resultsScope=null
     }
     val listState = rememberLazyListState()
+    // Actual messages under the compact floating header are never eligible
+    // for a read receipt until their unoccluded viewport portion qualifies.
+    val headerHeight = 52.dp
+    val density = LocalDensity.current
+    val glassHeader = oled && Build.VERSION.SDK_INT>=31 && !searching && !selectionMode &&
+        density.fontScale<=1.2f
+    val headerPx = if (glassHeader) with(density) { headerHeight.roundToPx() } else 0
+    val receiptOcclusion = rememberUpdatedState(headerPx)
     val receiptHost = remember(context) { receiptActivity(context) }
     val receiptRows = rememberUpdatedState(remember(rows) { rows.associateBy { it.id } })
     val receiptViewAllowed = LocalWindowInfo.current.isWindowFocused && !client.antiRead &&
@@ -447,7 +457,8 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
     fun visibleReceiptRows(): List<Line> {
         val layout = listState.layoutInfo
         return layout.visibleItemsInfo.mapNotNull { item ->
-            if (!readReceiptVisible(item.offset, item.size, layout.viewportStartOffset, layout.viewportEndOffset))
+            if (!readReceiptVisibleBelowHeader(item.offset,item.size,layout.viewportStartOffset,
+                    layout.viewportEndOffset,receiptOcclusion.value,layout.reverseLayout))
                 null
             else (item.key as? String)?.let { receiptRows.value[it] }
         }
@@ -541,43 +552,76 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
     }
     showProfile?.let { route ->
         val known = client.names[route.peer] ?: room.title.takeIf { client.profileChat(route) == room.id }
-        ContactProfileDialog(client,route,known,{ if (showProfile == route) showProfile = null })
+        ContactProfileDialog(client,route,known,{ if (showProfile == route) showProfile = null },
+            onSearchChat={
+                if (showProfile==route && client.profileRouteValid(route) && client.profileChat(route)==room.id) {
+                    showProfile=null; searching=true; query=""
+                }
+            })
     }
     val headerProfile = room.peer?.let { client.captureProfile(it,room.id) }
     fun openProfile() {
         showProfile = headerProfile?.takeIf { client.profileRouteValid(it) }
     }
-    val headerSurface = MaterialTheme.colorScheme.surfaceContainerHigh
-    Row(Modifier.fillMaxWidth().heightIn(min=52.dp),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
-        IconButton(onClick={ if (selectionMode) selectedDeletes=emptySet() else exit() },
-            enabled=!sending && !deleting,modifier=Modifier.size(48.dp).clip(CircleShape).background(headerSurface)) {
-            Icon(if (selectionMode) Icons.Default.Close else Icons.Default.ArrowBack,
-                if (selectionMode) "Отменить выбор" else "Назад",modifier=Modifier.size(22.dp))
-        }
-        if (selectionMode) Text("Выбрано: ${selectedDeletes.size}",Modifier.weight(1f),fontSize=18.sp,fontWeight=FontWeight.SemiBold)
-        else if (searching) ProMaxCompactSearch(query,{query=it},"Поиск по чату",Modifier.weight(1f))
-        else {
-            val chatType = when (room.folderType) { "DIALOG" -> "Личный чат"; "GROUP", "CHAT" -> "Группа"; "CHANNEL" -> "Канал"; else -> null }
-            Column(Modifier.weight(1f).heightIn(min=48.dp).clip(RoundedCornerShape(24.dp))
-                .background(headerSurface)
-                .then(if (headerProfile != null) Modifier.clickable { openProfile() } else Modifier)
-                .padding(horizontal=12.dp,vertical=6.dp),
-                horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-                Text(room.title,fontSize=16.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
-                chatType?.let { Text(it,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1) }
+    val headerSurface = if (oled) Color(0xff262629) else MaterialTheme.colorScheme.surfaceContainerHigh
+    val headerEdge = if (oled) Color(0xff414146) else MaterialTheme.colorScheme.outlineVariant
+    val header: @Composable (Boolean) -> Unit = { glass ->
+        val capsule = if (glass) headerSurface.copy(alpha=0.76f) else headerSurface
+        Row(Modifier.fillMaxWidth().heightIn(min=52.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
+            IconButton(onClick={ if (selectionMode) selectedDeletes=emptySet() else exit() },
+                enabled=!sending && !deleting,modifier=Modifier.size(48.dp).clip(CircleShape).background(capsule).border(1.dp,headerEdge,CircleShape)) {
+                if (selectionMode || !oled) Icon(if (selectionMode) Icons.Default.Close else Icons.Default.ArrowBack,
+                    if (selectionMode) "Отменить выбор" else "Назад",modifier=Modifier.size(22.dp))
+                else {
+                    val tint=MaterialTheme.colorScheme.onSurface
+                    Canvas(Modifier.size(20.dp).semantics { contentDescription="Назад" }) {
+                        val w=size.width
+                        val h=size.height
+                        val chevron=androidx.compose.ui.graphics.Path().apply {
+                            moveTo(w*.62f,h*.17f)
+                            lineTo(w*.28f,h*.5f)
+                            lineTo(w*.62f,h*.83f)
+                        }
+                        drawPath(chevron,tint,style=androidx.compose.ui.graphics.drawscope.Stroke(
+                            width=2.2.dp.toPx(),cap=StrokeCap.Round,join=androidx.compose.ui.graphics.StrokeJoin.Round))
+                    }
+                }
+            }
+            if (selectionMode) Text("Выбрано: ${selectedDeletes.size}",Modifier.weight(1f),fontSize=18.sp,fontWeight=FontWeight.SemiBold)
+            else if (searching) ProMaxCompactSearch(query,{query=it},"Поиск по чату",Modifier.weight(1f))
+            else {
+                val chatType = when (room.folderType) { "DIALOG" -> "Личный чат"; "GROUP", "CHAT" -> "Группа"; "CHANNEL" -> "Канал"; else -> null }
+                val capsuleShape=RoundedCornerShape(24.dp)
+                Box(Modifier.weight(1f),contentAlignment=Alignment.Center) {
+                Column((if (oled) Modifier.widthIn(max=206.dp) else Modifier).fillMaxWidth()
+                    .heightIn(min=48.dp).clip(capsuleShape)
+                    .background(capsule).border(1.dp,headerEdge,capsuleShape)
+                    .then(if (headerProfile != null) Modifier.clickable { openProfile() } else Modifier)
+                    .padding(horizontal=12.dp,vertical=3.dp),
+                    horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+                    Text(room.title,fontSize=16.sp,lineHeight=19.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    chatType?.let { Text(it,fontSize=11.sp,lineHeight=14.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1) }
+                }
+                }
+            }
+            // In a verified dialog search is in the profile (like iOS); keep
+            // the direct control for groups, unknown profiles, and active search.
+            if (!selectionMode && (!oled || searching || headerProfile==null)) IconButton(onClick={ searching = !searching; query = "" },
+                modifier=Modifier.size(48.dp).clip(CircleShape).background(capsule).border(1.dp,headerEdge,CircleShape)) {
+                Icon(if (searching) Icons.Default.Close else Icons.Default.Search,if (searching) "Закрыть поиск" else "Поиск",modifier=Modifier.size(21.dp))
+            }
+            if (!selectionMode && !searching && room.peer != null) IconButton(onClick={openProfile()},enabled=headerProfile!=null,
+                modifier=Modifier.size(48.dp).semantics { contentDescription="Открыть пользователя" }) {
+                if (oled) ListMonogram(client.names[room.peer] ?: room.title,44.dp)
+                else ProMaxAvatar(room.peer,client.names[room.peer] ?: room.title,44.dp)
             }
         }
-        if (!selectionMode) IconButton(onClick={ searching = !searching; query = "" },
-            modifier=Modifier.size(48.dp).clip(CircleShape).background(headerSurface)) {
-            Icon(if (searching) Icons.Default.Close else Icons.Default.Search,if (searching) "Закрыть поиск" else "Поиск",modifier=Modifier.size(21.dp))
-        }
-        if (!selectionMode && !searching && room.peer != null) IconButton(onClick={openProfile()},enabled=headerProfile!=null,
-            modifier=Modifier.size(48.dp).semantics { contentDescription="Открыть пользователя" }) {
-            ProMaxAvatar(room.peer,client.names[room.peer] ?: room.title,44.dp)
-        }
     }
-    Spacer(Modifier.height(2.dp))
 
+    if (!glassHeader) {
+        header(false)
+        Spacer(Modifier.height(2.dp))
+    }
     if (searching && query.isNotBlank()) TextButton(enabled = !running,onClick = {
         val term = query
         val expected=client.currentSendScope(room.id)
@@ -604,6 +648,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
         val zone = java.time.ZoneId.systemDefault()
         val selectionBubbleWidth = minOf(maxBubbleWidth,(maxWidth-48.dp).coerceAtLeast(0.dp))
         if (visibleRows.isEmpty() && design == null) {
+            Box(Modifier.fillMaxSize().padding(top=if (glassHeader) headerHeight else 0.dp)) {
             when {
                 client.fetching[room.id] == true || running -> ProMaxState(
                     if (running) "Поиск сообщений" else "Загружаем сообщения", "Получаем данные из MAX",
@@ -616,8 +661,11 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
                 else -> ProMaxState("История пока недоступна","Попробуйте повторить загрузку.",
                     Modifier.align(Alignment.Center),action="Повторить загрузку",onAction={ client.load(room.id) })
             }
-        } else LazyColumn(Modifier.fillMaxSize(),state=listState,reverseLayout=true,
-            verticalArrangement=Arrangement.spacedBy(if (oled) 3.dp else 4.dp,Alignment.Bottom),contentPadding=PaddingValues(vertical=5.dp)) {
+            }
+        } else LazyColumn(Modifier.fillMaxSize().then(if (glassHeader) Modifier.frostedChatTop(headerHeight) else Modifier),
+            state=listState,reverseLayout=true,
+            verticalArrangement=Arrangement.spacedBy(if (oled) 3.dp else 4.dp,Alignment.Bottom),
+            contentPadding=PaddingValues(top=if (glassHeader) headerHeight+5.dp else 5.dp,bottom=5.dp)) {
             if (design != null) item(key="demo-visual-${design.scene}") { design.Content() }
             itemsIndexed(visibleRows.asReversed(),key={_,row -> row.id}) { reverseIndex,row ->
                 val i = visibleRows.lastIndex-reverseIndex
@@ -661,6 +709,13 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
                 Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) { TextButton(onClick={client.load(room.id,true)}) { Text("Загрузить ещё") } }
             }
         }
+        if (glassHeader) Box(Modifier.fillMaxWidth().height(headerHeight).align(Alignment.TopCenter)
+            // Hit-test this overlay, not blurred message controls in the gap.
+            // Observe the Final pass only; ordinary child buttons retain their input.
+            .pointerInput(Unit) {
+                awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Final) }
+            }
+            .background(Color.Black.copy(alpha=0.48f)),contentAlignment=Alignment.Center) { header(true) }
     }
 
     if (selectionMode) {
@@ -870,14 +925,30 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
             if (!own && showSender) client.names[item.sender]?.let {
                 Text(it,color=ProMaxPalette.accent,fontSize=12.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
             }
-            item.quote?.let {
-                if (outlined) Row(Modifier.height(IntrinsicSize.Min).background(ProMaxPalette.oledQuote,RoundedCornerShape(8.dp))
-                    .padding(end=6.dp,top=4.dp,bottom=4.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                    Box(Modifier.width(2.dp).fillMaxHeight().background(ProMaxPalette.accent,RoundedCornerShape(1.dp)))
-                    Text(it,Modifier.weight(1f,fill=false).semantics { contentDescription="Цитата: $it" },maxLines=2,color=ProMaxPalette.oledMetadata,
+            item.quote?.let { quote ->
+                val author=item.quoteSender?.let { sender ->
+                    if (sender==client.self) "Вы" else client.names[sender]?.takeIf { it.isNotBlank() }
+                }
+                if (outlined) {
+                    val accent=if (item.quoteSender==client.self) Color.White.copy(alpha=.88f)
+                        else if (author!=null) Color(0xff96b8eb) else Color(0xffd1d1d1)
+                    Row(Modifier.height(IntrinsicSize.Min).background(accent.copy(alpha=.11f),RoundedCornerShape(7.dp))
+                        .padding(start=2.dp,end=7.dp,top=4.dp,bottom=4.dp),horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+                        Box(Modifier.width(2.5.dp).fillMaxHeight().background(accent,RoundedCornerShape(2.dp)))
+                        Column(Modifier.weight(1f,fill=false),verticalArrangement=Arrangement.spacedBy(2.dp)) {
+                            author?.let {
+                                Text(it,Modifier.semantics { contentDescription="Автор цитаты: $it" },
+                                    color=accent,fontWeight=FontWeight.SemiBold,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            }
+                            Text(quote,Modifier.semantics { contentDescription="Цитата: $quote" },
+                                maxLines=2,color=Color.White.copy(alpha=.88f),fontSize=12.sp,overflow=TextOverflow.Ellipsis)
+                        }
+                    }
+                } else Column {
+                    author?.let { Text(it,fontSize=12.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis) }
+                    Text("↩ " + quote,maxLines=2,color=if (own) Color(0xffe5e5e5) else Color.LightGray,
                         fontSize=12.sp,overflow=TextOverflow.Ellipsis)
-                } else Text("↩ " + it,maxLines=2,color=if (own) Color(0xffe5e5e5) else Color.LightGray,
-                    fontSize=12.sp,overflow=TextOverflow.Ellipsis)
+                }
             }
             if (inline) {
                 OledTextAndTime(rendered,stamp,delivery,(maxBubbleWidth-24.dp).coerceAtLeast(0.dp))
@@ -994,7 +1065,7 @@ private fun OledTextAndTime(text:AnnotatedString,stamp:String,delivery:Delivery?
         return
     }
     val annotation=remember(text,stamp,delivery) { buildAnnotatedString {
-        append(text); append("  ")
+        append(text); append(OLED_STAMP_JOINER)
         appendInlineContent("stamp",listOf(stamp,deliveryLabel(delivery)).filter { it.isNotBlank() }.joinToString(", "))
     } }
     Text(annotation,style=oledBodyStyle,inlineContent=mapOf("stamp" to InlineTextContent(

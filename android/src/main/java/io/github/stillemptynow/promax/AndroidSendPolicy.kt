@@ -78,7 +78,7 @@ internal object AndroidSendWire {
     // selects another. A removed body must not silently become plain SEND.
     fun unavailableReply(row: Line): Line = row.copy(
         text="Сообщение недоступно", quote=null, spans=JSONArray(), editable=false,
-        confirmed=null, strictRegularPayload=false, deleteProof=null, unavailableReply=true, replyReference=null
+        confirmed=null, strictRegularPayload=false, deleteProof=null, unavailableReply=true, replyReference=null, quoteSender=null
     )
 }
 

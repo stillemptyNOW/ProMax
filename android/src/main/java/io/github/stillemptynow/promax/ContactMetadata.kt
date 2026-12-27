@@ -11,6 +11,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,7 +87,8 @@ internal data class ContactProfileRoute(
     route: ContactProfileRoute,
     knownName: String?,
     onDismiss: () -> Unit,
-    onOpenChat: ((Long) -> Unit)? = null
+    onOpenChat: ((Long) -> Unit)? = null,
+    onSearchChat: (() -> Unit)? = null
 ) {
     val id = route.peer
     val valid = client.profileRouteValid(route)
@@ -136,9 +138,24 @@ internal data class ContactProfileRoute(
                         }
                         val canOpen = existingChat != null && (onOpenChat != null || route.fromConversation)
                         if (canOpen) {
-                            ProfileChatAction {
-                                val chat=client.profileChat(route)
-                                if (chat!=null && onOpenChat!=null) onOpenChat(chat) else onDismiss()
+                            Row(horizontalArrangement=Arrangement.spacedBy(14.dp),
+                                verticalAlignment=Alignment.CenterVertically) {
+                                ProfileChatAction {
+                                    val chat=client.profileChat(route)
+                                    if (chat!=null && onOpenChat!=null) onOpenChat(chat) else onDismiss()
+                                }
+                                if (route.fromConversation && onSearchChat!=null) {
+                                    Column(Modifier.widthIn(min=64.dp).padding(horizontal=8.dp),
+                                        horizontalAlignment=Alignment.CenterHorizontally) {
+                                        IconButton(onClick={
+                                            if (client.profileRouteValid(route) && client.profileChat(route)==route.chat)
+                                                onSearchChat()
+                                        },modifier=Modifier.size(48.dp)) {
+                                            Icon(Icons.Default.Search,"Поиск по чату",Modifier.size(22.dp))
+                                        }
+                                        Text("Поиск",fontSize=13.sp,lineHeight=17.sp)
+                                    }
+                                }
                             }
                             Spacer(Modifier.height(14.dp))
                         }

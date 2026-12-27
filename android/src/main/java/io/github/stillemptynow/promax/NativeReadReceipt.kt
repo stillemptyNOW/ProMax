@@ -66,3 +66,19 @@ internal class ReadReceiptGate {
         }
     }
 }
+
+// Reverse-layout LazyColumn offsets start at the physical bottom. Clip the
+// top (end) there; clip the start for ordinary layout. Keep the ORIGINAL
+// capacity for the tall-row threshold so covering content can never make
+// a receipt easier to send. All bounds use Long before doing arithmetic.
+internal fun readReceiptVisibleBelowHeader(offset:Int,size:Int,viewportStart:Int,viewportEnd:Int,
+    coveredPx:Int,reverse:Boolean):Boolean {
+    if (coveredPx==0) return readReceiptVisible(offset,size,viewportStart,viewportEnd)
+    if (size<=0 || coveredPx<0) return false
+    val capacity=viewportEnd.toLong()-viewportStart
+    if (capacity<=coveredPx.toLong()) return false
+    val start=viewportStart.toLong()+if (reverse) 0L else coveredPx.toLong()
+    val end=viewportEnd.toLong()-if (reverse) coveredPx.toLong() else 0L
+    val shown=minOf(offset.toLong()+size,end)-maxOf(offset.toLong(),start)
+    return shown>0L && shown*5>=minOf(size.toLong(),capacity)*3
+}

@@ -13,7 +13,9 @@ internal fun sharedConversationParityFixture(): OfflineUiSnapshot {
     fun row(id:Long, at:Long, author:Long, text:String, quote:String?=null): Line {
         val fields=JSONObject().put("id",id).put("time",at).put("sender",author).put("chatId",room)
         val ack=if (author==owner) checkNotNull(scope.confirmed(fields,JSONObject().put("chatId",room))) else null
-        return Line(id.toString(),author,at,text,quote,false,JSONArray(),0L,confirmed=ack)
+        if (quote!=null) fields.put("link",JSONObject().put("type","REPLY").put("chatId",room)
+            .put("message",JSONObject().put("id",108L).put("sender",peer).put("text",quote)))
+        return checkNotNull(AndroidMessageRows.parse(fields,scope,ack)).copy(editable=false)
     }
     val lines=listOf(
         row(96,now-390000,2,"Всё в силе на сегодня?"),
