@@ -117,7 +117,7 @@ jobs:
           xcrun simctl install "$PHONE" build/Build/Products/Debug-iphonesimulator/ProMax.app
           xcrun simctl terminate "$PHONE" io.github.stillemptynow.promax || true
           xcrun simctl launch "$PHONE" io.github.stillemptynow.promax --promax-preview login --promax-preview-theme oled
-          sleep 5
+          sleep 12
           xcrun simctl io "$PHONE" screenshot Login.png
           xcrun simctl terminate "$PHONE" io.github.stillemptynow.promax
           xcrun simctl launch "$PHONE" io.github.stillemptynow.promax --promax-preview loading --promax-preview-theme oled
