@@ -177,12 +177,7 @@ struct ProMaxApp: App {
         WindowGroup {
             Group {
                 if session.stage == .ready {
-                    TabView {
-                        MaxHome().tabItem { Label("Чаты", systemImage: "bubble.left.and.bubble.right.fill") }
-                        MaxDirectory().tabItem { Label("Контакты", systemImage: "person.crop.circle.fill") }
-                        MaxCallLog().tabItem { Label("Звонки", systemImage: "phone.fill") }
-                        Preferences().tabItem { Label("Настройки", systemImage: "gearshape.fill") }
-                    }
+                    NativePrimaryTabs()
                     .alert(item: $session.callInbox.current) { call in
                         let name = session.names[call.caller] ?? "MAX \(call.caller)"
                         return Alert(title: Text("Входящий звонок MAX"), message: Text("\(name). Для ответа откройте MAX."), dismissButton: .default(Text("Закрыть")))
@@ -235,6 +230,36 @@ struct ProMaxApp: App {
     }
 }
 
-private struct Preferences: View {
-    var body: some View { NativeSettingsHome() }
+private struct NativePrimaryTabs: View {
+    @AppStorage(TabBarLayout.storageKey) private var encoded = TabBarLayout().encoded
+    @State private var selected: PrimaryTab = .chats
+
+    private var layout: TabBarLayout {
+        ScreenshotFixture.active ? TabBarLayout() : TabBarLayout(restoring:encoded)
+    }
+
+    var body: some View {
+        TabView(selection:Binding(
+            get:{ layout.resolvedSelection(selected) },
+            set:{ selected = layout.resolvedSelection($0) }
+        )) {
+            ForEach(layout.order) { tab in
+                root(tab)
+                    .tabItem { Label(tab.title,systemImage:tab.symbol) }
+                    .tag(tab)
+            }
+        }
+        .onChange(of:layout) { _,next in
+            selected = next.resolvedSelection(selected)
+        }
+    }
+
+    @ViewBuilder private func root(_ tab: PrimaryTab) -> some View {
+        switch tab {
+        case .chats: MaxHome()
+        case .contacts: MaxDirectory()
+        case .calls: MaxCallLog()
+        case .settings: NativeSettingsHome()
+        }
+    }
 }

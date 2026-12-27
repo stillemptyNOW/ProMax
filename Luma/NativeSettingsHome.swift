@@ -36,7 +36,7 @@ private enum SettingsItem: CaseIterable, Hashable {
         case .confirmations: "Первое сообщение, звонки"
         case .notifications: "Оповещения, Web Push"
         case .chats: "Приветственный стикер"
-        case .appearance: "Тема, OLED Black, иконка"
+        case .appearance: "Тема, OLED Black, иконка, панель вкладок"
         case .archive: "Локальные фотоистории"
         case .studio: "ElevenLabs"
         case .transfer: "Экспорт и импорт"
@@ -736,6 +736,8 @@ private struct NativeAppearanceSettings: View {
                 }
             }
             Section {
+                NavigationLink("Панель вкладок") { NativeTabSettings() }
+                    .disabled(ScreenshotFixture.active).proMaxRow()
                 NavigationLink("Иконка приложения") { IconPicker() }.proMaxRow()
             }
         }.proMaxList().proMaxBars().navigationTitle("Оформление")
