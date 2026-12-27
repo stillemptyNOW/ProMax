@@ -226,6 +226,23 @@ actor NativeWallpaperStore {
         return try? NativeWallpaperImage.stored(data)
     }
 
+    // Validate on the session actor after the store queue, not only at the tap.
+    // Both mutations use the immutable destination captured before the picker.
+    func apply(_ change: NativeWallpaperChange, to route: NativeWallpaperRoute,
+               current: @MainActor @Sendable () -> Bool) async throws {
+        try Task.checkCancellation()
+        guard await current() else { throw CancellationError() }
+        try Task.checkCancellation()
+        switch change {
+        case .save(let image): try save(image, for:route.scope)
+        case .reset: try clear(route.scope)
+        }
+    }
+
+    func hasRecord(_ scope: NativeWallpaperScope) -> Bool {
+        FileManager.default.fileExists(atPath:target(scope).path)
+    }
+
     func resolve(_ scope: NativeWallpaperScope) -> NativeWallpaperResolved? {
         if let image = read(scope) { return NativeWallpaperResolved(source: scope, image: image) }
         if scope.chatID != nil, let image = read(scope.global) {
@@ -252,7 +269,7 @@ struct NativeWallpaperBackdrop: View {
                         .frame(width: proxy.size.width, height: proxy.size.height)
                         .clipped()
                     // Fixed, legible matte rather than potentially dizzy motion.
-                    Color.black.opacity(colorScheme == .dark ? 0.48 : 0.24)
+                    (colorScheme == .dark ? Color.black : Color.white).opacity(0.60)
                 }
             }
         }
@@ -265,12 +282,13 @@ struct NativeWallpaperBackdrop: View {
 
 /// The editor receives a sanitized draft, not an automatic write. On Save it
 /// must verify the same authenticated account/chat and current access grant.
-struct NativeWallpaperPicker: View {
-    let scope: NativeWallpaperScope
-    let onPrepared: (NativeWallpaperScope, NativeWallpaperImage) -> Void
+@MainActor struct NativeWallpaperPicker: View {
+    @EnvironmentObject private var session: MaxSession
+    let route: NativeWallpaperRoute
+    let onPrepared: (NativeWallpaperImage) -> Void
     let onFailure: () -> Void
+    @Binding var loading: Bool
     @State private var item: PhotosPickerItem?
-    @State private var loading = false
 
     var body: some View {
         PhotosPicker(selection: $item, matching: .images, preferredItemEncoding: .current) {
@@ -283,13 +301,204 @@ struct NativeWallpaperPicker: View {
             loading = true
             defer { loading = false; self.item = nil }
             do {
-                let draft = try await NativeWallpaperSelection.prepare(item)
-                try Task.checkCancellation()
-                onPrepared(scope, draft)
+                let draft = try await route.prepare(in:session) { try await NativeWallpaperSelection.prepare(item) }
+                guard !Task.isCancelled, session.allowsWallpaper(route) else { return }
+                onPrepared(draft)
             } catch is CancellationError {
                 return
             } catch {
                 if !Task.isCancelled { onFailure() }
+            }
+        }
+    }
+}
+
+// The global destination still requires the conversation that opened the menu.
+struct NativeWallpaperRoute: Hashable, Identifiable, Sendable {
+    let room: NativeDraftSendLedger.Room
+    let scope: NativeWallpaperScope
+    var id: Self { self }
+
+    init?(chat: Int, room: NativeDraftSendLedger.Room?) {
+        guard let room, room.chat == chat,
+              let scope = NativeWallpaperScope(accountID:Int64(room.account),chatID:Int64(chat)) else { return nil }
+        self.room = room
+        self.scope = scope
+    }
+
+    private init(global route: Self) {
+        room = route.room
+        scope = route.scope.global
+    }
+    var global: Self { Self(global:self) }
+
+    @MainActor func prepare(in session: MaxSession, load: () async throws -> NativeWallpaperImage) async throws -> NativeWallpaperImage {
+        try Task.checkCancellation()
+        guard session.allowsWallpaper(self) else { throw CancellationError() }
+        let image = try await load()
+        try Task.checkCancellation()
+        guard session.allowsWallpaper(self) else { throw CancellationError() }
+        return image
+    }
+}
+
+enum NativeWallpaperChange: Sendable {
+    case save(NativeWallpaperImage)
+    case reset
+}
+
+extension MaxSession {
+    func allowsWallpaper(_ route: NativeWallpaperRoute) -> Bool {
+        let room = route.room
+        guard !ScreenshotFixture.active, let connection = chatListConnectionScope,
+              connection.owner == room.account, connection.generation == room.generation,
+              chats[room.chat]?.id == room.chat, draftLedger.room(chat:room.chat) == room else { return false }
+        return true
+    }
+}
+
+@MainActor private final class WallpaperRefresh: ObservableObject {
+    static let shared = WallpaperRefresh()
+    @Published var version = UUID()
+}
+
+@MainActor struct NativeConversationWallpaper: View {
+    @EnvironmentObject private var session: MaxSession
+    @ObservedObject private var refresh = WallpaperRefresh.shared
+    let chat: Int
+    let room: NativeDraftSendLedger.Room?
+
+    var body: some View {
+        if let route = NativeWallpaperRoute(chat:chat,room:room), session.allowsWallpaper(route) {
+            LoadedWallpaper(route:route).id(route).id(refresh.version)
+        }
+    }
+}
+
+@MainActor private struct LoadedWallpaper: View {
+    @EnvironmentObject private var session: MaxSession
+    let route: NativeWallpaperRoute
+    @State private var loaded: (route: NativeWallpaperRoute, image: UIImage)?
+
+    var body: some View {
+        Color.clear.overlay {
+            if let loaded, loaded.route == route, session.allowsWallpaper(route) {
+                NativeWallpaperBackdrop(image:loaded.image)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task {
+            guard session.allowsWallpaper(route) else { return }
+            let result = await NativeWallpaperStore.shared.resolve(route.scope)
+            guard !Task.isCancelled, session.allowsWallpaper(route) else { return }
+            loaded = result?.image.preview.map { (route,$0) }
+        }
+    }
+}
+
+@MainActor struct NativeWallpaperEditor: View {
+    @EnvironmentObject private var session: MaxSession
+    @Environment(\.dismiss) private var dismiss
+    let route: NativeWallpaperRoute
+    @State private var draft: NativeWallpaperImage?
+    @State private var preview: UIImage?
+    @State private var inherited = false
+    @State private var hasRecord = false
+    @State private var reading = true
+    @State private var picking = false
+    @State private var saving = false
+    @State private var confirmReset = false
+    @State private var problem: String?
+    @State private var operation: Task<Void,Never>?
+
+    private var global: Bool { route.scope.chatID == nil }
+    private var authorized: Bool { session.allowsWallpaper(route) }
+
+    var body: some View {
+        NavigationStack {
+            if authorized {
+                ScrollView {
+                    VStack(spacing:16) {
+                        if reading { ProgressView().frame(height:280) }
+                        else {
+                            ZStack {
+                                if let preview { NativeWallpaperBackdrop(image:preview) }
+                                Text("Предпросмотр").padding(12).foregroundStyle(.white)
+                                    .background(.black,in:RoundedRectangle(cornerRadius:16))
+                                    .overlay(RoundedRectangle(cornerRadius:16).stroke(.white))
+                            }
+                            .frame(height:280).proMaxCanvas().clipShape(RoundedRectangle(cornerRadius:20))
+                            if inherited && draft == nil { Text("Сейчас используются общие обои").font(.footnote) }
+                            Text(global ? "Только на этом iPhone. Отдельные обои чатов сохранятся." :
+                                "Только для этого чата на этом iPhone. После сброса вернутся общие обои или фон темы.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            NativeWallpaperPicker(route:route,onPrepared:{ image in
+                                guard authorized, let rendered = image.preview else { return }
+                                draft = image
+                                preview = rendered
+                                problem = nil
+                            },onFailure:{
+                                problem = "Не удалось открыть фото. Выберите обычное изображение до 24 МБ и 64 Мп."
+                            },loading:$picking).disabled(saving)
+                            if let problem { Text(problem).foregroundStyle(.red).font(.callout) }
+                            if saving { ProgressView() }
+                            if hasRecord {
+                                Button("Сбросить обои",role:.destructive) { confirmReset = true }
+                                    .disabled(saving || picking)
+                            }
+                        }
+                    }.padding()
+                }
+                .navigationTitle(global ? "Общие обои" : "Обои чата")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement:.cancellationAction) {
+                        Button("Отмена") { dismiss() }.disabled(saving)
+                    }
+                    ToolbarItem(placement:.confirmationAction) {
+                        Button("Сохранить") { if let draft { commit(.save(draft)) } }
+                            .disabled(draft == nil || saving || picking)
+                    }
+                }
+                .confirmationDialog(global ? "Сбросить общие обои аккаунта?" : "Сбросить обои этого чата?",
+                                    isPresented:$confirmReset,titleVisibility:.visible) {
+                    Button("Сбросить",role:.destructive) { commit(.reset) }
+                    Button("Отмена",role:.cancel) {}
+                }
+            } else { Color.clear.onAppear { dismiss() } }
+        }
+        .interactiveDismissDisabled(saving)
+        .onDisappear { operation?.cancel() }
+        .task {
+            guard reading, authorized else { return }
+            let current = await NativeWallpaperStore.shared.resolve(route.scope)
+            let exists = await NativeWallpaperStore.shared.hasRecord(route.scope)
+            guard authorized, !Task.isCancelled else { return }
+            hasRecord = exists
+            inherited = !global && current?.isGlobal == true
+            if exists && current?.source != route.scope { problem = "Сохранённые обои недоступны." }
+            preview = current?.image.preview
+            reading = false
+        }
+    }
+
+    private func commit(_ change: NativeWallpaperChange) {
+        guard authorized, !reading, !picking, !saving else { return }
+        saving = true
+        let captured = route
+        operation = Task { @MainActor in
+            defer { saving = false; operation = nil }
+            do {
+                try await NativeWallpaperStore.shared.apply(change,to:captured) { [session] in
+                    session.allowsWallpaper(captured)
+                }
+                WallpaperRefresh.shared.version = UUID()
+                if authorized && !Task.isCancelled { dismiss() }
+            } catch is CancellationError {
+                return
+            } catch {
+                if authorized && !Task.isCancelled { problem = "Не удалось изменить обои. Проверьте доступное место." }
             }
         }
     }

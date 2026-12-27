@@ -81,3 +81,130 @@ final class NativeWallpaperTests: XCTestCase {
         XCTAssertNil(reset)
     }
 }
+
+extension NativeWallpaperTests {
+    @MainActor private func enter(_ session: MaxSession, owner: Int) async throws -> NativeWallpaperRoute {
+        session.fixture = { op,_ in
+            switch op {
+            case 17: return ["token":"fixture"]
+            case 18: return ["tokenAttrs":["LOGIN":["token":"synthetic"]]]
+            case 19: return ["profile":["contact":["id":owner]],"contacts":[Fields](),"chats":[["id":-42] as Fields]]
+            default: throw WireError.malformed
+            }
+        }
+        await session.authenticate("00000000000")
+        await session.authenticate("code")
+        let room = try XCTUnwrap(session.openDraft(-42))
+        XCTAssertNil(NativeWallpaperRoute(chat:99,room:room))
+        return try XCTUnwrap(NativeWallpaperRoute(chat:-42,room:room))
+    }
+
+    @MainActor func testPreviewCommitAndScopedReset() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:directory) }
+        let session = MaxSession(), route = try await enter(session,owner:11)
+        let store = NativeWallpaperStore(directory:directory)
+        let draft = try await route.prepare(in:session) {
+            try NativeWallpaperImage.prepare(makePhoto(width:24,height:16))
+        }
+        let before = await store.resolve(route.scope)
+        XCTAssertNil(before)
+        try await store.apply(.save(draft),to:route.global) { session.allowsWallpaper(route.global) }
+        let inherited = await store.resolve(route.scope)
+        XCTAssertEqual(inherited?.source,route.scope.global)
+        try await store.apply(.save(draft),to:route) { session.allowsWallpaper(route) }
+        let selected = await store.resolve(route.scope)
+        XCTAssertEqual(selected?.source,route.scope)
+        let files = try FileManager.default.contentsOfDirectory(at:directory,includingPropertiesForKeys:nil)
+        let file = try XCTUnwrap(files.first { $0.lastPathComponent.contains("-chat-") })
+        try Data("invalid".utf8).write(to:file)
+        let fallback = await store.resolve(route.scope)
+        XCTAssertEqual(fallback?.source,route.scope.global)
+        let corrupt = await store.hasRecord(route.scope)
+        XCTAssertTrue(corrupt)
+        try await store.apply(.reset,to:route) { session.allowsWallpaper(route) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath:file.path))
+        let after = await store.resolve(route.scope)
+        XCTAssertEqual(after?.source,route.scope.global)
+        try await store.apply(.reset,to:route.global) { session.allowsWallpaper(route.global) }
+        let reset = await store.resolve(route.scope)
+        XCTAssertNil(reset)
+    }
+
+    @MainActor func testSwitchAndReconnectRejectStalePreviewSaveAndReset() async throws {
+        for next in [11,22] {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at:directory) }
+            let session = MaxSession(), route = try await enter(session,owner:11)
+            let store = NativeWallpaperStore(directory:directory)
+            let image = try NativeWallpaperImage.prepare(makePhoto(width:24,height:16))
+            try await store.apply(.save(image),to:route.global) { session.allowsWallpaper(route.global) }
+            do {
+                _ = try await route.prepare(in:session) {
+                    session.disconnectFixture()
+                    _ = try await enter(session,owner:next)
+                    return image
+                }
+                XCTFail("Stale preview")
+            } catch is CancellationError {}
+            XCTAssertFalse(session.allowsWallpaper(route))
+            for (change, target) in [(NativeWallpaperChange.save(image),route),(.reset,route.global)] {
+                do {
+                    try await store.apply(change,to:target) { session.allowsWallpaper(target) }
+                    XCTFail("Stale change")
+                } catch is CancellationError {}
+            }
+            let prior = await store.resolve(route.scope)
+            XCTAssertEqual(prior?.source,route.scope.global)
+            let fresh = try XCTUnwrap(NativeWallpaperRoute(chat:-42,room:session.draftLedger.room(chat:-42)))
+            XCTAssertTrue(session.allowsWallpaper(fresh))
+            let current = await store.resolve(fresh.scope)
+            XCTAssertEqual(current?.source,next == 11 ? route.scope.global : nil)
+        }
+    }
+
+    @MainActor func testCancelledPickerAndRemovedChatCannotCommit() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:directory) }
+        let session = MaxSession(), route = try await enter(session,owner:11)
+        let image = try NativeWallpaperImage.prepare(makePhoto(width:24,height:16))
+        let store = NativeWallpaperStore(directory:directory)
+        let picking = Task {
+            try await route.prepare(in:session) {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return image
+            }
+        }
+        do { _ = try await picking.value; XCTFail("Cancelled preview") } catch is CancellationError {}
+        session.chats.removeValue(forKey:-42)
+        do {
+            try await store.apply(.save(image),to:route.global) { session.allowsWallpaper(route.global) }
+            XCTFail("Removed chat")
+        } catch is CancellationError {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath:directory.path))
+    }
+
+    @MainActor func testCancelledWriteAndOversizedRecord() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:directory) }
+        let session = MaxSession(), route = try await enter(session,owner:11)
+        let store = NativeWallpaperStore(directory:directory)
+        let image = try NativeWallpaperImage.prepare(makePhoto(width:24,height:16))
+        try await store.apply(.save(image),to:route) { session.allowsWallpaper(route) }
+        let attempt = Task {
+            try await store.apply(.reset,to:route) {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return session.allowsWallpaper(route)
+            }
+        }
+        do { try await attempt.value; XCTFail("Cancelled reset") } catch is CancellationError {}
+        let files = try FileManager.default.contentsOfDirectory(at:directory,includingPropertiesForKeys:nil)
+        let file = try XCTUnwrap(files.first)
+        try Data(count:NativeWallpaperImage.maxStoredBytes + 1).write(to:file)
+        let resolved = await store.resolve(route.scope)
+        XCTAssertNil(resolved)
+        try await store.apply(.reset,to:route) { session.allowsWallpaper(route) }
+        let exists = await store.hasRecord(route.scope)
+        XCTAssertFalse(exists)
+    }
+}
