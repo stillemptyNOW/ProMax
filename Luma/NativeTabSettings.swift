@@ -51,17 +51,16 @@ extension PrimaryTab {
 }
 
 struct NativeTabSettings: View {
-    @Environment(\.nativeTabEditorLayout) private var layoutBinding
+    @Binding var encoded: String
 
     private func update(_ change: (inout TabBarLayout) -> Void) {
-        guard let layoutBinding else { return }
-        var latest = TabBarLayout(restoring:layoutBinding.wrappedValue)
+        var latest = TabBarLayout(restoring:encoded)
         change(&latest)
-        layoutBinding.wrappedValue = latest.encoded
+        encoded = latest.encoded
     }
 
     var body: some View {
-        let layout = TabBarLayout(restoring:layoutBinding?.wrappedValue)
+        let layout = TabBarLayout(restoring:encoded)
         Form {
             Section {
                 ForEach(layout.order) { tab in
@@ -77,18 +76,24 @@ struct NativeTabSettings: View {
             }
             Section("Показывать на панели") {
                 ForEach(PrimaryTab.allCases.filter { !$0.essential }) { tab in
-                    Toggle(tab.title,isOn:Binding(
-                        get:{ layout.order.contains(tab) },
-                        set:{ visible in update { $0.setVisible(tab,visible) } }
-                    )).proMaxRow()
+                    HStack {
+                        Text(tab.title).accessibilityHidden(true)
+                        Spacer()
+                        Toggle(tab.title,isOn:Binding(
+                            get:{ TabBarLayout(restoring:encoded).order.contains(tab) },
+                            set:{ visible in update { $0.setVisible(tab,visible) } }
+                        ))
+                        .labelsHidden()
+                        .fixedSize()
+                        .accessibilityLabel(Text(tab.title))
                         .accessibilityIdentifier("native-tab-visible-\(tab.rawValue)")
+                    }.proMaxRow()
                 }
             }
             Button("Вернуть стандартный вид") { update { $0 = TabBarLayout() } }
                 .disabled(layout == TabBarLayout()).proMaxRow()
                 .accessibilityIdentifier("native-tab-reset")
         }
-        .disabled(layoutBinding == nil)
         .proMaxList().proMaxBars().navigationTitle("Панель вкладок")
         .toolbar(.hidden,for:.tabBar)
     }

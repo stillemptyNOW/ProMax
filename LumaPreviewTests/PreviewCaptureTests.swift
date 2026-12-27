@@ -425,7 +425,7 @@ final class PreviewCaptureTests: XCTestCase {
             guard let element=object as? XCUIElement else { return false }
             return element.exists && element.isHittable && element.isEnabled
         },object:title)
-        XCTAssertEqual(XCTWaiter.wait(for:[pinned],timeout:6),.completed)
+        XCTAssertEqual(XCTWaiter.wait(for:[pinned],timeout:6),.completed,app.debugDescription)
         _ = registration(on:app,id:4,scroll:scroll)
         XCTAssertTrue(title.isHittable && title.isEnabled)
         XCTAssertEqual(title.label,"Саша")

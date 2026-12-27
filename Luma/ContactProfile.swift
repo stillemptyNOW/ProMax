@@ -289,29 +289,30 @@ struct MaxContactProfile: View {
                         // no manufactured scroll travel below the real rows.
                         .frame(maxWidth:.infinity,minHeight:max(0,viewport.size.height-1-(hasProfile && !shortHeroPinned ? heroHeight : 0)),alignment:.top)
                         .contentShape(Rectangle())
-                        // This recognizer belongs to the information area,
-                        // not the artwork/toggle: native cover drag and child
-                        // actions keep their independent hit regions.
-                        .simultaneousGesture(
-                            DragGesture(minimumDistance:16)
-                                .onEnded { value in
-                                    guard hasProfile else { return }
-                                    let transition=ContactHeroMotion.shortProfileTransition(
-                                        pinned:shortHeroPinned,dragX:value.translation.width,
-                                        dragY:value.translation.height,viewportHeight:viewport.size.height,
-                                        heroHeight:heroHeight,contentHeight:profileContentHeight,offset:scrollOffset)
-                                    switch transition {
-                                    case .pin: setShortHeroPinned(true,proxy:proxy)
-                                    case .restore: setShortHeroPinned(false,proxy:proxy)
-                                    case .unchanged: break
-                                    }
-                                }
-                        )
                 }
             }
             .accessibilityIdentifier("profile-scroll")
             .defaultScrollAnchor(.top)
             .contentMargins(.top,0,for:.scrollContent)
+            // Observe the scroll view's own pan. On iOS 26 a simultaneous
+            // gesture on a descendant can lose to the ancestor's scroll pan.
+            // Use the fixed viewport so bounce cannot cancel the translation.
+            .simultaneousGesture(
+                DragGesture(minimumDistance:16,coordinateSpace:.named(profileCoordinateSpace))
+                    .onEnded { value in
+                        guard hasProfile, shortHeroPinned ||
+                            value.startLocation.y >= 1 + heroHeight + scrollOffset else { return }
+                        let transition = ContactHeroMotion.shortProfileTransition(
+                            pinned:shortHeroPinned,dragX:value.translation.width,
+                            dragY:value.translation.height,viewportHeight:viewport.size.height,
+                            heroHeight:heroHeight,contentHeight:profileContentHeight,offset:scrollOffset)
+                        switch transition {
+                        case .pin: setShortHeroPinned(true,proxy:proxy)
+                        case .restore: setShortHeroPinned(false,proxy:proxy)
+                        case .unchanged: break
+                        }
+                    }
+            )
             .coordinateSpace(name:profileCoordinateSpace)
             .scrollBounceBehavior(.always,axes:.vertical)
             .onPreferenceChange(ContactHeroScrollOffsetKey.self) { value in

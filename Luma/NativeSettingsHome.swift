@@ -754,7 +754,9 @@ private struct NativeAppearanceSettings: View {
                 }
             }
             Section {
-                NavigationLink("Панель вкладок") { NativeTabSettings() }
+                NavigationLink("Панель вкладок") {
+                    if let tabEditorLayout { NativeTabSettings(encoded:tabEditorLayout) }
+                }
                     .disabled(tabEditorLayout == nil).proMaxRow()
                     .accessibilityIdentifier("native-tab-editor-open")
                 NavigationLink("Иконка приложения") { IconPicker() }.proMaxRow()

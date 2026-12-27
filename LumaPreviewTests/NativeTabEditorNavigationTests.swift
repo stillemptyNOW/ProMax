@@ -89,7 +89,7 @@ final class NativeTabEditorNavigationTests:XCTestCase {
             XCTAssertEqual(toggle.value as? String,"1")
             toggle.tap()
             let off=XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@","0"),object:toggle)
-            XCTAssertEqual(XCTWaiter.wait(for:[off],timeout:6),.completed)
+            XCTAssertEqual(XCTWaiter.wait(for:[off],timeout:6),.completed,app.debugDescription)
             XCTAssertTrue(app.navigationBars["Панель вкладок"].exists && toggle.isHittable,
                           "Editing must keep the actual settings navigation stack")
         }
