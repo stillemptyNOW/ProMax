@@ -48,6 +48,20 @@ final class NativeRemoteDeletionTests: XCTestCase {
         XCTAssertNil(reply?.quoteSender)
     }
 
+    func testDelayedAttributesCannotEnterRegularRemovalScope() {
+        let attrs: Fields = ["timeToFire":9999]
+        let row: Fields = ["id":8,"status":"REMOVED"]
+        XCTAssertFalse(Wire.matchesRegular(["delayedAttributes":attrs],chat:7))
+        XCTAssertFalse(Wire.matchesRegular(["delayedAttributes":false],chat:7))
+        XCTAssertTrue(Wire.matchesRegular(["delayedAttributes":NSNull()],chat:7))
+        XCTAssertNil(Wire.notification(["chatId":7,"messageIds":[8],"delayedAttributes":attrs]))
+        XCTAssertNil(Wire.notification(["chatId":7,"messageIds":Array(1...4097),"delayedAttributes":attrs]))
+        XCTAssertNil(Wire.removedMessage(["chatId":7,"message":row,"delayedAttributes":attrs]))
+        XCTAssertNil(Wire.removedMessage(["chatId":7,"message":["id":8,"status":"REMOVED","delayedAttributes":attrs] as Fields]))
+        XCTAssertNil(Wire.removedRow(["id":8,"status":"REMOVED","delayedAttributes":attrs],chat:7,source:.history))
+        XCTAssertEqual(Wire.notification(["chatId":7,"messageIds":[8],"delayedAttributes":NSNull()]),.removed(chat:7,ids:[8]))
+    }
+
     func testOversizedBatchIsNotPartiallyApplied() {
         let ids = Array(1...4097)
         XCTAssertEqual(Wire.notification(["chatId":7,"messageIds":ids]),.oversized(chat:7))
@@ -541,5 +555,142 @@ final class NativeRemoteDeletionSessionTests: XCTestCase {
         await session.history(7,older:true)
         XCTAssertEqual(ids(session,7),["51"])
     }
+
+    @MainActor func testConflictingReplyChatNeverRetainsCopyAndKnownCrossChatScrubPreservesDraftIntent() async throws {
+        let session=MaxSession()
+        let original=row(8)
+        func quoted(_ id:Int,kind:String="REPLY",outer:Any?,inner:Any?,target:Int=8)->Fields {
+            var item=row(id)
+            var copy:Fields=["id":target,"sender":2,"text":"synthetic copied quote"]
+            if let inner { copy["chatId"]=inner }
+            var link:Fields=["type":kind,"messageId":target,"message":copy]
+            if let outer { link["chatId"]=outer }
+            item["link"]=link
+            return item
+        }
+        let conflicting=quoted(9,outer:7,inner:8), valid=quoted(10,outer:7,inner:7)
+        let unrelated=quoted(11,outer:8,inner:8), unknown=quoted(12,outer:77,inner:77)
+        let independent=quoted(13,kind:"FORWARD",outer:7,inner:8), malformed=quoted(14,outer:7,inner:true)
+        let hits=[conflicting,valid,unrelated,unknown,independent,malformed]
+        var sends=0
+        configure(session,chats:{ [["id":7],["id":8],["id":99]] },extra:{ op,body in
+            if op==49 { return ["messages":body?["chatId"] as? Int == 99 ? hits : [original]] }
+            if op==73 { return ["result":hits.map { ["message":$0] as Fields }] }
+            if op==64 {
+                sends += 1
+                let payload=body?["message"] as? Fields
+                let link=payload?["link"] as? Fields
+                XCTAssertEqual(link?["chatId"] as? Int,99)
+                XCTAssertEqual(link?["messageId"] as? Int,10)
+                XCTAssertNil(link?["message"])
+                return ["message":["id":20,"sender":1,"time":2000,"text":"keep draft"] as Fields]
+            }
+            throw WireError.malformed
+        })
+        await login(session)
+        await session.history(7); await session.history(99)
+        let scope=try XCTUnwrap(session.remoteMessageScope(99))
+        let cached=try await session.searchMessages("synthetic",in:99)
+        XCTAssertEqual(cached.first(where:{ $0.id == "9" })?.quote,"Сообщение недоступно")
+        XCTAssertNil(cached.first(where:{ $0.id == "14" })?.quoteSender)
+        let room=try XCTUnwrap(session.openDraft(99))
+        let selected=try XCTUnwrap(cached.first(where:{ $0.id == "10" }))
+        XCTAssertEqual(selected.quote,"synthetic copied quote")
+        session.editDraft("keep draft",in:room)
+        session.updateDraftOptions(in:room){ $0.reply=selected }
+        var stale=selected
+        stale.quote="stale synthetic quote"; stale.quoteSender=9
+        session.updateDraftOptions(in:room){ $0.reply=stale }
+        XCTAssertEqual(session.options(in:room)?.reply?.quote,selected.quote)
+        XCTAssertEqual(session.options(in:room)?.reply?.quoteSender,selected.quoteSender)
+        let attempt=try XCTUnwrap(session.claimDraft(room))
+        event(session,142,["chatId":7,"messageIds":[8]])
+        let visible=session.visibleRemoteMessages(cached,in:scope)
+        for id in ["9","10","14"] {
+            XCTAssertEqual(visible.first(where:{ $0.id == id })?.quote,"Сообщение недоступно")
+            XCTAssertNil(visible.first(where:{ $0.id == id })?.quoteSender)
+            XCTAssertEqual(session.messages[99]?.first(where:{ $0.id == id })?.quote,"Сообщение недоступно")
+        }
+        for id in ["11","12","13"] {
+            XCTAssertEqual(visible.first(where:{ $0.id == id })?.quote,"synthetic copied quote")
+        }
+        XCTAssertEqual(session.options(in:room)?.reply?.id,"10")
+        XCTAssertFalse(session.options(in:room)?.reply?.isDeletedReplyPlaceholder ?? true)
+        XCTAssertEqual(session.options(in:room)?.reply?.quote,"Сообщение недоступно")
+        XCTAssertEqual(session.draftLedger.text(in:room),"keep draft")
+        // Scrubbing a display-only quote after claim must not advance the
+        // user's draft version or silently turn the reply into a plain send.
+        let sent=await session.sendDraft(attempt)
+        XCTAssertEqual(sent,.cleared)
+        XCTAssertEqual(sends,1)
+        session.updateDraftOptions(in:room){ $0.reply=selected }
+        XCTAssertEqual(session.options(in:room)?.reply?.quote,"Сообщение недоступно")
+        event(session,142,["chatId":8,"messageIds":[8]])
+        XCTAssertEqual(session.messages[99]?.first(where:{ $0.id == "11" })?.quote,"Сообщение недоступно")
+        XCTAssertEqual(session.messages[99]?.first(where:{ $0.id == "13" })?.quote,"synthetic copied quote")
+    }
+
+    @MainActor func testDelayedWireCannotDeleteOrReplaceRegularHistoryAndPreview() async throws {
+        let session=MaxSession(), original=row(20)
+        let attrs: Fields=["timeToFire":9999]
+        var scheduled=row(21,text:"synthetic delayed preview")
+        scheduled["time"]=50000
+        scheduled["delayedAttributes"]=attrs
+        let delayedRemoval:Fields=["id":20,"status":"REMOVED","delayedAttributes":attrs]
+        configure(session,chats:{ [["id":7,"lastMessage":original]] },extra:{ op,_ in
+            switch op {
+            case 49: return ["messages":[original,scheduled,delayedRemoval]]
+            case 73: return ["result":[["message":original],["message":scheduled],["message":delayedRemoval],
+                ["message":self.removed(20),"delayedAttributes":attrs]] as [Fields]]
+            default: throw WireError.malformed
+            }
+        })
+        await login(session);await session.history(7)
+        XCTAssertEqual(ids(session,7),["20"])
+        event(session,142,["chatId":7,"messageIds":[20],"delayedAttributes":attrs])
+        event(session,128,["chatId":7,"message":delayedRemoval])
+        event(session,128,["chatId":7,"message":removed(20),"delayedAttributes":attrs])
+        event(session,128,["chatId":7,"message":scheduled])
+        event(session,135,["chatId":7,"chat":["id":7,"lastMessage":delayedRemoval] as Fields])
+        event(session,135,["chatId":7,"chat":["id":7,"lastMessage":scheduled] as Fields])
+        // The authoritative op135 wrapper itself must be regular before its
+        // nested chat is handed off to the ordinary snapshot reducer.
+        event(session,135,["chatId":7,"delayedAttributes":attrs,"chat":["id":7,"lastMessage":removed(20)] as Fields])
+        event(session,135,["chatId":7,"itemType":"DELAYED","chat":["id":7,"lastMessage":removed(20)] as Fields])
+        let unverifiedPreview=row(22,time:60000,text:"synthetic delayed wrapper preview")
+        event(session,135,["chatId":7,"delayedAttributes":attrs,"chat":["id":7,"lastMessage":unverifiedPreview] as Fields])
+        XCTAssertEqual(ids(session,7),["20"])
+        XCTAssertEqual(session.chats[7]?.preview,original["text"] as? String)
+        XCTAssertEqual(session.chats[7]?.previewMessageID,20)
+        let hits=try await session.searchMessages("synthetic",in:7)
+        XCTAssertEqual(hits.map(\.id),["20"])
+        XCTAssertEqual(ids(session,7),["20"])
+        event(session,135,["chatId":7,"itemType":"REGULAR","chat":["id":7,"lastMessage":removed(20)] as Fields])
+        XCTAssertTrue(ids(session,7).isEmpty)
+    }
+
+
+    @MainActor func testDelayedInitialSyncEnvelopeCannotInstallRegularRemovalOrPreview() async throws {
+        let session=MaxSession(),original=row(20)
+        let attrs:Fields=["timeToFire":9999]
+        session.fixture={ op,_ in
+            switch op {
+            case 17: return ["token":"challenge"]
+            case 18: return ["tokenAttrs":["LOGIN":["token":"fixture"]]]
+            case 19: return ["profile":["contact":["id":1]],"contacts":[Fields](),"delayedAttributes":attrs,
+                "chats":[["id":7,"title":"Known chat","lastMessage":self.removed(20)],
+                         ["id":8,"title":"Other chat","lastMessage":self.row(21,text:"synthetic delayed envelope preview")]] as [Fields]]
+            case 49: return ["messages":[original]]
+            default: throw WireError.malformed
+            }
+        }
+        await login(session)
+        XCTAssertEqual(session.chats[7]?.title,"Known chat")
+        XCTAssertEqual(session.chats[8]?.preview,"")
+        await session.history(7)
+        XCTAssertEqual(ids(session,7),["20"])
+        XCTAssertEqual(session.chats[7]?.preview,original["text"] as? String)
+    }
+
 }
 #endif

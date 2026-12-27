@@ -32,6 +32,9 @@ struct RemoteMessage: Identifiable {
     struct ReplyReference {
         let id: Int?
         let chat: Int?
+        // Missing explicit hints may default to the enclosing chat; invalid
+        // or conflicting hints may not. Never expose their copied quote.
+        let ambiguousChat: Bool
     }
     let replyReference: ReplyReference?
     let editable: Bool
@@ -79,7 +82,12 @@ struct RemoteMessage: Identifiable {
             // Conflicting/incomplete identity cannot prove this cached
             // snippet refers to a different, undeleted row.
             replyReference = ReplyReference(id:validID && validChat ? target ?? nested : nil,
-                                            chat:validChat ? explicitChat ?? nestedChat : nil)
+                                            chat:validChat ? explicitChat ?? nestedChat : nil,
+                                            ambiguousChat:!validChat)
+            if !validChat {
+                if quote != nil { quote = "Сообщение недоступно" }
+                quoteSender = nil
+            }
         } else { quoteSender = nil; replyReference = nil }
         editable = raw["text"] is String && (raw["attaches"] as? [Any] ?? []).isEmpty && (raw["elements"] as? [Any] ?? []).isEmpty
         sender = MaxReadReceiptPolicy.integer(raw["sender"]) ?? 0
@@ -649,12 +657,14 @@ enum SessionKey {
             // An authenticated sync page establishes this chat. A live update
             // about an unknown chat does not itself authorize a tombstone.
             let snapshotRemoval: Int?
-            if let rawLast, (!live || chats[id] != nil) {
+            if let rawLast, (!live || chats[id] != nil), NativeRemoteDeletionWire.matchesRegular(data,chat:id),
+               NativeRemoteDeletionWire.matchesRegular(item,chat:id) {
                 snapshotRemoval = NativeRemoteDeletionWire.removedRow(rawLast,chat:id,source:.snapshot)
                 if let snapshotRemoval { _ = recordDeletedIDs(scope,ids:[snapshotRemoval]) }
             } else { snapshotRemoval = nil }
             let last = rawLast.flatMap { row -> Fields? in
-                guard !NativeRemoteDeletionWire.isRemoved(row), NativeRemoteDeletionWire.matches(row,chat:id),
+                guard !NativeRemoteDeletionWire.isRemoved(row), NativeRemoteDeletionWire.matchesRegular(data,chat:id),
+                      NativeRemoteDeletionWire.matchesRegular(item,chat:id), NativeRemoteDeletionWire.matchesRegular(row,chat:id),
                       remoteDeletions.visible(scope,id:NativeRemoteDeletionWire.messageID(row["id"])) else { return nil }
                 return row
             }
@@ -764,6 +774,11 @@ enum SessionKey {
         return rows.filter { remoteDeletions.visible(scope,id:NativeRemoteDeletionWire.messageID($0.id)) }
             .map { item in
                 guard let reference = item.replyReference, item.quote != nil else { return item }
+                if reference.ambiguousChat {
+                    var sanitized = item
+                    sanitized.quote = "Сообщение недоступно"; sanitized.quoteSender = nil
+                    return sanitized
+                }
                 let targetScope = reference.chat.flatMap { deletionScope($0) } ?? scope
                 // An explicit other chat which is not established locally is
                 // not evidence that the ID was deleted in this conversation.
@@ -793,8 +808,10 @@ enum SessionKey {
         // the unavailable target until the user explicitly cancels/replaces
         // it. Removing it automatically would turn a reply into a plain send.
         if let room = draftLedger.room(chat:id),
-           let reply = draftOptions[id]?.reply, !reply.isDeletedReplyPlaceholder,
-           !remoteDeletions.visible(scope,id:NativeRemoteDeletionWire.messageID(reply.id)) {
+           let reply = draftOptions[id]?.reply, !reply.isDeletedReplyPlaceholder {
+            // Even a surviving selected message can carry a cached quote of
+            // another, now deleted, row. The option update scrubs only that
+            // display copy without changing the user’s reply target/version.
             updateDraftOptions(in:room) { $0.reply = reply }
         }
     }
@@ -816,10 +833,16 @@ enum SessionKey {
     private func reconcileReferences(to chat: Int) {
         // Copies of explicitly linked reply snippets in other known chats
         // must not keep the text of a newly deleted target.
-        let affected = messages.compactMap { id, rows in
-            id != chat && rows.contains(where:{ $0.replyReference?.chat == chat }) ? id : nil
+        func references(_ row: RemoteMessage) -> Bool {
+            row.replyReference?.chat == chat || row.replyReference?.ambiguousChat == true
         }
-        for id in affected { if let scope = deletionScope(id) { reconcileDeletedChat(scope) } }
+        let affectedRows = messages.compactMap { id, rows in
+            id != chat && rows.contains(where:references) ? id : nil
+        }
+        let affectedDrafts = draftOptions.compactMap { id, options in
+            id != chat && options.reply.map(references) == true ? id : nil
+        }
+        for id in Set(affectedRows + affectedDrafts) { if let scope = deletionScope(id) { reconcileDeletedChat(scope) } }
     }
 
     private func observeDeletion(_ notice: NativeRemoteDeletionWire.Notice) {
@@ -934,14 +957,31 @@ enum SessionKey {
         guard let text = draftLedger.text(in:room), let prior = options(in:room) else { return }
         var options = prior
         update(&options)
-        if var reply = options.reply, let scope = deletionScope(room.chat),
-           !remoteDeletions.visible(scope,id:positiveMessageID(reply.id)) {
-            // A stale menu callback may still hold a removed message value.
-            // Keep the invalid target (so no silent plain send), not its body.
-            reply.redactDeletedReply()
-            options.reply = reply
+        if var reply = options.reply, let scope = deletionScope(room.chat) {
+            if !remoteDeletions.visible(scope,id:positiveMessageID(reply.id)) {
+                // A stale menu callback may still hold a removed message value.
+                // Keep the invalid target (so no silent plain send), not its body.
+                reply.redactDeletedReply()
+                options.reply = reply
+            } else if let sanitized = visibleRemoteMessages([reply],in:scope).first {
+                options.reply = sanitized
+            }
         }
-        guard !options.same(as:prior), draftLedger.edit(text,in:room,metadataChanged:true) else { return }
+        if options.same(as:prior) {
+            // Quote/author are display-only: scrub a stale cached copy without
+            // invalidating a claimed SEND or changing the unsent draft version.
+            if let original = prior.reply, let scope = deletionScope(room.chat),
+               let sanitized = visibleRemoteMessages([original],in:scope).first,
+               sanitized.quote != original.quote || sanitized.quoteSender != original.quoteSender {
+                // Only scrub the already selected copy, never reintroduce a
+                // stale callback's other payload via a display-only refresh.
+                var metadata = prior
+                metadata.reply = sanitized
+                draftOptions[room.chat] = metadata
+            }
+            return
+        }
+        guard draftLedger.edit(text,in:room,metadataChanged:true) else { return }
         draftOptions[room.chat] = options
         if options.reply?.isDeletedReplyPlaceholder == true {
             issue = "Невозможно ответить на это сообщение."
@@ -1193,7 +1233,7 @@ enum SessionKey {
         }
         if frame.opcode == 135, frame.cmd == 0, let chat = data["chat"] as? Fields,
            let id = NativeRemoteDeletionWire.chatID(chat["id"]), deletionScope(id,known:false) != nil,
-           NativeRemoteDeletionWire.matches(data,chat:id) { apply(["chats":[chat]],live:true) }
+           NativeRemoteDeletionWire.matchesRegular(data,chat:id) { apply(["chats":[chat]],live:true) }
         if frame.opcode == 142 {
             guard frame.cmd == 0, let notice = NativeRemoteDeletionWire.notification(data) else { return }
             observeDeletion(notice)
@@ -1201,8 +1241,8 @@ enum SessionKey {
         }
         if frame.opcode == 128 {
             guard frame.cmd == 0, let id = NativeRemoteDeletionWire.chatID(data["chatId"]),
-                  let scope = deletionScope(id,known:false), NativeRemoteDeletionWire.matches(data,chat:id),
-                  let raw = data["message"] as? Fields, NativeRemoteDeletionWire.matches(raw,chat:id) else { return }
+                  let scope = deletionScope(id,known:false), NativeRemoteDeletionWire.matchesRegular(data,chat:id),
+                  let raw = data["message"] as? Fields, NativeRemoteDeletionWire.matchesRegular(raw,chat:id) else { return }
             if NativeRemoteDeletionWire.isRemoved(raw) {
                 if let notice = NativeRemoteDeletionWire.removedMessage(data) { observeDeletion(notice) }
                 return

@@ -37,6 +37,9 @@ enum NativeRemoteDeletionWire {
     }
 
     private static func regular(_ data: Fields) -> Bool {
+        // A non-null delayed attribute is evidence of a separate item type,
+        // even if the server does not repeat itemType in this wrapper/row.
+        guard data["delayedAttributes"] == nil || data["delayedAttributes"] is NSNull else { return false }
         guard let item = data["itemType"] else { return true }
         return (item as? String) == "REGULAR"
     }
