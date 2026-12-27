@@ -715,6 +715,7 @@ private struct NativeChatSettings: View {
 
 private struct NativeAppearanceSettings: View {
     @Environment(\.proMaxAppearance) private var effectiveAppearance
+    @Environment(\.nativeTabEditorLayout) private var tabEditorLayout
     @AppStorage("appearance") private var appearance = 0
 
     var body: some View {
@@ -737,7 +738,8 @@ private struct NativeAppearanceSettings: View {
             }
             Section {
                 NavigationLink("Панель вкладок") { NativeTabSettings() }
-                    .disabled(ScreenshotFixture.active).proMaxRow()
+                    .disabled(tabEditorLayout == nil).proMaxRow()
+                    .accessibilityIdentifier("native-tab-editor-open")
                 NavigationLink("Иконка приложения") { IconPicker() }.proMaxRow()
             }
         }.proMaxList().proMaxBars().navigationTitle("Оформление")

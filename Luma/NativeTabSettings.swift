@@ -4,6 +4,32 @@ extension TabBarLayout {
     static let storageKey = "appearance.primaryTabs"
 }
 
+// Only the actual tab host supplies an editor binding. The production
+// binding is persisted by its @AppStorage wrapper, the optional fixture
+// binding is purely local @State, and ordinary captures have no editor.
+private struct NativeTabEditorLayoutKey:EnvironmentKey {
+    static let defaultValue:Binding<String>? = nil
+}
+extension EnvironmentValues {
+    var nativeTabEditorLayout:Binding<String>? {
+        get { self[NativeTabEditorLayoutKey.self] }
+        set { self[NativeTabEditorLayoutKey.self] = newValue }
+    }
+}
+
+enum NativeTabEditorFixture {
+    static var active:Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        let args=ProcessInfo.processInfo.arguments
+        guard ScreenshotFixture.active, let preview=args.firstIndex(of:"--promax-preview"),
+              args.indices.contains(preview+1),args[preview+1]=="chats" else { return false }
+        return args.contains("--promax-test-primary-tabs")
+        #else
+        return false
+        #endif
+    }
+}
+
 extension PrimaryTab {
     var title: String {
         switch self {
@@ -25,17 +51,17 @@ extension PrimaryTab {
 }
 
 struct NativeTabSettings: View {
-    @AppStorage(TabBarLayout.storageKey) private var encoded = TabBarLayout().encoded
+    @Environment(\.nativeTabEditorLayout) private var layoutBinding
 
     private func update(_ change: (inout TabBarLayout) -> Void) {
-        guard !ScreenshotFixture.active else { return }
-        var latest = TabBarLayout(restoring:encoded)
+        guard let layoutBinding else { return }
+        var latest = TabBarLayout(restoring:layoutBinding.wrappedValue)
         change(&latest)
-        encoded = latest.encoded
+        layoutBinding.wrappedValue = latest.encoded
     }
 
     var body: some View {
-        let layout = TabBarLayout(restoring:encoded)
+        let layout = TabBarLayout(restoring:layoutBinding?.wrappedValue)
         Form {
             Section {
                 ForEach(layout.order) { tab in
@@ -55,11 +81,14 @@ struct NativeTabSettings: View {
                         get:{ layout.order.contains(tab) },
                         set:{ visible in update { $0.setVisible(tab,visible) } }
                     )).proMaxRow()
+                        .accessibilityIdentifier("native-tab-visible-\(tab.rawValue)")
                 }
             }
             Button("Вернуть стандартный вид") { update { $0 = TabBarLayout() } }
                 .disabled(layout == TabBarLayout()).proMaxRow()
+                .accessibilityIdentifier("native-tab-reset")
         }
+        .disabled(layoutBinding == nil)
         .proMaxList().proMaxBars().navigationTitle("Панель вкладок")
         .toolbar(.hidden,for:.tabBar)
     }
@@ -76,5 +105,6 @@ struct NativeTabSettings: View {
         }
         .buttonStyle(.borderless).disabled(disabled)
         .accessibilityLabel(Text(up ? "Переместить «\(tab.title)» выше" : "Переместить «\(tab.title)» ниже"))
+        .accessibilityIdentifier("native-tab-move-\(tab.rawValue)-\(up ? "up":"down")")
     }
 }

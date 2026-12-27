@@ -231,12 +231,49 @@ struct ProMaxApp: App {
 }
 
 private struct NativePrimaryTabs: View {
+    @ViewBuilder var body: some View {
+        #if DEBUG && targetEnvironment(simulator)
+        if NativeTabEditorFixture.active {
+            NativeFixturePrimaryTabs()
+        } else if ScreenshotFixture.active {
+            // Ordinary screenshot tests always have the default layout.
+            NativePrimaryTabSurface(encoded:.constant(TabBarLayout().encoded),editable:false)
+        } else {
+            NativeStoredPrimaryTabs()
+        }
+        #else
+        NativeStoredPrimaryTabs()
+        #endif
+    }
+}
+
+private struct NativeStoredPrimaryTabs: View {
     @AppStorage(TabBarLayout.storageKey) private var encoded = TabBarLayout().encoded
+    var body: some View {
+        NativePrimaryTabSurface(encoded:$encoded,editable:true)
+    }
+}
+
+#if DEBUG && targetEnvironment(simulator)
+// Only the explicitly launched synthetic UI regression gets a mutable
+// in-memory layout. It creates no UserDefaults suite, reads no stored
+// tab preference, and cannot persist changes to a real installation.
+private struct NativeFixturePrimaryTabs: View {
+    @State private var encoded = TabBarLayout().encoded
+    var body: some View {
+        NativePrimaryTabSurface(encoded:$encoded,editable:true)
+    }
+}
+#endif
+
+// The fixture and production use the same actual TabView, stable tags,
+// selection normalization and editor binding; only the storage differs.
+private struct NativePrimaryTabSurface: View {
+    @Binding var encoded:String
+    let editable:Bool
     @State private var selected: PrimaryTab = .chats
 
-    private var layout: TabBarLayout {
-        ScreenshotFixture.active ? TabBarLayout() : TabBarLayout(restoring:encoded)
-    }
+    private var layout: TabBarLayout { TabBarLayout(restoring:encoded) }
 
     var body: some View {
         TabView(selection:Binding(
@@ -249,6 +286,7 @@ private struct NativePrimaryTabs: View {
                     .tag(tab)
             }
         }
+        .environment(\.nativeTabEditorLayout,editable ? $encoded:nil)
         .onChange(of:layout) { _,next in
             selected = next.resolvedSelection(selected)
         }
