@@ -216,6 +216,10 @@ enum SessionKey {
         var transmissionAdmitted = false
     }
     private var waiting: [Int: Pending] = [:]
+    private var pushChangesInFlight = Set<Int>()
+    #if DEBUG
+    var fixturePushRecords: [String:String] = [:]
+    #endif
     private var generation = 0
     @Published private var remoteDeletions = NativeRemoteDeletionLedger()
     private var historyBefore: [Int: Int] = [:]
@@ -1529,18 +1533,59 @@ enum SessionKey {
 }
 
 extension MaxSession {
-    private var pushName: String { "push.\(account)" }
-    var hasPush: Bool { (try? SessionKey.get(pushName)) != nil }
+    private func readPush(_ name: String) throws -> String? {
+        #if DEBUG
+        if fixture != nil { return fixturePushRecords[name] }
+        #endif
+        return try SessionKey.get(name)
+    }
+
+    private func writePush(_ value: String?, _ name: String) throws {
+        #if DEBUG
+        if fixture != nil { fixturePushRecords[name] = value; return }
+        #endif
+        try SessionKey.set(value,name)
+    }
+
+    var hasPush: Bool { (try? readPush("push.\(account)")) != nil }
+    var pushPending: Bool {
+        guard let record = try? PushSubscriptionJournal.decode(readPush("push.\(account)")) else { return false }
+        return record.phase != .active
+    }
 
     func bindPush(_ binding: PushBinding?) async throws {
-        guard stage == .ready, account != 0 else { throw WireError.disconnected }
-        let name = pushName
-        let current = generation
-        let previous = try SessionKey.get(name)
-        guard let endpoint = binding?.endpoint ?? previous, previous == nil || binding == nil else { throw WireError.missing }
-        _ = try await request(22,["subscribe":binding != nil,"pushToken":endpoint,"secretKey":binding?.secret ?? "","publicKey":binding?.key ?? ""])
-        guard current == generation else { throw WireError.disconnected }
-        try SessionKey.set(binding?.endpoint,name)
+        guard let scope = chatListConnectionScope,
+              pushChangesInFlight.insert(scope.owner).inserted else { throw WireError.disconnected }
+        defer { pushChangesInFlight.remove(scope.owner) }
+        let name = "push.\(scope.owner)"
+        let previous = try PushSubscriptionJournal.decode(readPush(name))
+        let operation: PushSubscriptionJournal.Record
+        if let binding {
+            operation = try PushSubscriptionJournal.beginSubscribe(endpoint:binding.endpoint,current:previous)
+        } else {
+            operation = try PushSubscriptionJournal.beginUnsubscribe(current:previous)
+        }
+        // This path is Apple Web Push only; never transmit an arbitrary URL
+        // from the generic relay journal. Keep the legacy raw endpoint readable.
+        guard PushBinding.validAppleEndpoint(operation.endpoint) else { throw WireError.malformed }
+        try writePush(PushSubscriptionJournal.encode(operation),name)
+        var admitted = false
+        let ack = try await request(22,["subscribe":binding != nil,"pushToken":operation.endpoint,
+            "secretKey":binding?.secret ?? "","publicKey":binding?.key ?? ""],beforeTransmit:{
+                guard !Task.isCancelled, self.chatListConnectionScope == scope,
+                      (try? PushSubscriptionJournal.decode(self.readPush(name))) == operation else { return false }
+                admitted = true
+                return true
+            })
+        guard admitted, chatListConnectionScope == scope else { throw WireError.disconnected }
+        // The socket has matched cmd=1, opcode=22 and sequence. Nothing in
+        // a structured error, or an unknown payload, proves remote success.
+        guard ack.isEmpty || (ack.count == 1 && ack["error"] is NSNull) else { throw WireError.rejected }
+        let stored = try PushSubscriptionJournal.decode(readPush(name))
+        let next = binding == nil
+            ? try PushSubscriptionJournal.acknowledgeUnsubscribe(operation,current:stored)
+            : try PushSubscriptionJournal.acknowledgeSubscribe(operation,current:stored)
+        try writePush(PushSubscriptionJournal.encode(next),name)
     }
 
     func conference() async throws -> URL {

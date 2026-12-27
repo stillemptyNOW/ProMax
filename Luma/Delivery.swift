@@ -12,7 +12,7 @@ struct PushBinding {
               url.user == nil, url.password == nil, url.port == nil, url.path.isEmpty, url.fragment == nil,
               let items = url.queryItems, items.count == 3,
               let endpoint = items.first(where:{ $0.name == "endpoint" })?.value,
-              endpoint.range(of:"^https://web\\.push\\.apple\\.com/[a-zA-Z0-9_/-]{12,2048}$",options:.regularExpression) != nil,
+              Self.validAppleEndpoint(endpoint),
               let key = items.first(where:{ $0.name == "p256dh" })?.value,
               let secret = items.first(where:{ $0.name == "auth" })?.value,
               let bytes = Self.decode(key), bytes.count == 65,
@@ -22,6 +22,11 @@ struct PushBinding {
         self.secret = secret
         self.key = key
     }
+    static func validAppleEndpoint(_ value:String) -> Bool {
+        guard let match = value.range(of:"^https://web\\.push\\.apple\\.com/[a-zA-Z0-9_/-]{12,2048}$",options:.regularExpression) else { return false }
+        return match == value.startIndex..<value.endIndex
+    }
+
     private static func decode(_ value:String) -> Data? {
         let bytes = value.replacingOccurrences(of:"-",with:"+").replacingOccurrences(of:"_",with:"/")
         return Data(base64Encoded:bytes + String(repeating:"=",count:(4-bytes.count%4)%4))
@@ -35,6 +40,7 @@ struct PushSetup: View {
     @State private var confirm = false
     @State private var working = false
     @State private var linked = false
+    @State private var pending = false
     @State private var status = ""
     var body: some View {
         NavigationStack {
@@ -51,6 +57,7 @@ struct PushSetup: View {
                 }
                 if linked {
                     Section {
+                        if pending { Text("MAX не подтвердил состояние подписки. Можно повторить отключение.") }
                         Button("Отключить Web Push",role:.destructive) { change(nil) }.disabled(working)
                     } footer: {
                         Text("Отключите подписку перед удалением сессии. При отсутствии сети отключите уведомления веб-приложения в настройках iPhone.")
@@ -61,7 +68,7 @@ struct PushSetup: View {
                 }
             }.navigationTitle("Web Push").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Готово") { dismiss() }.disabled(working) }
-            .onAppear { linked = session.hasPush }
+            .onAppear { linked = session.hasPush; pending = session.pushPending }
             .confirmationDialog("Это ваша подписка с этого iPhone? На указанный адрес будут приходить уведомления MAX.",isPresented:$confirm,titleVisibility:.visible) {
                 Button("Это моя подписка") { if let binding = PushBinding(link) { change(binding) } }
             }
@@ -76,6 +83,7 @@ struct PushSetup: View {
                 status = binding == nil ? "Подписка отключена." : "MAX подтвердил регистрацию. Проверьте доставку."
             } catch { status = "Не удалось подтвердить изменение подписки. Проверьте подключение и разрешения." }
             linked = session.hasPush
+            pending = session.pushPending
             working = false
         }
     }
