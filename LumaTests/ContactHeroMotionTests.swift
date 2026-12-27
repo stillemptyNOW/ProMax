@@ -30,6 +30,27 @@ final class ContactHeroMotionTests: XCTestCase {
         XCTAssertTrue(ContactHeroMotion.settle(expanded:true,drag:-15,predicted:-20))
     }
 
+    func testAvatarUpToOpenDownToCloseAndGuardAgainstAccidentalDrags() {
+        let up = ContactHeroMotion.verticalCoverDrag(CGSize(width:8,height:-75))
+        let down = ContactHeroMotion.verticalCoverDrag(CGSize(width:8,height:75))
+        XCTAssertEqual(ContactHeroMotion.expansion(expanded:false,drag:up,pull:0,instant:false),0.5)
+        XCTAssertEqual(ContactHeroMotion.expansion(expanded:true,drag:down,pull:0,instant:false),0.5)
+        XCTAssertTrue(ContactHeroMotion.settle(expanded:false,drag:up,predicted:-110))
+        XCTAssertFalse(ContactHeroMotion.settle(expanded:true,drag:down,predicted:110))
+        for drag in [CGSize(width:120,height:-80),CGSize(width:100,height:10),
+                     CGSize(width:CGFloat.nan,height:90),CGSize(width:0,height:CGFloat.infinity)] {
+            let actual = ContactHeroMotion.verticalCoverDrag(drag)
+            XCTAssertEqual(actual,0)
+            XCTAssertFalse(ContactHeroMotion.settle(expanded:false,drag:actual,predicted:-900))
+            XCTAssertTrue(ContactHeroMotion.settle(expanded:true,drag:actual,predicted:900))
+        }
+        XCTAssertFalse(ContactHeroMotion.settle(expanded:false,drag:-20,predicted:-900))
+        XCTAssertTrue(ContactHeroMotion.settle(expanded:true,drag:30,predicted:-900))
+        XCTAssertFalse(ContactHeroMotion.settle(expanded:false,drag:30,predicted:900))
+        XCTAssertFalse(ContactHeroMotion.settle(expanded:false,drag:.nan,predicted:100))
+        XCTAssertTrue(ContactHeroMotion.settle(expanded:true,drag:.infinity,predicted:100))
+    }
+
     func testPinnedTitleOnlyBecomesActionableAtVisibleThreshold() {
         XCTAssertFalse(ContactHeroMotion.titleActionable(visibility:0))
         XCTAssertFalse(ContactHeroMotion.titleActionable(visibility:0.84))

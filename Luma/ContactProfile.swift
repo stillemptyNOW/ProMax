@@ -42,17 +42,30 @@ enum ContactHeroMotion {
         value.isFinite ? min(1,max(0,value)) : 0
     }
 
-    static func expansion(expanded:Bool,drag:CGFloat,pull:CGFloat,instant:Bool) -> CGFloat {
-        if instant { return expanded ? 1 : 0 }
-        let base:CGFloat = expanded ? 1 : 0
-        let direct = clamp(base + drag/150)
-        return expanded ? direct : max(direct,clamp(pull/120))
+    // Only the avatar owns this gesture. Swiping the surrounding information
+    // remains normal scrolling. Measure in the stable viewport, not in the
+    // animated artwork's shrinking/growing coordinate system.
+    static func verticalCoverDrag(_ translation:CGSize) -> CGFloat {
+        let x = translation.width, y = translation.height
+        guard x.isFinite, y.isFinite, abs(y) > abs(x)*1.25 else { return 0 }
+        return y
     }
 
+    static func expansion(expanded:Bool,drag:CGFloat,pull:CGFloat,instant:Bool) -> CGFloat {
+        if instant { return expanded ? 1 : 0 }
+        let direct = clamp(abs(drag)/150)
+        return expanded ? 1-direct : max(direct,clamp(pull/120))
+    }
+
+    // Up opens the compact avatar; down closes the open cover. Preserve the
+    // existing down-to-open and up-to-close gestures as well as button taps.
+    // A fast estimate alone must never turn a tiny or sideways move into a toggle.
     static func settle(expanded:Bool,drag:CGFloat,predicted:CGFloat) -> Bool {
-        let base:CGFloat = expanded ? 1 : 0
-        let distance = drag*0.7 + predicted*0.3
-        return clamp(base + distance/150) >= 0.5
+        guard drag.isFinite, abs(drag) >= 24 else { return expanded }
+        let travel = abs(drag)
+        let continues = predicted.isFinite && predicted.sign == drag.sign
+        let extra = continues ? min(travel,max(0,abs(predicted)-travel)) : 0
+        return travel + 0.3*extra >= 75 ? !expanded : expanded
     }
 
     enum ShortProfileTransition: Equatable { case unchanged, pin, restore }
@@ -483,15 +496,15 @@ struct MaxContactProfile: View {
                 .accessibilityValue(Text(coverExpanded ? "Развёрнуто" : "Свёрнуто"))
                 .accessibilityIdentifier("profile-hero-toggle")
                 .highPriorityGesture(
-                    DragGesture(minimumDistance:16)
+                    DragGesture(minimumDistance:16,coordinateSpace:.named(profileCoordinateSpace))
                         .updating($coverDrag) { value,state,transaction in
                             transaction.animation = nil
-                            state = value.translation.height
+                            state = ContactHeroMotion.verticalCoverDrag(value.translation)
                         }
                         .onEnded { value in
                             settleCover(ContactHeroMotion.settle(expanded:coverExpanded,
-                                                               drag:value.translation.height,
-                                                               predicted:value.predictedEndTranslation.height))
+                                                               drag:ContactHeroMotion.verticalCoverDrag(value.translation),
+                                                               predicted:ContactHeroMotion.verticalCoverDrag(value.predictedEndTranslation)))
                         }
                 )
             }

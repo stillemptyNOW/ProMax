@@ -378,7 +378,13 @@ final class PreviewCaptureTests: XCTestCase {
         XCTAssertTrue(profileCoverVisible(cover,toggle:hero,scroll:scroll,on:app),
                       "Compact cover \(cover.frame), toggle \(hero.frame), viewport \(profileCoverViewport(scroll,on:app))")
         capture("19-ContactProfile")
-        hero.tap()
+        // Exercise the gesture actually requested, not just the accessible tap.
+        // Begin on the avatar; its compact geometry is too small for a useful
+        // canned element swipe. Endpoints are deltas in the screen viewport.
+        let handle = hero.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.74))
+        handle.press(forDuration:0.08,thenDragTo:handle.withOffset(CGVector(dx:84,dy:-9)))
+        XCTAssertEqual(hero.value as? String,"Свёрнуто","A sideways drag must not open the avatar")
+        handle.press(forDuration:0.08,thenDragTo:handle.withOffset(CGVector(dx:0,dy:-90)))
         let expanded = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@", "Развёрнуто"),object:hero)
         XCTAssertEqual(XCTWaiter.wait(for:[expanded],timeout:5),.completed)
         let expandedWidth = app.frame.width * 0.82
@@ -401,9 +407,9 @@ final class PreviewCaptureTests: XCTestCase {
         XCTAssertGreaterThan(cover.frame.height,hero.frame.height+1,
                              "Lower artwork must leave the profile actions independently tappable")
         capture("21-ContactProfileExpanded")
-        // The center of the actual upper toggle remains usable; no hidden
-        // coordinate trick or interaction with the overlaid action controls.
-        hero.tap()
+        // Reverse the direct gesture without dragging the actions below it.
+        let expandedHandle = hero.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+        expandedHandle.press(forDuration:0.08,thenDragTo:expandedHandle.withOffset(CGVector(dx:0,dy:100)))
         let compact = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@", "Свёрнуто"),object:hero)
         XCTAssertEqual(XCTWaiter.wait(for:[compact],timeout:5),.completed)
         let compactWidth = app.frame.width * 0.55
@@ -412,6 +418,13 @@ final class PreviewCaptureTests: XCTestCase {
             return element.frame.width < compactWidth
         },object:cover)
         XCTAssertEqual(XCTWaiter.wait(for:[compactGeometry],timeout:5),.completed)
+        // Keep the native accessible tap path covered independently of dragging.
+        hero.tap()
+        let tappedOpen = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@", "Развёрнуто"),object:hero)
+        XCTAssertEqual(XCTWaiter.wait(for:[tappedOpen],timeout:5),.completed)
+        hero.tap()
+        let tappedClosed = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@", "Свёрнуто"),object:hero)
+        XCTAssertEqual(XCTWaiter.wait(for:[tappedClosed],timeout:5),.completed)
         let title = app.buttons.matching(identifier:"profile-collapsed-title").firstMatch
         // Scroll until the real pinned action is visible and enabled. A
         // passive, hidden Text with matching identifier is not enough.
