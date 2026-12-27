@@ -309,6 +309,7 @@ struct MaxConversation: View {
                 }.padding(.horizontal,10).padding(.vertical,5)
             }
             .accessibilityIdentifier("conversation-scroll")
+            .background { NativeConversationWallpaper(chat:chat.id,room:draftRoom) }
             .proMaxCanvas().defaultScrollAnchor(.bottom)
             .overlay {
                 if greeting && rows.isEmpty && session.exhausted.contains(chat.id) && text.isEmpty {
@@ -465,6 +466,7 @@ struct MaxConversation: View {
         var id: NativeDraftSendLedger.Room { room }
     }
     @State private var attachmentReview: AttachmentScope?
+    @State private var wallpaper: NativeWallpaperRoute?
 
     private var options: some View {
         Menu {
@@ -475,6 +477,12 @@ struct MaxConversation: View {
                 }
             }
             .disabled(!canCompose || sending || sendUnconfirmed || planning || reply != nil || recording.busy || session.callInbox.current != nil)
+            if let route = NativeWallpaperRoute(chat:chat.id,room:draftRoom), session.allowsWallpaper(route) {
+                Menu("Обои",systemImage:"photo") {
+                    Button("Для этого чата") { if session.allowsWallpaper(route) { wallpaper = route } }
+                    Button("Для всех чатов аккаунта") { if session.allowsWallpaper(route) { wallpaper = route.global } }
+                }
+            }
             Toggle("Без звука",isOn:optionBinding(\.quiet,fallback:false))
             Toggle("Отправить позже",isOn:optionBinding(\.planning,fallback:false))
             Button("Отложенные сообщения",systemImage:"clock") { delayedList = true }
@@ -490,6 +498,9 @@ struct MaxConversation: View {
         } label: { composerIcon("paperclip", filled:false) }
         .disabled(!canCompose || recording.busy).accessibilityLabel("Вложения и параметры сообщения")
         .accessibilityIdentifier("composer-attachments")
+        .sheet(item:$wallpaper) { route in
+            NativeWallpaperEditor(route:route).id(route).proMaxPresentation()
+        }
         .sheet(item: $attachmentReview) { scope in
             AttachmentReview(chat:chat, account:scope.room.account,
                              generation:scope.room.generation, notify:scope.notify)
