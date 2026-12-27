@@ -38,10 +38,6 @@ struct RemoteMessage: Identifiable {
     }
     let replyReference: ReplyReference?
     fileprivate var plainSendReceipt: NativeOwnDeletion.Receipt?
-    // Receipt eligibility and previous SEND acknowledgement are distinct.
-    // Even an acknowledged row without a deletion receipt must not serve
-    // as a new notification witness for another in-flight SEND.
-    fileprivate var acknowledgedSend = false
     let editable: Bool
     let fire:Int?
     private(set) var spans:[Fields]
@@ -1146,43 +1142,13 @@ enum SessionKey {
         return ids
     }
 
-    private func sameOptionalSendText(_ a:String?,_ b:String?) -> Bool {
-        switch (a,b) {
-        case (nil,nil): return true
-        case (let left?,let right?): return left.utf8.elementsEqual(right.utf8)
-        default: return false
-        }
-    }
-
-    private func sameSendNotification(_ existing:RemoteMessage,_ confirmed:RemoteMessage) -> Bool {
-        guard existing.id == confirmed.id, existing.sender == confirmed.sender,
-              existing.time == confirmed.time, existing.text.utf8.elementsEqual(confirmed.text.utf8),
-              existing.fire == confirmed.fire, existing.editable == confirmed.editable,
-              !existing.isDeletedReplyPlaceholder, !existing.acknowledgedSend, existing.plainSendReceipt == nil,
-              sameOptionalSendText(existing.quote,confirmed.quote), existing.quoteSender == confirmed.quoteSender,
-              (existing.replyReference == nil) == (confirmed.replyReference == nil),
-              existing.replyReference?.id == confirmed.replyReference?.id,
-              existing.replyReference?.chat == confirmed.replyReference?.chat,
-              existing.replyReference?.ambiguousChat == confirmed.replyReference?.ambiguousChat else { return false }
-        if existing.spans.isEmpty && confirmed.spans.isEmpty { return true }
-        // The wire encoder is deterministic for native span shapes. Unknown
-        // or unencodable shapes cannot corroborate this exact SEND.
-        guard let left = try? MaxFrame.pack(64,0,["elements":existing.spans]),
-              let right = try? MaxFrame.pack(64,0,["elements":confirmed.spans]) else { return false }
-        return left == right
-    }
-
     private func canInstallSend(_ row:RemoteMessage,in chat:Int,knownAtDispatch:Set<Int>) -> Bool {
         guard let id = positiveMessageID(row.id), !knownAtDispatch.contains(id) else { return false }
-        // A noncanonical numeric alias also counts as a conflict, not a
-        // separate message. Only a genuinely new exact notification can
-        // corroborate the current correlated ACK.
-        let matching = (messages[chat] ?? []).filter { Int($0.id) == id }
-        guard matching.count <= 1 else { return false }
-        if let existing = matching.first, !sameSendNotification(existing,row) { return false }
-        if let preview = chats[chat], preview.previewMessageID == id,
-           (preview.time != row.time || !preview.preview.utf8.elementsEqual(row.text.utf8)) { return false }
-        return true
+        // Loaded rows/preview IDs do not retain authoritative source or raw
+        // wire identity. Even an exact display match might be history or a
+        // lossy notification for another operation. No loaded ID can mint a
+        // fresh destructive receipt or be overwritten by this SEND ACK.
+        return !knownSendIDs(in:chat).contains(id)
     }
 
     private func rejectConflictingSend(_ row:RemoteMessage,in chat:Int) {
@@ -1258,7 +1224,6 @@ enum SessionKey {
                     rejectConflictingSend(row,in:id)
                     return false
                 }
-                row.acknowledgedSend = true
                 // A delivered SEND still reconciles after cancellation;
                 // it may not grant a new destructive action capability.
                 if let plainPeer, cancellation.allowed, !Task.isCancelled, deletionPeer(id) == plainPeer {

@@ -5,7 +5,7 @@ import XCTest
     private let matching:Fields = ["id":9,"sender":11,"time":10,"text":"plain","status":"SENT"]
 
     private func configure(_ session:MaxSession, initialPreview:Fields? = nil,
-                           acknowledge:@escaping () throws -> Fields) {
+                           historyRows:[Fields] = [], acknowledge:@escaping () throws -> Fields) {
         session.fixture={ op,_ in
             switch op {
             case 17:return ["token":"synthetic"]
@@ -14,6 +14,7 @@ import XCTest
                 var chat:Fields = ["id":7,"type":"DIALOG","participants":["11":1,"33":2]]
                 chat["lastMessage"] = initialPreview
                 return ["profile":["contact":["id":11]],"contacts":[Fields](),"chats":[chat]]
+            case 49:return ["messages":historyRows]
             case 64:return try acknowledge()
             default:XCTFail("Unexpected request");throw WireError.malformed
             }
@@ -83,7 +84,7 @@ import XCTest
         }
     }
 
-    func testExactNewNotificationDuringAdmittedDispatchCorroboratesOwnAck() async throws {
+    func testExactNewNotificationDuringAdmittedDispatchCannotProveOwnAck() async throws {
         let session=MaxSession()
         configure(session) { [weak session] in
             // This executed only after beforeTransmit admitted the SEND.
@@ -93,12 +94,13 @@ import XCTest
         }
         let room=try await enter(session)
         let result=try await send(session,room:room)
-        XCTAssertEqual(result,.cleared)
+        XCTAssertEqual(result,.ignored)
         let row=try XCTUnwrap(session.messages[7]?.first)
         let action=try XCTUnwrap(MaxSession.MessageAction(row,chat:7,room:room))
-        XCTAssertTrue(session.canDeleteForEveryone(action))
-        XCTAssertEqual(session.draftLedger.text(in:room),"")
-        XCTAssertNil(session.fixtureDrafts["draft.11.7"])
+        XCTAssertFalse(session.canDeleteForEveryone(action))
+        XCTAssertEqual(row.id,"9")
+        XCTAssertEqual(row.text,"plain")
+        assertUncertain(session,room:room)
     }
 
     func testConflictingNotificationDuringDispatchPreservesActualRowAndDraft() async throws {
@@ -141,5 +143,68 @@ import XCTest
         XCTAssertEqual(session.messages[7]?.first?.text,"plain")
         XCTAssertFalse(session.canDeleteForEveryone(previousAction))
         assertUncertain(session,room:room)
+    }
+
+    // Independent QA reproduced these through the real history/event paths
+    // during the suspended, admitted synthetic SEND, not before admission.
+    func testOlderHistoryLoadedMidDispatchIsNotNotificationProof() async throws {
+        let session=MaxSession()
+        configure(session,historyRows:[matching]) {
+            XCTFail("Expected asynchronous fixture");throw WireError.malformed
+        }
+        let room=try await enter(session)
+        session.delayedSendFixture={ _ in
+            await session.history(7,older:true)
+            XCTAssertEqual(session.messages[7]?.first?.id,"9")
+            return ["message":self.matching]
+        }
+        let result=try await send(session,room:room)
+        XCTAssertEqual(result,.ignored)
+        let row=try XCTUnwrap(session.messages[7]?.first)
+        XCTAssertFalse(session.canDeleteForEveryone(try XCTUnwrap(MaxSession.MessageAction(row,chat:7,room:room))))
+        assertUncertain(session,room:room)
+    }
+
+    func testLossyNotificationWithExplicitContradictionCannotProveSend() async throws {
+        for extra:Fields in [["status":"FAILED"],["attaches":"invalid"],
+            ["link":["type":"FORWARD","messageId":42,"chatId":17] as Fields],["unknown":true]] {
+            let session=MaxSession()
+            configure(session) {
+                XCTFail("Expected asynchronous fixture");throw WireError.malformed
+            }
+            let room=try await enter(session)
+            session.delayedSendFixture={ _ in
+                let raw=self.matching.merging(extra){_,new in new}
+                session.receiveFixture(MaxFrame(cmd:0,sequence:0,opcode:128,fields:["chatId":7,"message":raw]))
+                XCTAssertEqual(session.messages[7]?.first?.id,"9")
+                return ["message":self.matching]
+            }
+            let result=try await send(session,room:room)
+            XCTAssertEqual(result,.ignored)
+            let row=try XCTUnwrap(session.messages[7]?.first)
+            XCTAssertFalse(session.canDeleteForEveryone(try XCTUnwrap(MaxSession.MessageAction(row,chat:7,room:room))))
+            assertUncertain(session,room:room)
+        }
+    }
+
+    func testUnrelatedHistoryMidDispatchDoesNotBlockFreshCorrelatedSend() async throws {
+        let session=MaxSession()
+        let other:Fields=["id":8,"sender":33,"time":8,"text":"other known row"]
+        configure(session,historyRows:[other]) {
+            XCTFail("Expected asynchronous fixture");throw WireError.malformed
+        }
+        let room=try await enter(session)
+        session.delayedSendFixture={ _ in
+            await session.history(7,older:true)
+            XCTAssertEqual(session.messages[7]?.map(\.id),["8"])
+            return ["message":self.matching]
+        }
+        let result=try await send(session,room:room)
+        XCTAssertEqual(result,.cleared)
+        XCTAssertEqual(session.messages[7]?.map(\.id),["8","9"])
+        let row=try XCTUnwrap(session.messages[7]?.last)
+        XCTAssertTrue(session.canDeleteForEveryone(try XCTUnwrap(MaxSession.MessageAction(row,chat:7,room:room))))
+        XCTAssertEqual(session.draftLedger.text(in:room),"")
+        XCTAssertNil(session.fixtureDrafts["draft.11.7"])
     }
 }
