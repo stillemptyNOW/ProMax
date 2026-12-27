@@ -324,10 +324,8 @@ struct MaxConversation: View {
                     }
                 }.padding(.horizontal,10).padding(.vertical,5)
             }
-            // Clip only the scrolling transcript to the safe viewport;
-            // the navigation controls keep their individual glass backgrounds.
-            .padding(.top,1)
-            .clipped()
+            // Keep the transcript behind the material header, as in the
+            // verified RC. The native toolbar owns its own tap targets.
             .accessibilityIdentifier("conversation-scroll")
             .background { NativeConversationWallpaper(chat:chat.id,room:draftRoom) }
             .proMaxCanvas().defaultScrollAnchor(.bottom)

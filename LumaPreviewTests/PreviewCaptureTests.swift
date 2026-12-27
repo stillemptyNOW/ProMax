@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 final class PreviewCaptureTests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
@@ -46,6 +47,53 @@ final class PreviewCaptureTests: XCTestCase {
         attachment.name = "Preview-" + name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    @MainActor private func assertGlassTranscriptUnderlay(_ screenshot:XCUIScreenshot,
+                                                            header:XCUIElement,on app:XCUIApplication) {
+        // Sample real rendered pixels, not a debug property. In the exact
+        // synthetic conversation the underlapping transcript casts a soft
+        // backdrop into the central strip immediately above the title. Avoid
+        // the title, left/right system indicators, and bright glyphs.
+        guard let image = screenshot.image.cgImage, !app.frame.isEmpty else {
+            return XCTFail("No actual simulator pixels for glass underlay")
+        }
+        let screen = app.frame
+        let strip = CGRect(x:screen.minX+screen.width*0.25,y:header.frame.minY-20,
+                           width:screen.width*0.50,height:16)
+        guard screen.contains(strip), !strip.intersects(header.frame) else {
+            return XCTFail("Glass backdrop sample overlaps the toolbar or screen edge")
+        }
+        let sx=CGFloat(image.width)/screen.width, sy=CGFloat(image.height)/screen.height
+        let pixels = CGRect(x:(strip.minX-screen.minX)*sx,y:(strip.minY-screen.minY)*sy,
+                            width:strip.width*sx,height:strip.height*sy).integral
+        guard let crop=image.cropping(to:pixels), crop.width > 0, crop.height > 0,
+              crop.width <= 4000, crop.height <= 400 else {
+            return XCTFail("Invalid glass backdrop pixel bounds: \(pixels)")
+        }
+        let width=crop.width, height=crop.height
+        var rgba=[UInt8](repeating:0,count:width*height*4)
+        let visibleFraction=rgba.withUnsafeMutableBytes { (bytes:UnsafeMutableRawBufferPointer) -> Double? in
+            guard let pointer=bytes.baseAddress,
+                  let context=CGContext(data:pointer,width:width,height:height,bitsPerComponent:8,
+                                        bytesPerRow:width*4,space:CGColorSpaceCreateDeviceRGB(),
+                                        bitmapInfo:CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return nil }
+            context.interpolationQuality = .none
+            context.draw(crop,in:CGRect(x:0,y:0,width:width,height:height))
+            var softlyLit=0
+            for i in stride(from:0,to:bytes.count,by:4) {
+                let light=(Int(bytes[i])+Int(bytes[i+1])+Int(bytes[i+2]))/3
+                if (3...96).contains(light) { softlyLit += 1 }
+            }
+            return Double(softlyLit)/Double(width*height)
+        }
+        guard let visibleFraction else { return XCTFail("Could not sample actual glass backdrop") }
+        // A broad non-black visual witness, not an exact reference-color or
+        // pixel-by-pixel golden assertion. #37 shows ~39% diffuse pixels here;
+        // beta11's clipped transcript has none. Keep the authentic attachment
+        // even if this assertion fails on a future simulator/runtime.
+        XCTAssertGreaterThan(visibleFraction,0.05,"Glass header has no visible transcript underlay (softly lit fraction \(visibleFraction))")
     }
 
     @MainActor private func row(_ app: XCUIApplication, _ name: String) -> XCUIElement {
@@ -525,7 +573,9 @@ final class PreviewCaptureTests: XCTestCase {
         wait(chatScroll)
         XCTAssertTrue(fullFrame(last,in:scrollViewport(chatScroll,on:app,composer:true)),
                       "The latest actual text bubble must fit above the composer")
-        capture("03-Conversation")
+        let conversationScreenshot=XCUIScreen.main.screenshot()
+        capture("03-Conversation",screenshot:conversationScreenshot)
+        assertGlassTranscriptUnderlay(conversationScreenshot,header:header,on:app)
         // Exercise the real control near its top edge instead of merely
         // accepting a measured label or tapping the center of the disk.
         contact.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.08)).tap()
