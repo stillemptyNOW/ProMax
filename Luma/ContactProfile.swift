@@ -213,6 +213,156 @@ enum ContactHeroMotion {
     }
 }
 
+// UIKit recognizes a native scroll pan and this observer concurrently. SwiftUI's
+// exclusive drag/tap composition on ScrollView can lose vertical pans to the
+// native scroll recognizer. Observe the actual scroll surface instead; this
+// marker never intercepts touches or replaces the system scroll delegate.
+private struct ContactProfileTouchObserver: UIViewRepresentable {
+    let identity: String
+    let admit: (CGPoint) -> ContactHeroMotion.DragAdmission
+    let panChanged: (ContactHeroMotion.PanProgress) -> Void
+    let panEnded: (ContactHeroMotion.PanProgress, CGSize) -> Void
+    let panCancelled: () -> Void
+    let avatarTapped: () -> Void
+
+    final class Marker: UIView {
+        var hierarchyChanged: (() -> Void)?
+        override func didMoveToSuperview() { super.didMoveToSuperview(); hierarchyChanged?() }
+        override func didMoveToWindow() { super.didMoveToWindow(); hierarchyChanged?() }
+        override func layoutSubviews() { super.layoutSubviews(); hierarchyChanged?() }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var observer: ContactProfileTouchObserver
+        weak var scroll: UIScrollView?
+        private var panAdmission: ContactHeroMotion.DragAdmission?
+        private var progress: ContactHeroMotion.PanProgress?
+        private lazy var pan: UIPanGestureRecognizer = {
+            let r = UIPanGestureRecognizer(target:self,action:#selector(handlePan(_:)))
+            r.maximumNumberOfTouches = 1
+            r.cancelsTouchesInView = false
+            r.delegate = self
+            return r
+        }()
+        private lazy var tap: UITapGestureRecognizer = {
+            let r = UITapGestureRecognizer(target:self,action:#selector(handleTap(_:)))
+            r.cancelsTouchesInView = false
+            r.delegate = self
+            r.require(toFail:pan)
+            return r
+        }()
+
+        init(_ observer:ContactProfileTouchObserver) { self.observer = observer }
+
+        func attach(from marker:UIView) {
+            var ancestor = marker.superview
+            while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
+            let candidate = marker.window == nil ? nil : ancestor as? UIScrollView
+            if scroll === candidate { return }
+            detach()
+            guard let candidate else { return }
+            scroll = candidate
+            candidate.addGestureRecognizer(pan)
+            candidate.addGestureRecognizer(tap)
+        }
+
+        func detach() {
+            if let scroll {
+                scroll.removeGestureRecognizer(pan)
+                scroll.removeGestureRecognizer(tap)
+            }
+            if progress != nil { observer.panCancelled() }
+            progress = nil
+            panAdmission = nil
+            scroll = nil
+        }
+
+        func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldReceive touch:UITouch) -> Bool {
+            guard let window = scroll?.window else { return false }
+            let admission = observer.admit(touch.location(in:window))
+            if gestureRecognizer === tap { return admission.lane == .avatar }
+            guard gestureRecognizer === pan else { return false }
+            // Native touch-down precedes scroll movement and interactive cover
+            // layout. Preserve that admission even when the cover frame moves.
+            guard progress == nil,admission.lane != .ignored else { return false }
+            panAdmission = admission
+            return true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other:UIGestureRecognizer) -> Bool {
+            guard let native = scroll?.panGestureRecognizer else { return false }
+            return gestureRecognizer === pan && other === native
+        }
+
+        @objc private func handlePan(_ sender:UIPanGestureRecognizer) {
+            guard let window = scroll?.window else { clearPan(); return }
+            let point = sender.translation(in:window)
+            let translation = CGSize(width:point.x,height:point.y)
+            switch sender.state {
+            case .began,.changed:
+                guard let admission = panAdmission else { return }
+                var sample = progress ?? ContactHeroMotion.PanProgress(admission:admission)
+                sample.record(translation)
+                progress = sample
+                observer.panChanged(sample)
+            case .ended:
+                guard var sample = progress else { clearPan(); return }
+                sample.record(translation)
+                // Clear state before callback; it can rebuild the SwiftUI view.
+                progress = nil
+                panAdmission = nil
+                let velocity = sender.velocity(in:window)
+                let predicted = CGSize(width:translation.width+velocity.x*0.12,
+                                       height:translation.height+velocity.y*0.12)
+                observer.panEnded(sample,predicted)
+            case .cancelled,.failed:
+                clearPan()
+            default: break
+            }
+        }
+
+        private func clearPan() {
+            let hadProgress = progress != nil
+            progress = nil
+            panAdmission = nil
+            if hadProgress { observer.panCancelled() }
+        }
+
+        @objc private func handleTap(_ sender:UITapGestureRecognizer) {
+            guard sender.state == .ended,let window = scroll?.window,
+                  observer.admit(sender.location(in:window)).lane == .avatar else { return }
+            observer.avatarTapped()
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context:Context) -> Marker {
+        let marker = Marker()
+        marker.isUserInteractionEnabled = false
+        marker.accessibilityElementsHidden = true
+        marker.hierarchyChanged = { [weak marker,weak coordinator = context.coordinator] in
+            guard let marker else { return }
+            coordinator?.attach(from:marker)
+        }
+        return marker
+    }
+
+    func updateUIView(_ uiView:Marker,context:Context) {
+        if context.coordinator.observer.identity != identity {
+            context.coordinator.detach()
+        }
+        context.coordinator.observer = self
+        context.coordinator.attach(from:uiView)
+    }
+
+    static func dismantleUIView(_ uiView:Marker,coordinator:Coordinator) {
+        uiView.hierarchyChanged = nil
+        coordinator.detach()
+    }
+}
+
 private struct ContactHeroToggleHitKey: PreferenceKey {
     static var defaultValue = ContactHeroMotion.CoverHit.none
     static func reduce(value:inout ContactHeroMotion.CoverHit,nextValue:() -> ContactHeroMotion.CoverHit) {
@@ -323,11 +473,8 @@ struct MaxContactProfile: View {
     @State private var detailsHeight: CGFloat = 124
     @State private var profileContentHeight: CGFloat = 0
     @State private var shortHeroPinned = false
-    @GestureState(resetTransaction: Transaction(animation: .spring(response:0.36,dampingFraction:0.88)))
-    private var coverDrag: CGFloat = 0
-    @GestureState private var profileDragActive = false
+    @State private var coverDrag: CGFloat = 0
     @State private var toggleHit = ContactHeroMotion.CoverHit.none
-    @State private var profilePan = ContactHeroMotion.PanTracker()
     private let profileCoordinateSpace = "promax-contact-profile-scroll"
     private let profileTopID = "promax-contact-profile-top"
 
@@ -383,33 +530,27 @@ struct MaxContactProfile: View {
               hasProfile:hasProfile,pinned:shortHeroPinned)
     }
 
-    private func profileDrag(viewport:GeometryProxy,proxy:ScrollViewProxy) -> some Gesture {
-        DragGesture(minimumDistance:16,coordinateSpace:.global)
-            .updating($profileDragActive) { _,state,_ in state = true }
-            .updating($coverDrag) { value,state,transaction in
+    private func touchObserver(viewport:GeometryProxy,proxy:ScrollViewProxy) -> ContactProfileTouchObserver {
+        ContactProfileTouchObserver(
+            identity:"\(session.account):\(id)",
+            admit: { admission(at:$0,viewportTop:viewport.frame(in:.global).minY) },
+            panChanged: { sample in
+                var transaction = Transaction()
                 transaction.animation = nil
-                var preview = profilePan
-                state = preview.sample(
-                    admission:admission(at:value.startLocation,viewportTop:viewport.frame(in:.global).minY),
-                    translation:value.translation).coverDrag
-            }
-            .onChanged { value in
-                profilePan.sample(
-                    admission:admission(at:value.startLocation,viewportTop:viewport.frame(in:.global).minY),
-                    translation:value.translation)
-            }
-            .onEnded { value in
-                guard let completed = profilePan.finish(start:value.startLocation,translation:value.translation),
-                      completed.axis == .vertical,hasProfile else { return }
+                withTransaction(transaction) { coverDrag = sample.coverDrag }
+            },
+            panEnded: { completed,predicted in
+                withAnimation(.spring(response:0.36,dampingFraction:0.88)) { coverDrag = 0 }
+                guard completed.axis == .vertical,hasProfile else { return }
                 switch completed.admission.lane {
                 case .avatar:
                     guard !shortHeroPinned else { return }
-                    let next = completed.coverSettles(expanded:coverExpanded,predicted:value.predictedEndTranslation)
+                    let next = completed.coverSettles(expanded:coverExpanded,predicted:predicted)
                     if next != coverExpanded { settleCover(next,proxy:proxy) }
                 case .information:
                     let transition = ContactHeroMotion.shortProfileTransition(
-                        pinned:shortHeroPinned,dragX:value.translation.width,
-                        dragY:value.translation.height,viewportHeight:viewport.size.height,
+                        pinned:shortHeroPinned,dragX:completed.translation.width,
+                        dragY:completed.translation.height,viewportHeight:viewport.size.height,
                         heroHeight:heroHeight,contentHeight:profileContentHeight,offset:scrollOffset)
                     switch transition {
                     case .pin: setShortHeroPinned(true,proxy:proxy)
@@ -419,16 +560,14 @@ struct MaxContactProfile: View {
                 case .ignored:
                     break
                 }
-            }
-    }
-
-    private func profileTap(proxy:ScrollViewProxy) -> some Gesture {
-        SpatialTapGesture(coordinateSpace:.global)
-            .onEnded { value in
-                guard ContactHeroMotion.coverTap(at:value.location,cover:toggleHit,
-                                                   hasProfile:hasProfile,pinned:shortHeroPinned) else { return }
+            },
+            panCancelled: {
+                withAnimation(.spring(response:0.36,dampingFraction:0.88)) { coverDrag = 0 }
+            },
+            avatarTapped: {
+                guard hasProfile,!shortHeroPinned else { return }
                 settleCover(!coverExpanded,proxy:proxy)
-            }
+            })
     }
 
     private func profilePage(proxy:ScrollViewProxy) -> some View {
@@ -444,6 +583,7 @@ struct MaxContactProfile: View {
                                                       value:position.frame(in:.named(profileCoordinateSpace)).minY)
                             }
                         }
+                        .background { touchObserver(viewport:viewport,proxy:proxy) }
                         .id(profileTopID)
                     if hasProfile && !shortHeroPinned {
                         profileHero(width:viewport.size.width)
@@ -474,24 +614,6 @@ struct MaxContactProfile: View {
             .accessibilityIdentifier("profile-scroll")
             .defaultScrollAnchor(.top)
             .contentMargins(.top,0,for:.scrollContent)
-            // One mutually exclusive physical recognizer on the stable
-            // scroll surface. A horizontal drag cannot fall through as a
-            // Button activation; a normal tap still has its own hit check.
-            // Simultaneous with native scrolling, exclusive only with itself.
-            .simultaneousGesture(
-                profileDrag(viewport:viewport,proxy:proxy).exclusively(before:profileTap(proxy:proxy))
-            )
-            .onChange(of:profileDragActive) { _,active in
-                guard !active,let token = profilePan.active?.token else { return }
-                profilePan.retire(token:token)
-                // SwiftUI cancellation has no onEnded. Give the synchronous
-                // completion a chance first; a stale cancellation must not
-                // clear a subsequent gesture with the same starting point.
-                Task { @MainActor in
-                    await Task.yield()
-                    if !profileDragActive { profilePan.cancel(token:token) }
-                }
-            }
             .onPreferenceChange(ContactHeroToggleHitKey.self) { toggleHit = $0 }
             .coordinateSpace(name:profileCoordinateSpace)
             .scrollBounceBehavior(.always,axes:.vertical)
@@ -545,7 +667,7 @@ struct MaxContactProfile: View {
         .task(id: "\(session.account):\(id)") {
             coverExpanded = false
             shortHeroPinned = false
-            profilePan = .init()
+            coverDrag = 0
             found = nil
             loading = true
             failed = false
@@ -660,8 +782,8 @@ struct MaxContactProfile: View {
             ZStack(alignment:.top) {
                 profileCoverArtwork(shape:shape,width:coverWidth,height:coverHeight,
                                     overlap:overlap,progress:progress)
-                // Physical touches are handled by the exclusive viewport
-                // gesture, not a second Button recognizer. Preserve native
+                // Physical touches are handled by the native scroll observer,
+                // not a second Button recognizer. Preserve native
                 // accessibility activation, role, value and hit bounds.
                 shape.fill(Color.clear)
                     .frame(width:coverWidth,height:hitHeight)

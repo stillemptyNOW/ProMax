@@ -16,6 +16,29 @@ final class ContactHeroPanTests: XCTestCase {
         return try XCTUnwrap(tracker.finish(start:start,translation:try XCTUnwrap(offsets.last)))
     }
 
+    func testNativeRecognizerSamplesUseTouchDownAdmissionAndFreshProgress() {
+        // The UIKit adapter captures hit admission before the native pan or
+        // interactive artwork moves; no SwiftUI GestureState lifecycle is used.
+        let initial = admission()
+        var sideways = ContactHeroMotion.PanProgress(admission:initial)
+        sideways.record(CGSize(width:18,height:-2))
+        sideways.record(CGSize(width:84,height:-9))
+        XCTAssertEqual(sideways.axis,.rejected)
+        XCTAssertFalse(sideways.coverSettles(expanded:false,predicted:.zero))
+
+        // End/cancel releases the prior progress; the same touch-down location
+        // can immediately begin a fresh valid pan with independent direction.
+        var next = ContactHeroMotion.PanProgress(admission:initial)
+        next.record(CGSize(width:0,height:-18))
+        let moved = ContactHeroMotion.CoverHit(rect:CGRect(x:0,y:-30,width:402,height:120),radius:0)
+        XCTAssertNotEqual(admission(cover:moved).lane,.avatar)
+        next.record(CGSize(width:0,height:-90))
+        XCTAssertNotEqual(next.token,sideways.token)
+        XCTAssertEqual(next.admission.lane,.avatar)
+        XCTAssertEqual(next.axis,.vertical)
+        XCTAssertTrue(next.coverSettles(expanded:false,predicted:.zero))
+    }
+
     func testNativeSidewaysCoordinatesAndNoReclassificationFromACurvingTrace() throws {
         let sideways = try trace([CGSize(width:17,height:-2),CGSize(width:42,height:-4),CGSize(width:84,height:-9)])
         XCTAssertEqual(sideways.axis,.rejected)
