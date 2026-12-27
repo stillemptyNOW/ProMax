@@ -18,6 +18,16 @@ internal fun messageScopeMatches(fields: JSONObject, chat: Long): Boolean {
 internal fun messageKindMatches(fields: JSONObject, kind: String): Boolean =
     !fields.has("itemType") || fields.opt("itemType") == kind
 
+// A delayed item must never enter a regular history, quote or tombstone path.
+internal fun regularMessageEnvelope(fields:JSONObject,chat:Long):Boolean =
+    messageScopeMatches(fields,chat) && messageKindMatches(fields,"REGULAR") && fields.isNull("delayedAttributes")
+
+// A distinct server wrapper may omit row echoes; it cannot contradict the
+// nested ordinary row's identity or claim an unsupported/different status.
+internal fun regularRowWrapperMatches(fields:JSONObject,chat:Long,rowID:Long):Boolean =
+    regularMessageEnvelope(fields,chat) && (!fields.has("status") || fields.opt("status")=="SENT") &&
+        (!fields.has("messageId") || deletionMessageId(fields.opt("messageId"))==rowID)
+
 internal const val MAX_MESSAGE_TIME = 253_402_300_799_999L
 
 internal data class AndroidTextSubmission(
@@ -61,14 +71,14 @@ internal object AndroidSendWire {
     }
 
     fun replyEligible(scope: ReceiptScope, row: Line, visible: Boolean): Boolean =
-        visible && !row.unavailableReply && row.confirmed == scope && row.fire == 0L &&
+        visible && !row.unavailableReply && row.confirmed == scope && row.displayScope==scope && row.fire == 0L &&
             deletionMessageId(row.id) != null && scope.owner > 0L && scope.chat != 0L
 
     // Keep an invalid target explicitly selected until the user cancels or
     // selects another. A removed body must not silently become plain SEND.
     fun unavailableReply(row: Line): Line = row.copy(
         text="Сообщение недоступно", quote=null, spans=JSONArray(), editable=false,
-        confirmed=null, strictRegularPayload=false, deleteProof=null, unavailableReply=true
+        confirmed=null, strictRegularPayload=false, deleteProof=null, unavailableReply=true, replyReference=null
     )
 }
 

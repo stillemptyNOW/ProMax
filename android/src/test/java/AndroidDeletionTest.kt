@@ -172,7 +172,9 @@ class AndroidDeletionTest {
         assertFalse(gate.visible(first,8))
         assertFalse(gate.visible(first,9))
         assertFalse(gate.visible(first,10))
-        assertFalse(gate.visible(first.copy(chat=99),8))
+        assertTrue(gate.visible(first.copy(chat=99),8))
+        assertTrue(gate.isQuarantined(first))
+        assertFalse(gate.isQuarantined(first.copy(chat=99)))
         assertNull(gate.begin(first,setOf(10L),setOf(10L)))
     }
 
@@ -206,6 +208,30 @@ class AndroidDeletionTest {
         val verified=AndroidDeletionWire.removedMessage(row,RemovalSource.HISTORY)!!
         assertTrue(gate.observe(first,verified.second))
         assertFalse(gate.visible(first,8))
+    }
+
+    @Test fun delayedAndMalformedRemovalNeverQuarantineOrDeleteRegularMessages() {
+        val valid=JSONObject("""{"chatId":42,"messageIds":[8]}""")
+        val delayed=JSONObject(valid.toString()).put("itemType","DELAYED")
+        assertNull(AndroidDeletionWire.confirmed(delayed,42,setOf(8L)))
+        assertNull(AndroidDeletionWire.notification(delayed))
+        val large=JSONObject().put("chatId",42).put("messageIds",org.json.JSONArray((1..4097).toList()))
+        assertEquals(42L,AndroidDeletionWire.oversizedNotification(large))
+        assertNull(AndroidDeletionWire.oversizedNotification(JSONObject(large.toString()).put("itemType","DELAYED")))
+        for (invalid in listOf(true,1,"01",-9)) {
+            val corrupt=JSONObject(large.toString())
+            corrupt.getJSONArray("messageIds").put(4096,invalid)
+            assertNull(AndroidDeletionWire.oversizedNotification(corrupt))
+        }
+        val removed=JSONObject("""{"chatId":42,"message":{"id":8,"status":"REMOVED"}}""")
+        for (invalid in listOf(
+            JSONObject(removed.toString()).put("status","SENT"),
+            JSONObject(removed.toString()).put("messageId",9),
+            JSONObject(removed.toString()).put("itemType","DELAYED"),
+            JSONObject(removed.toString()).apply { getJSONObject("message").put("itemType","DELAYED") },
+            JSONObject(removed.toString()).apply { getJSONObject("message").put("delayedAttributes",JSONObject()) },
+            JSONObject(removed.toString()).apply { getJSONObject("message").put("error",false) }
+        )) assertNull(AndroidDeletionWire.removedMessage(invalid,RemovalSource.SEARCH))
     }
 
 }

@@ -10,6 +10,9 @@ internal data class ReadReceiptTarget(
     )
 }
 
+// Bind the reviewed viewport row to the connection on which it was observed.
+internal data class ScopedIncomingTarget(val scope:ReceiptScope,val target:ReadReceiptTarget)
+
 // A visible incoming server row is the only source of a read receipt.
 internal fun readReceiptTarget(
     owner: Long, chat: Long, key: String, sender: Long, time: Long, fire: Long

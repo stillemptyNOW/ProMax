@@ -61,4 +61,29 @@ class MaxClientStateTest {
         assertFalse(request.finish(20).busy)
         assertTrue(request.finish(20).start(20).busy)
     }
+    @Test fun contradictoryOrDelayedLastMessageDoesNotStealPreview() {
+        val known=chat.copy(previewMessageId=8L)
+        for (bad in listOf(
+            JSONObject("""{"id":9,"time":900,"text":"wrong chat","chatId":43}"""),
+            JSONObject("""{"id":9,"time":900,"text":"wrong kind","itemType":"DELAYED"}"""),
+            JSONObject("""{"id":9,"time":900,"text":"scheduled","delayedAttributes":{}}"""),
+            JSONObject("""{"id":9,"time":900,"text":"removed","status":"REMOVED"}"""),
+            JSONObject("""{"id":9,"time":900,"text":"error","error":false}"""),
+            JSONObject("""{"id":9,"time":"900","text":"coerced"}"""))
+        ) assertEquals(known,merge(known,JSONObject().put("id",42).put("lastMessage",bad).toString()))
+        for (invalid in listOf("08",true,0,-1,8.5,JSONObject.NULL)) {
+            val bad=JSONObject().put("id",invalid).put("text","unproven").put("time",900)
+            assertEquals(known,merge(known,JSONObject().put("id",42).put("lastMessage",bad).toString()))
+        }
+        val missing=JSONObject().put("text","partial").put("time",900)
+        assertEquals("partial",merge(known,JSONObject().put("id",42).put("lastMessage",missing).toString()).preview)
+        for (invalid in listOf(JSONObject(missing.toString()).put("messageId",8),
+            JSONObject(missing.toString()).put("id",9).put("messageId",8),
+            JSONObject(missing.toString()).put("id",9).put("messageId",true))) {
+            assertEquals(known,merge(known,JSONObject().put("id",42).put("lastMessage",invalid).toString()))
+        }
+        val exact=JSONObject(missing.toString()).put("id",9).put("messageId",9)
+        assertEquals(9L,merge(known,JSONObject().put("id",42).put("lastMessage",exact).toString()).previewMessageId)
+    }
+
 }

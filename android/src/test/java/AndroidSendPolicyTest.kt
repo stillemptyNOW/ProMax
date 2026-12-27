@@ -56,7 +56,7 @@ class AndroidSendPolicyTest {
     }
 
     @Test fun deletedReplyMustStayExplicitlyUnavailableAndCannotRetainBody() {
-        val row=Line("8",9,1000,"synthetic old text","synthetic old quote",true,JSONArray().put("synthetic span"),0,scope)
+        val row=Line("8",9,1000,"synthetic old text","synthetic old quote",true,JSONArray().put("synthetic span"),0,scope,displayScope=scope)
         assertTrue(AndroidSendWire.replyEligible(scope,row,true))
         assertFalse(AndroidSendWire.replyEligible(scope,row,false))
         assertFalse(AndroidSendWire.replyEligible(scope.copy(generation=2),row,true))

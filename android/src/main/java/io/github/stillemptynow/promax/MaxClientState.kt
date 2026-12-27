@@ -19,8 +19,14 @@ internal fun mergeRoom(
     val id = item.optLong("id")
     val current = previous ?: Room(id, "Чат $id", "", 0L, false)
     if (item.hasWireError()) return current
-    val last = item.optJSONObject("lastMessage")
-    val time = (last?.opt("time") as? Number)?.toLong()
+    val last = item.optJSONObject("lastMessage")?.takeIf {
+        messageScopeMatches(it,id) && messageKindMatches(item,"REGULAR") &&
+            messageKindMatches(it,"REGULAR") && it.opt("status")!="REMOVED" && it.isNull("delayedAttributes") &&
+            (!it.has("id") || deletionMessageId(it.opt("id"))!=null) &&
+            (!it.has("messageId") || (deletionMessageId(it.opt("id"))!=null &&
+                deletionMessageId(it.opt("messageId"))==deletionMessageId(it.opt("id"))))
+    }
+    val time = last?.wireLong("time")?.takeIf { it in 1L..MAX_MESSAGE_TIME }
     val freshPreview = time != null && time >= current.time
     val lastId = deletionMessageId(last?.opt("id"))
     val lastText = last?.opt("text") as? String

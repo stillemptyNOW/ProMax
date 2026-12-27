@@ -21,13 +21,13 @@ internal data class ReceiptScope(val owner: Long, val generation: Int, val chat:
     // Validate before the display parser can coerce a string or truncate a fractional timestamp.
     fun serverRow(row: JSONObject, envelope: JSONObject): ReceiptScope? {
         if (owner <= 0 || chat == 0L || (row.wireLong("sender") ?: 0L) <= 0L ||
-            row.timestamp("time") == null || row.has("delayedAttributes")) return null
+            row.timestamp("time") == null || (row.has("status") && row.opt("status")!="SENT")) return null
         for (obj in listOf(envelope, row)) {
-            if (obj.has("error") || (obj.has("chatId") && obj.wireLong("chatId") != chat)) return null
+            if (!regularMessageEnvelope(obj,chat)) return null
         }
         val id = row.opt("id")
         val serverId = if (id is String) id.toLongOrNull()?.takeIf { it.toString() == id } else row.wireLong("id")
-        if (serverId == null || serverId <= 0L) return null
+        if (serverId == null || serverId <= 0L || !regularRowWrapperMatches(envelope,chat,serverId) || !regularRowWrapperMatches(row,chat,serverId)) return null
         return this
     }
 
@@ -68,7 +68,8 @@ internal data class PeerReceipt(val scope: ReceiptScope, val peer: Long, val mar
 
     fun advance(current: ReceiptScope, frame: MaxFrame): PeerReceipt {
         val f = frame.fields
-        if (frame.cmd != 0 || frame.op != 130 || current != scope || f.has("error") ||
+        if (frame.cmd != 0 || frame.op != 130 || current != scope ||
+            !regularMessageEnvelope(f,scope.chat) ||
             f.wireLong("chatId") != scope.chat || f.wireLong("userId") != peer ||
             (f.has("setAsUnread") && f.opt("setAsUnread") != false)) return this
         val next = f.timestamp("mark") ?: return this

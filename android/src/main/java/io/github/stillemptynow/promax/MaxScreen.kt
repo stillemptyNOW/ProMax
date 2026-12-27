@@ -261,7 +261,8 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
     var quiet by remember { mutableStateOf(false) }
     var options by remember { mutableStateOf(false) }
     var fire by remember { mutableStateOf<Long?>(null) }
-    var queue by remember { mutableStateOf<List<Line>?>(null) }
+    var queue by remember(room.id,client.self) { mutableStateOf<List<Line>?>(null) }
+    var queueScope by remember(room.id,client.self) { mutableStateOf<ReceiptScope?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val owner = client.self
     val recording = remember(room.id,owner) { AndroidComposerRecordingModel(context) }
@@ -287,14 +288,26 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
         }
     }
     fun showQueue() {
+        val expected=client.currentSendScope(room.id) ?: return
         scope.launch {
-            try { queue = client.delayed(room.id) }
+            try {
+                val loaded=client.delayed(expected)
+                if (client.currentSendScope(room.id)==expected) {
+                    queueScope=expected; queue=loaded
+                }
+            }
             catch (e:kotlinx.coroutines.CancellationException) { throw e }
-            catch (_:Exception) { client.issue = "Не удалось загрузить отложенные." }
+            catch (_:Exception) { if (client.currentSendScope(room.id)==expected) client.issue = "Не удалось загрузить отложенные." }
         }
     }
-    queue?.let { items ->
-        AlertDialog(onDismissRequest={queue=null},title={Text("Отложенные сообщения")},text={
+    val currentQueue=queue?.takeIf { queueScope!=null && client.currentSendScope(room.id)==queueScope }
+        ?.let { client.visibleMessages(room.id,it) }
+    LaunchedEffect(queueScope,currentQueue) {
+        if (queue!=currentQueue) queue=currentQueue
+        if (queue==null) queueScope=null
+    }
+    currentQueue?.let { items ->
+        AlertDialog(onDismissRequest={queue=null;queueScope=null},title={Text("Отложенные сообщения")},text={
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (items.isEmpty()) Text("Нет отложенных сообщений")
                 items.forEach {
@@ -302,10 +315,11 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
                     Text(it.text,Modifier.padding(bottom=12.dp))
                 }
             }
-        },confirmButton={TextButton(onClick={queue=null}) { Text("Закрыть") }})
+        },confirmButton={TextButton(onClick={queue=null;queueScope=null}) { Text("Закрыть") }})
     }
     var reply by remember(room.id) { mutableStateOf<Line?>(null) }
-    var results by remember(room.id) { mutableStateOf<List<Line>?>(null) }
+    var results by remember(room.id,owner) { mutableStateOf<List<Line>?>(null) }
+    var resultsScope by remember(room.id,owner) { mutableStateOf<ReceiptScope?>(null) }
     var running by remember { mutableStateOf(false) }
     var query by remember(room.id) { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
@@ -355,7 +369,8 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
         }
     }
     val replyVisible = reply?.let { client.canReply(room.id,it) } ?: true
-    val currentSearchResults = results?.filter { client.canShowMessage(room.id,it) }
+    val currentSearchResults = results?.takeIf { resultsScope!=null && resultsScope==client.currentSendScope(room.id) }
+        ?.let { client.visibleMessages(room.id,it) }
     LaunchedEffect(rows,replyVisible,currentSearchResults) {
         val existing = rows.map { it.id }.toSet()
         selectedDeletes = selectedDeletes.intersect(existing)
@@ -365,6 +380,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
             confirmation = null
         }
         if (results != currentSearchResults) results = currentSearchResults
+        if (results==null) resultsScope=null
     }
     val listState = rememberLazyListState()
     val receiptHost = remember(context) { receiptActivity(context) }
@@ -388,12 +404,12 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
         snapshotFlow {
             visibleReceiptRows().mapNotNull { row ->
                 client.incomingTarget(room.id, row)
-            }.maxWithOrNull(compareBy<ReadReceiptTarget>({ it.mark },{ it.messageId }))
+            }.maxWithOrNull(compareBy<ScopedIncomingTarget>({ it.target.mark },{ it.target.messageId }))
         }.collect { target ->
             if (target != null) client.markVisible(target) {
                 currentReceiptViewAllowed.value &&
                     receiptHost?.canSendVisibleReadReceipt() == true &&
-                    visibleReceiptRows().any { it.id == target.rowKey }
+                    visibleReceiptRows().any { client.incomingTarget(room.id,it)==target }
             }
         }
     }
@@ -401,7 +417,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
 
     val clock = remember { java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()) }
     LaunchedEffect(room.id) { client.load(room.id) }
-    LaunchedEffect(query) { results = null }
+    LaunchedEffect(query) { results = null; resultsScope = null }
     BackHandler {
         if (deleting) return@BackHandler
         if (selectedDeletes.isNotEmpty()) selectedDeletes = emptySet()
@@ -511,19 +527,24 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
 
     if (searching && query.isNotBlank()) TextButton(enabled = !running,onClick = {
         val term = query
-        running = true
-        scope.launch {
-            try {
-                val hits = client.search(room.id,term)
-                if (term == query) results = hits
-            } catch (e:kotlinx.coroutines.CancellationException) { throw e }
-            catch (_:Exception) { client.issue = "Не удалось выполнить поиск в MAX." }
-            finally { running = false }
+        val expected=client.currentSendScope(room.id)
+        if (expected!=null) {
+            running = true
+            scope.launch {
+                try {
+                    val hits = client.search(expected,term)
+                    if (term==query && client.currentSendScope(room.id)==expected) {
+                        resultsScope=expected; results=hits
+                    }
+                } catch (e:kotlinx.coroutines.CancellationException) { throw e }
+                catch (_:Exception) { if (client.currentSendScope(room.id)==expected) client.issue = "Не удалось выполнить поиск в MAX." }
+                finally { running = false }
+            }
         }
-    }) { Text(results?.let { "Результаты MAX · " + it.size + " (до 50)" } ?: "Искать на сервере MAX") }
+    }) { Text(currentSearchResults?.let { "Результаты MAX · " + it.size + " (до 50)" } ?: "Искать на сервере MAX") }
     BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
         val design = client.designPreview?.takeIf { it.scene == OfflineDesignScene.MEDIA || it.scene == OfflineDesignScene.SECURITY }
-        val visibleRows = (results ?: rows.filter { it.text.contains(query,true) }).filter { client.canShowMessage(room.id,it) }
+        val visibleRows = currentSearchResults ?: client.visibleMessages(room.id,rows.filter { it.text.contains(query,true) })
         val maxBubbleWidth = minOf(maxWidth * 0.84f, 320.dp)
         val selectionBubbleWidth = minOf(maxBubbleWidth,(maxWidth-48.dp).coerceAtLeast(0.dp))
         if (visibleRows.isEmpty() && design == null) {
@@ -740,15 +761,18 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
     var deviceOnly by remember { mutableStateOf(true) }
     var reaction by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    LaunchedEffect(key) { local = runCatching { client.localText(key) }.getOrNull() }
+    LaunchedEffect(key,item.displayScope) {
+        local=if (client.canInteractMessage(chat,item)) runCatching { client.localText(key) }.getOrNull()
+            .takeIf { client.canInteractMessage(chat,item) } else null
+    }
     fun perform(block:suspend ()->Unit) {
-        if (busy || selectingDelete || !client.canShowMessage(chat,item)) return
+        if (busy || selectingDelete || !client.canInteractMessage(chat,item)) return
         menu = false
         busy = true
         scope.launch {
-            try { block() }
+            try { if (client.canInteractMessage(chat,item)) block() }
             catch (e:kotlinx.coroutines.CancellationException) { throw e }
-            catch (_:Exception) { client.issue = "Не удалось применить действие." }
+            catch (_:Exception) { if (client.canInteractMessage(chat,item)) client.issue = "Не удалось применить действие." }
             finally { busy = false }
         }
     }
@@ -769,7 +793,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
         Column(Modifier.widthIn(max=maxBubbleWidth).clip(corners).background(fill)
             .then(if (outlined) Modifier.border(1.dp,ProMaxPalette.oledMessageOutline,corners) else Modifier)
             .combinedClickable(enabled=!busy && (!selectingDelete || selectableDelete),
-                onLongClick={ if (selectingDelete) onSelect() else if (client.canShowMessage(chat,item)) menu=true },
+                onLongClick={ if (selectingDelete) onSelect() else if (client.canInteractMessage(chat,item)) menu=true },
                 onClick={ if (selectingDelete) onSelect() })
             .padding(horizontal=12.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
             if (!own && showSender) client.names[item.sender]?.let {
@@ -807,7 +831,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
             }
         }
 
-        DropdownMenu(expanded=menu && !selectingDelete && client.canShowMessage(chat,item),onDismissRequest={menu=false}) {
+        DropdownMenu(expanded=menu && !selectingDelete && client.canInteractMessage(chat,item),onDismissRequest={menu=false}) {
             if (own && client.liveAccounts) DropdownMenuItem(
                 text={Text(if (selectableDelete) "Выбрать для удаления" else "Удаление недоступно для этой записи")},
                 enabled=selectableDelete,onClick={menu=false;onSelect()})
@@ -822,7 +846,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
                 if (own && item.editable && local == null) DropdownMenuItem(text={ Text("Изменить в MAX") },onClick={ menu=false; deviceOnly=false; draft=item.text; edit=true })
             }
             DropdownMenuItem(text={Text("Копировать")},onClick={
-                if (client.canShowMessage(chat,item)) context.getSystemService(android.content.ClipboardManager::class.java)
+                if (client.canInteractMessage(chat,item)) context.getSystemService(android.content.ClipboardManager::class.java)
                     .setPrimaryClip(android.content.ClipData.newPlainText("ProMax",local ?: item.text))
                 menu=false
             })

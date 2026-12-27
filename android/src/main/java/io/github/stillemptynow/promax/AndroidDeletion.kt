@@ -29,14 +29,8 @@ internal object AndroidDeletionWire {
             .put("forMe",!forEveryone).put("itemType","REGULAR")
     }
 
-    private fun chatMatches(fields: JSONObject, chat: Long): Boolean {
-        if (fields.has("chatId") && deletionChatId(fields.opt("chatId")) != chat) return false
-        if (fields.has("chat")) {
-            val nested = fields.optJSONObject("chat") ?: return false
-            if (deletionChatId(nested.opt("id")) != chat || !nested.isNull("error")) return false
-        }
-        return fields.isNull("error")
-    }
+    private fun regular(fields:JSONObject,chat:Long):Boolean =
+        regularMessageEnvelope(fields,chat)
 
     private fun ids(fields: JSONObject, cap: Int): Set<Long>? {
         val list = fields.optJSONArray("messageIds") ?: return null
@@ -53,22 +47,30 @@ internal object AndroidDeletionWire {
     // errored ACK lists confirm nothing; an explicit valid subset is partial.
     fun confirmed(fields: JSONObject, chat: Long, requested: Set<Long>): Set<Long>? {
         if (chat == 0L || requested.isEmpty() || requested.size > MAX_DELETE_BATCH ||
-            requested.any { it <= 0L } || !chatMatches(fields,chat)) return null
+            requested.any { it <= 0L } || !regular(fields,chat)) return null
         val confirmed = ids(fields, MAX_DELETE_BATCH) ?: return null
         return confirmed.takeIf { requested.containsAll(it) }
     }
 
     fun notification(fields: JSONObject): Pair<Long,Set<Long>>? {
         val chat = deletionChatId(fields.opt("chatId")) ?: deletionChatId(fields.optJSONObject("chat")?.opt("id")) ?: return null
-        if (!chatMatches(fields,chat)) return null
+        if (!regular(fields,chat)) return null
         val ids = ids(fields,4096)?.takeIf { it.isNotEmpty() } ?: return null
         return chat to ids
     }
 
     fun oversizedNotification(fields: JSONObject): Long? {
         val chat = deletionChatId(fields.opt("chatId")) ?: deletionChatId(fields.optJSONObject("chat")?.opt("id")) ?: return null
-        return chat.takeIf { chatMatches(fields,chat) && (fields.optJSONArray("messageIds")?.length() ?: 0) > 4096 }
+        if (!regular(fields,chat)) return null
+        // Oversized is not a wildcard: every ID must still be canonical and
+        // unique before we quarantine the one known affected chat.
+        val valid=ids(fields,400000) ?: return null
+        return chat.takeIf { valid.size>4096 }
     }
+
+    fun removalWrapperMatches(wrapper:JSONObject,chat:Long,rowID:Long):Boolean =
+        regular(wrapper,chat) && (!wrapper.has("status") || wrapper.opt("status")=="REMOVED") &&
+            (!wrapper.has("messageId") || deletionMessageId(wrapper.opt("messageId"))==rowID)
 
     // Some server deletion events are NOTIF_MESSAGE with status REMOVED
     // rather than op142 and omit a message timestamp/body.
@@ -78,10 +80,11 @@ internal object AndroidDeletionWire {
         // may install a tombstone; a normal correlated op66 ACK is separate.
         if (source == RemovalSource.SEND_RESPONSE) return null
         val chat = deletionChatId(event.opt("chatId")) ?: return null
-        if (!chatMatches(event,chat)) return null
+        if (!regular(event,chat)) return null
         val message = event.optJSONObject("message") ?: return null
-        if (!chatMatches(message,chat) || message.opt("status") != "REMOVED") return null
+        if (!regular(message,chat) || message.opt("status") != "REMOVED") return null
         val id = deletionMessageId(message.opt("id")) ?: return null
+        if (!removalWrapperMatches(event,chat,id) || !removalWrapperMatches(message,chat,id)) return null
         return chat to setOf(id)
     }
 
@@ -137,13 +140,14 @@ internal class AndroidDeletionLedger(maxEntries: Int = 8192) {
     private val removed = linkedSetOf<DeleteKey>()
     private val affectedChats = mutableSetOf<Long>()
     private val uncertain = mutableSetOf<DeleteKey>()
-    private var blocked = false
+    private val quarantined = mutableSetOf<Long>()
     private var pending: Ticket? = null
 
     class Ticket internal constructor(val scope: DeleteScope,val requested: Set<Long>,val nonce: Long)
     private var nonce = 0L
 
-    val requiresResync get() = blocked
+    val requiresResync get() = quarantined.isNotEmpty()
+    fun isQuarantined(scope:DeleteScope):Boolean = accepts(scope) && scope.chat in quarantined
     fun bind(account: Long, generation: Int) {
         disconnect()
         if (owner != account || account <= 0L) forget()
@@ -159,14 +163,14 @@ internal class AndroidDeletionLedger(maxEntries: Int = 8192) {
 
     fun forget() {
         owner = 0L; connection = null; pending = null
-        removed.clear(); affectedChats.clear(); uncertain.clear(); blocked = false
+        removed.clear(); affectedChats.clear(); uncertain.clear(); quarantined.clear()
     }
 
     private fun accepts(scope: DeleteScope) =
         owner > 0L && owner == scope.owner && connection == scope.generation && scope.chat != 0L
 
     fun visible(scope: DeleteScope,id: Long?): Boolean {
-        if (!accepts(scope) || blocked) return false
+        if (!accepts(scope) || scope.chat in quarantined) return false
         return if (id == null) scope.chat !in affectedChats else DeleteKey(scope.chat,id) !in removed
     }
 
@@ -181,14 +185,18 @@ internal class AndroidDeletionLedger(maxEntries: Int = 8192) {
 
     fun observe(scope: DeleteScope, ids: Set<Long>): Boolean {
         if (!accepts(scope) || ids.isEmpty() || ids.any { it <= 0L }) return false
-        for (id in ids) {
-            val key = DeleteKey(scope.chat,id)
-            uncertain.remove(key)
-            if (key in removed) continue
-            if (removed.size >= capacity) { blocked = true; break }
-            removed.add(key)
-            affectedChats.add(scope.chat)
+        if (scope.chat in quarantined) return true
+        val keys=ids.map { DeleteKey(scope.chat,it) }.toSet()
+        val delta=keys-removed
+        // Never evict or partially install an oversized batch. Hide only
+        // its affected chat; unrelated verified conversations stay visible.
+        if (delta.size>capacity-removed.size) {
+            quarantined.add(scope.chat)
+            return true
         }
+        uncertain.removeAll(keys)
+        removed.addAll(delta)
+        affectedChats.add(scope.chat)
         return true
     }
 
@@ -209,16 +217,13 @@ internal class AndroidDeletionLedger(maxEntries: Int = 8192) {
 
     fun requireResync(scope: DeleteScope): Boolean {
         if (!accepts(scope)) return false
-        blocked = true
+        quarantined.add(scope.chat)
         return true
     }
 
     private fun markUncertain(scope: DeleteScope, ids: Set<Long>) {
-        for (id in ids) {
-            val key = DeleteKey(scope.chat,id)
-            if (key in removed || key in uncertain) continue
-            if (uncertain.size >= capacity) { blocked = true; break }
-            uncertain.add(key)
-        }
+        val delta=ids.map { DeleteKey(scope.chat,it) }.toSet()-removed-uncertain
+        if (delta.size>capacity-uncertain.size) quarantined.add(scope.chat)
+        else uncertain.addAll(delta)
     }
 }

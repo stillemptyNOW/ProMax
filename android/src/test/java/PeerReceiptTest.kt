@@ -169,4 +169,21 @@ class PeerReceiptTest {
         assertNull(scope.confirmed(msg, envelope.put("chatId", 99), -2))
         assertNull(scope.confirmed(msg, envelope.put("chatId", -42).put("error", true), -2))
     }
+    @Test fun explicitInvalidWrapperAndRowCannotBeAuthoritative() {
+        val incoming=row().put("sender",8)
+        assertEquals(scope,scope.serverRow(incoming,JSONObject()))
+        for (bad in listOf(JSONObject().put("chat",JSONObject().put("id",-43)),
+            JSONObject().put("itemType","DELAYED"),JSONObject().put("error",false),
+            JSONObject().put("delayedAttributes",JSONObject()))) assertNull(scope.serverRow(incoming,bad))
+        for (bad in listOf("REMOVED","FAILED",true,JSONObject.NULL)) {
+            assertNull(scope.serverRow(row().put("sender",8).put("status",bad),JSONObject()))
+            assertNull(scope.serverRow(incoming,JSONObject().put("status",bad)))
+        }
+        assertEquals(scope,scope.serverRow(incoming,JSONObject().put("status","SENT").put("messageId",51)))
+        for (bad in listOf(52,"051",true,JSONObject.NULL))
+            assertNull(scope.serverRow(incoming,JSONObject().put("messageId",bad)))
+        val old=snapshot()!!
+        assertSame(old,old.advance(scope,frame(event().put("delayedAttributes",JSONObject()))))
+    }
+
 }
