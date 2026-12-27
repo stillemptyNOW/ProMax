@@ -83,12 +83,6 @@ struct Access: View {
                     Image(systemName:"chevron.right").font(.caption)
                 }.font(.subheadline).padding(.horizontal,16).frame(minHeight:50).chatGlass()
             }.buttonStyle(.plain).accessibilityIdentifier("login-device")
-            Toggle(isOn:$session.directLogin) {
-                Text("Прямое TLS-подключение").font(.subheadline)
-                Text("Тестовый транспорт. Профиль входа остаётся WEB.").font(.caption).foregroundStyle(.secondary)
-            }
-            .padding(.horizontal,16).padding(.vertical,10).chatGlass()
-            .accessibilityIdentifier("login-direct-tls")
         } else {
             HStack {
                 Image(systemName:registering ? "person" : "lock").foregroundStyle(.secondary)
@@ -146,10 +140,24 @@ struct Access: View {
                         Text(phone ? "Получить код" : registering ? "Создать аккаунт" : "Продолжить").font(.headline).frame(maxWidth:.infinity,minHeight:28)
                     }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
                         .disabled(phone ? country.number(digits) == nil : registering ? !validName : input.isEmpty)
+                    if code {
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            if let left = session.secondsUntilCodeResend {
+                                Button(left == 0 ? "Отправить код повторно" : "Повторить запрос через \(left) с") {
+                                    Task { await session.resendLoginCode() }
+                                }
+                                .disabled(left != 0 || session.busy)
+                                .accessibilityIdentifier("login-code-resend")
+                            }
+                        }
+                    }
                     Text("MAX видит IP и идентификатор установки. Точная версия iOS и местный часовой пояс не отправляются. Сессия WEB хранится в Связке ключей.")
                         .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
-                if !phone {
+                if code || registering || session.stage == .password {
+                    Button("Вернуться к номеру") { input = ""; session.cancelLoginChallenge() }
+                        .accessibilityIdentifier("login-change-phone")
+                } else if !phone {
                     Button("Начать заново") { confirmReset = true }
                         .confirmLocalSessionRemoval($confirmReset) { input = ""; session.clear() }
                 }

@@ -171,11 +171,28 @@ enum SessionKey {
     @Published var loading = Set<Int>()
     private(set) var account = 0
     private var challenge = ""
+    // A single user-initiated retry belongs to this in-memory, current connection.
+    // The local minimum mirrors the legacy UI; it is not a promise from MAX.
+    private var codeRetry: (phone: String, readyAt: ContinuousClock.Instant)?
+    private var codeClock: ContinuousClock.Instant {
+        #if DEBUG
+        if fixture != nil, let fixtureCodeClock { return fixtureCodeClock() }
+        #endif
+        return ContinuousClock().now
+    }
+    var secondsUntilCodeResend: Int? {
+        guard stage == .code, account == 0, !challenge.isEmpty, let codeRetry else { return nil }
+        let now = codeClock
+        guard now < codeRetry.readyAt else { return 0 }
+        let left = now.duration(to: codeRetry.readyAt).components
+        return Int(left.seconds) + (left.attoseconds > 0 ? 1 : 0)
+    }
     @Published private(set) var loginCountries = [LoginCountry]()
     private var countryListSupplied = false
     private var phoneLoginFailure: LoginCodeFailure?
     #if DEBUG
     var handshakeFixture: (() throws -> Fields)?
+    var fixtureCodeClock: (() -> ContinuousClock.Instant)?
     #endif
     private let provisionalLogin = ProvisionalLogin()
     @Published private(set) var removalFailure: LocalSessionRemoval.Failure?
@@ -190,7 +207,6 @@ enum SessionKey {
         #endif
         return localLogin
     }
-    @Published var directLogin = UserDefaults.standard.bool(forKey:"max.directTLS")
     private var socket: MaxTransport?
     private var sequence = 0
     private struct Pending {
@@ -271,6 +287,7 @@ enum SessionKey {
     deinit { network.invalidateAndCancel() }
 
     private func close() {
+        codeRetry = nil
         challenge = ""
         activity?.cancel()
         retry?.cancel()
@@ -453,18 +470,14 @@ enum SessionKey {
         if fixture != nil { try acceptHandshake(handshakeFixture?() ?? [:]); return }
         #endif
         sequence = 0
-        let task = MaxTransport(network: network, direct: directLogin)
+        let task = MaxTransport(network: network)
         socket = task
         activity = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for:.seconds(25)) } catch { return }
                 guard let self, self.socket === task else { break }
                 guard UIApplication.shared.applicationState == .active else { continue }
-                if task.direct {
-                    guard self.sequence < 65535 else { self.lost(); return }
-                    self.sequence += 1
-                }
-                do { try await task.ping(sequence:self.sequence) }
+                do { try await task.ping() }
                 catch { if self.socket === task { self.lost() }; return }
             }
         }
@@ -500,12 +513,57 @@ enum SessionKey {
         try acceptHandshake(hello)
     }
 
+    // A pre-login challenge is not an authenticated account. Abandoning it
+    // must not delete Keychain credentials, notifications or offline content.
+    func cancelLoginChallenge() {
+        guard !busy, account == 0, removalFailure == nil,
+              stage == .code || stage == .password || stage == .registration else { return }
+        close()
+        issue = nil
+        stage = .initial
+    }
+
+    /// The former ProMax client sends opcode 17 with type RESEND, not
+    /// CHECK_CODE, and includes the same normalized phone and language.
+    /// No timer, reconnect, task, or view appearance may invoke this action.
+    func resendLoginCode() async {
+        guard !busy, removalFailure == nil, secondsUntilCodeResend == 0,
+              let retry = codeRetry else { return }
+        let epoch = logoutEpoch, connection = generation
+        codeRetry = nil // consume before suspension; never automatically replay
+        issue = nil
+        busy = true
+        defer { busy = false }
+        do {
+            let result = try await request(17, ["phone":retry.phone,"type":"RESEND","language":"ru"],
+                beforeTransmit: { self.logoutEpoch == epoch && self.generation == connection &&
+                                  self.stage == .code && self.account == 0 && !Task.isCancelled })
+            guard epoch == logoutEpoch, connection == generation else { return }
+            guard Self.authReplySucceeded(result) else { throw LoginCodeFailure.refusal(result) }
+            guard let token = result["token"] as? String,
+                  !token.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { throw WireError.malformed }
+            challenge = token
+            issue = "MAX принял повторный запрос. Проверьте сообщения MAX и SMS."
+        } catch {
+            guard epoch == logoutEpoch, connection == generation else { return }
+            if let refusal = error as? LoginCodeFailure {
+                issue = refusal.rawValue
+            } else {
+                // A missing/invalid ACK does not prove which challenge is active.
+                close()
+                stage = .initial
+                issue = "Повторный запрос не подтверждён. Проверьте сообщения MAX и SMS перед новой попыткой."
+            }
+        }
+    }
+
     func authenticate(_ value: String = "", country: LoginCountry? = nil, confirmRegistration: Bool = false) async {
         guard !busy, removalFailure == nil || removalFailure == .unavailable else { return }
         let epoch = logoutEpoch
         guard !confirmRegistration || stage == .registration else { return }
         let initialStage = stage
         var checkingSavedSession = false
+        var readingSavedSession = false
         var requestingCode = false
         busy = true
         defer { busy = false }
@@ -526,7 +584,9 @@ enum SessionKey {
                     try await login(pending)
                     return
                 }
+                readingSavedSession = true
                 let saved = try credentials?.candidate()
+                readingSavedSession = false
                 removalFailure = nil
                 if saved == nil && value.isEmpty {
                     // A ready refresh without a persisted credential must
@@ -556,16 +616,20 @@ enum SessionKey {
                         return
                     }
                 }
-                requestingCode = true
                 let phone = value.filter { $0.isASCII && $0.isNumber }
                 guard (7...15).contains(phone.count) else { issue = "Проверьте номер с кодом страны."; return }
                 let connection = generation
-                let result = try await request(17,["phone":"+" + phone,"type":"START_AUTH","language":"ru"])
+                let result = try await request(17,["phone":"+" + phone,"type":"START_AUTH","language":"ru"], beforeTransmit:{
+                    guard self.logoutEpoch == epoch, self.generation == connection, !Task.isCancelled else { return false }
+                    requestingCode = true
+                    return true
+                })
                 guard epoch == logoutEpoch else { return }
                 guard connection == generation else { throw WireError.disconnected }
                 guard Self.authReplySucceeded(result) else { throw LoginCodeFailure.refusal(result) }
                 guard let token = result["token"] as? String, !token.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { throw WireError.malformed }
                 challenge = token
+                codeRetry = ("+" + phone, codeClock.advanced(by:.seconds(30)))
                 stage = .code
             case .registration:
                 let name = value.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -593,6 +657,7 @@ enum SessionKey {
                 let attrs = response["tokenAttrs"] as? Fields
                 if let track = (response["passwordChallenge"] as? Fields)?["trackId"] as? String {
                     guard stage == .code, !track.isEmpty, attrs?["LOGIN"] == nil, attrs?["REGISTER"] == nil else { throw WireError.malformed }
+                    codeRetry = nil
                     challenge = track
                     stage = .password
                     return
@@ -602,12 +667,14 @@ enum SessionKey {
                 if let registration = attrs["REGISTER"] {
                     guard stage == .code, attrs["LOGIN"] == nil, let data = registration as? Fields,
                           let token = data["token"] as? String, !token.isEmpty else { throw WireError.malformed }
+                    codeRetry = nil
                     challenge = token
                     stage = .registration
                     return
                 }
                 guard let loginData = attrs["LOGIN"] as? Fields,
                       let token = loginData["token"] as? String, !token.isEmpty else { throw WireError.malformed }
+                codeRetry = nil
                 challenge = ""
                 provisionalLogin.begin(token)
                 try await login(token)
@@ -649,7 +716,9 @@ enum SessionKey {
                 } else if requestingCode {
                     issue = "Нет подтверждения от MAX. Код мог быть отправлен. Проверьте сообщения MAX и SMS перед повторной попыткой."
                 } else {
-                    issue = "Не удалось открыть сессию MAX. Проверьте сеть и доступ к Связке ключей."
+                    issue = readingSavedSession
+                        ? "Не удалось прочитать сессию из Связки ключей. Разблокируйте iPhone и повторите. Запрос кода не отправлен."
+                        : "Не удалось установить соединение или завершить начальную проверку MAX. Запрос кода не отправлен."
                 }
                 return
             }
@@ -694,7 +763,7 @@ enum SessionKey {
     // The receive loop already matched socket and sequence.
     static func codeRefusal(_ frame: MaxFrame, pendingOpcode: Int, admitted: Bool) -> LoginCodeFailure? {
         guard admitted, pendingOpcode == 17, frame.opcode == 17,
-              frame.cmd == 3 || (frame.cmd == 1 && !authReplySucceeded(frame.fields)) else { return nil }
+              frame.cmd == 2 || frame.cmd == 3 || (frame.cmd == 1 && !authReplySucceeded(frame.fields)) else { return nil }
         return .refusal(frame.fields)
     }
 
@@ -710,7 +779,6 @@ enum SessionKey {
               let own = strictInteger(me["id"]), own > 0 else { throw WireError.malformed }
         if let expectedOwner, expectedOwner != own { throw WireError.rejected }
         try credentials?.saveVerified((response["token"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? token)
-        if let socket { UserDefaults.standard.set(socket.direct,forKey:"max.directTLS") }
         provisionalLogin.clear()
         if account != own {
             callInbox = MaxCallInbox()
