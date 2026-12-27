@@ -12,7 +12,7 @@ enum NativeSettingsSearch {
 }
 
 private enum SettingsItem: CaseIterable, Hashable {
-    case profile, deviceProfile, confirmations, notifications, chats, appearance, archive, studio, transfer, updates, website
+    case profile, deviceProfile, confirmations, notifications, chats, appearance, archive, studio, toolbox, transfer, updates, website
 
     var title: String {
         switch self {
@@ -24,6 +24,7 @@ private enum SettingsItem: CaseIterable, Hashable {
         case .appearance: "Оформление"
         case .archive: "Архив историй"
         case .studio: "Голосовая студия"
+        case .toolbox: "Плагины"
         case .transfer: "Настройки по ссылке"
         case .updates: "Обновления"
         case .website: "Сайт ProMax"
@@ -39,6 +40,7 @@ private enum SettingsItem: CaseIterable, Hashable {
         case .appearance: "Тема, OLED Black, иконка, панель вкладок"
         case .archive: "Локальные фотоистории"
         case .studio: "ElevenLabs"
+        case .toolbox: "Встроенные инструменты текста"
         case .transfer: "Экспорт и импорт"
         case .updates: "Версия приложения"
         case .website: "Информация о проекте"
@@ -54,6 +56,7 @@ private enum SettingsItem: CaseIterable, Hashable {
         case .appearance: "светлая тёмная темная системная клавиатура иконка приложения"
         case .archive: "альбом фото истории"
         case .studio: "голос аудио звук"
+        case .toolbox: "команды плагины ProMax Tools раскладка чек-лист"
         case .transfer: "перенос данных настройки ссылка"
         case .updates: "сертификат"
         case .website: "проект"
@@ -69,6 +72,7 @@ private enum SettingsItem: CaseIterable, Hashable {
         case .appearance: "paintbrush.fill"
         case .archive: "clock.arrow.circlepath"
         case .studio: "waveform"
+        case .toolbox: "puzzlepiece.extension"
         case .transfer: "link"
         case .updates: "arrow.down.circle.fill"
         case .website: "globe"
@@ -84,6 +88,7 @@ private enum SettingsItem: CaseIterable, Hashable {
         case .appearance: .indigo
         case .archive: Color(red:0.20,green:0.41,blue:0.56)
         case .studio: Color(red:0.39,green:0.29,blue:0.60)
+        case .toolbox: .indigo
         case .transfer: Color(red:0.22,green:0.39,blue:0.53)
         case .updates: Color(red:0.16,green:0.42,blue:0.31)
         case .website: .gray
@@ -520,7 +525,7 @@ struct NativeSettingsHome: View {
         case .proMax:
             ScrollView {
                 VStack(spacing:14) {
-                    card([.appearance,.studio,.transfer])
+                    card([.appearance,.studio,.toolbox,.transfer])
                     card([.updates,.website])
                     Text("ProMax не собирает телеметрию. У MAX и ElevenLabs свои правила обработки данных.")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -547,6 +552,7 @@ struct NativeSettingsHome: View {
             case .appearance: NativeAppearanceSettings()
             case .archive: StoryArchive()
             case .studio: VoiceStudio()
+            case .toolbox: NativeProMaxToolsSettings()
             case .transfer: NativeSettingsTransferView()
             case .updates: UpdateScreen()
             case .website:

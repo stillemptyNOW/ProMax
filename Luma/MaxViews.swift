@@ -500,6 +500,21 @@ struct MaxConversation: View {
         // The scroll surface can underlap the real material header. Do not
         // paint an opaque OLED navigation-bar slab behind its three controls.
         .toolbarBackground(appearance == .oled ? .hidden : .automatic,for:.navigationBar)
+        .sheet(item:$toolboxReview) { item in
+            if item.isCurrent(room:draftRoom,ledger:session.draftLedger,enabled:toolboxEnabled,active:toolboxActive) {
+                NativeProMaxToolsPreview(output:item.output) {
+                    if case .text(let value) = item.output,
+                       toolboxReview?.id == item.id, item.isCurrent(room:draftRoom,ledger:session.draftLedger,enabled:toolboxEnabled,active:toolboxActive) {
+                        session.editDraft(value,in:item.room)
+                    }
+                    toolboxReview = nil
+                }
+            } else {
+                ContentUnavailableView("Черновик недоступен",systemImage:"lock")
+            }
+        }
+        .onChange(of:toolboxActive) { _,active in if !active { toolboxReview = nil } }
+        .onChange(of:toolboxEnabled) { _,enabled in if !enabled { toolboxReview = nil } }
         .sheet(isPresented:$delayedList) { DelayedList(chat:chat.id).proMaxPresentation() }
         .sheet(item:$quickRepliesRoute) { route in
             NativeQuickRepliesView(route: route, store: quickReplyStore,
@@ -511,6 +526,7 @@ struct MaxConversation: View {
         }
         .onAppear { visible = true; refreshDraft() }
         .onChange(of:text) { _,value in
+            if let review = toolboxReview, review.source != value { toolboxReview = nil }
             if !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { recording.cancel() }
         }
         .onDisappear { visible = false; quickRepliesRoute = nil; recording.cancel(); cancelRemoteSearch() }
@@ -688,6 +704,14 @@ struct MaxConversation: View {
             .overlay(Circle().strokeBorder(composerBorder,lineWidth:filled ? 0 : 0.8))
             .contentShape(Circle())
     }
+    @AppStorage(NativeProMaxTools.enabledKey) private var toolboxEnabled = false
+    @State private var toolboxReview: NativeProMaxTools.Review?
+    private var toolboxActive: Bool {
+        visible && scenePhase == .active && !recording.busy && session.stage == .ready
+            && session.callInbox.current == nil && session.account > 0 && draftRoom?.account == session.account
+            && draftRoom?.chat == chat.id
+    }
+
     private var composer: some View {
         let hasText = !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
         return HStack(alignment:.bottom,spacing:8) {
@@ -711,7 +735,15 @@ struct MaxConversation: View {
                 }.disabled(!canCompose || recording.busy).accessibilityLabel("Добавить эмодзи")
             }.frame(minHeight:46).background(composerFill,in:RoundedRectangle(cornerRadius:23))
                 .overlay(RoundedRectangle(cornerRadius:23).strokeBorder(composerBorder,lineWidth:0.8))
-            if hasText {
+            if toolboxEnabled && NativeProMaxTools.command(in:text) != nil {
+                Button {
+                    toolboxReview = .open(draft:text,room:draftRoom,ledger:session.draftLedger,
+                                          enabled:toolboxEnabled,active:toolboxActive)
+                } label: { composerIcon("wand.and.stars",filled:true) }
+                .disabled(!toolboxActive || draftStatus != .editing)
+                .accessibilityLabel("Предпросмотр команды ProMax Tools")
+                .accessibilityIdentifier("toolbox-preview")
+            } else if hasText {
                 Button {
                     if sendUnconfirmed || planning || (protect && rows.isEmpty) {
                         retryConfirmation = draftRoom.flatMap { session.draftLedger.unresolved($0) }
@@ -794,6 +826,7 @@ struct MaxConversation: View {
     }
 
     private func submit(retrying previous: NativeDraftSendLedger.Attempt? = nil) {
+        guard !(toolboxEnabled && NativeProMaxTools.command(in:text) != nil) else { return }
         guard let draftRoom, let submission = session.claimDraft(draftRoom,explicitlyRetrying:previous) else { return }
         // The text/options and the unique claim are captured *before* creating
         // a Task. The session, not this view, settles and persists the result.
