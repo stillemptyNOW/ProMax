@@ -55,6 +55,27 @@ enum ContactHeroMotion {
         return clamp(base + distance/150) >= 0.5
     }
 
+    enum ShortProfileTransition: Equatable { case unchanged, pin, restore }
+
+    // Some profiles genuinely have only a few MAX metadata rows. A scroll
+    // view cannot consume a full hero's travel on that content; let the
+    // user's vertical information-area swipe fold the actual hero instead
+    // of manufacturing scrollable empty space. Large profiles scroll normally.
+    static func shortProfileTransition(pinned:Bool,dragX:CGFloat,dragY:CGFloat,
+                                       viewportHeight:CGFloat,heroHeight:CGFloat,
+                                       contentHeight:CGFloat,offset:CGFloat) -> ShortProfileTransition {
+        guard [dragX,dragY,viewportHeight,heroHeight,contentHeight,offset].allSatisfy(\.isFinite),
+              viewportHeight > 0, contentHeight > 0,
+              abs(dragY) >= 64, abs(dragY) > abs(dragX)*1.5 else { return .unchanged }
+        if pinned {
+            return dragY > 0 && offset >= -3 ? .restore : .unchanged
+        }
+        guard heroHeight > 0, dragY < 0 else { return .unchanged }
+        let naturalTravel = max(0,heroHeight+contentHeight+1-viewportHeight)
+        let titleTravel = 52+0.85*max(64,heroHeight-116)
+        return naturalTravel+2 < titleTravel ? .pin : .unchanged
+    }
+
     static func titleVisibility(offset:CGFloat,headerHeight:CGFloat,instant:Bool) -> CGFloat {
         let visibility = clamp((-offset-52) / max(64,headerHeight-116))
         return instant ? (visibility >= 0.85 ? 1 : 0) : visibility
@@ -74,6 +95,10 @@ private struct ContactHeroScrollOffsetKey: PreferenceKey {
     static func reduce(value:inout CGFloat,nextValue:() -> CGFloat) { value = nextValue() }
 }
 private struct ContactHeroHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value:inout CGFloat,nextValue:() -> CGFloat) { value = max(value,nextValue()) }
+}
+private struct ContactProfileContentHeightKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value:inout CGFloat,nextValue:() -> CGFloat) { value = max(value,nextValue()) }
 }
@@ -167,6 +192,8 @@ struct MaxContactProfile: View {
     @State private var scrollOffset: CGFloat = 0
     @State private var heroHeight: CGFloat = 0
     @State private var detailsHeight: CGFloat = 124
+    @State private var profileContentHeight: CGFloat = 0
+    @State private var shortHeroPinned = false
     @GestureState(resetTransaction: Transaction(animation: .spring(response:0.36,dampingFraction:0.88)))
     private var coverDrag: CGFloat = 0
     private let profileCoordinateSpace = "promax-contact-profile-scroll"
@@ -189,9 +216,12 @@ struct MaxContactProfile: View {
     private var initials: String { ContactDisplayInitials.make(name ?? "") }
 
     private var instantHero: Bool { reduceMotion || dynamicTypeSize.isAccessibilitySize }
-    private var expansion: CGFloat { ContactHeroMotion.expansion(expanded:coverExpanded,drag:coverDrag,pull:max(0,scrollOffset),instant:instantHero) }
+    private var expansion: CGFloat {
+        shortHeroPinned ? 0 : ContactHeroMotion.expansion(expanded:coverExpanded,drag:coverDrag,pull:max(0,scrollOffset),instant:instantHero)
+    }
     private var titleVisibility: CGFloat {
-        hasProfile ? ContactHeroMotion.titleVisibility(offset:scrollOffset,headerHeight:heroHeight,instant:instantHero) : 1
+        if shortHeroPinned || !hasProfile { return 1 }
+        return ContactHeroMotion.titleVisibility(offset:scrollOffset,headerHeight:heroHeight,instant:instantHero)
     }
     private var demoContact: Bool {
         #if DEBUG && targetEnvironment(simulator)
@@ -219,7 +249,7 @@ struct MaxContactProfile: View {
     private func profilePage(proxy:ScrollViewProxy) -> some View {
         GeometryReader { viewport in
             ScrollView {
-                VStack(spacing:8) {
+                VStack(spacing:0) {
                     // A one-point sentinel measures native overscroll and
                     // provides a stable ScrollViewReader destination.
                     Color.clear.frame(height:1)
@@ -230,34 +260,49 @@ struct MaxContactProfile: View {
                             }
                         }
                         .id(profileTopID)
-                    if hasProfile {
+                    if hasProfile && !shortHeroPinned {
                         profileHero(width:viewport.size.width)
+                            // No blank top seam when the artwork reaches the
+                            // full-width upper cover. Compact mode keeps air.
+                            .padding(.top,8*(1-expansion))
+                            .padding(.bottom,8)
                             .background {
                                 GeometryReader { geometry in
                                     Color.clear.preference(key:ContactHeroHeightKey.self,value:geometry.size.height)
                                 }
                             }
-                        VStack(alignment:.leading,spacing:8) {
-                            Text("Информация MAX").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                                .padding(.horizontal,4)
-                            MaxContactMetadataRows(id:id,registeredAt:found?.registeredAt)
-                                .padding(12).proMaxCard(radius:12)
-                            #if DEBUG && targetEnvironment(simulator)
-                            if demoContact {
-                                RichDemoContactDetails().padding(12).proMaxCard(radius:12)
-                            }
-                            #endif
-                        }
-                        .padding(.horizontal,14)
                     }
-                    if loading { ProgressView("Получение данных MAX…").padding() }
-                    else if failed { Text("Не удалось получить данные MAX.").foregroundStyle(.secondary).padding() }
-                    else if !hasProfile { ContentUnavailableView("Пользователь не найден",systemImage:"person.crop.circle.badge.questionmark").padding() }
+                    profileInformation
+                        // Measure natural data, not the touch/viewport frame.
+                        .fixedSize(horizontal:false,vertical:true)
+                        .background {
+                            GeometryReader { geometry in
+                                Color.clear.preference(key:ContactProfileContentHeightKey.self,value:geometry.size.height)
+                            }
+                        }
+                        // Fill only the remaining visible viewport. There is
+                        // no manufactured scroll travel below the real rows.
+                        .frame(maxWidth:.infinity,minHeight:max(0,viewport.size.height-1-(hasProfile && !shortHeroPinned ? heroHeight : 0)),alignment:.top)
+                        .contentShape(Rectangle())
+                        // This recognizer belongs to the information area,
+                        // not the artwork/toggle: native cover drag and child
+                        // actions keep their independent hit regions.
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance:16)
+                                .onEnded { value in
+                                    guard hasProfile else { return }
+                                    let transition=ContactHeroMotion.shortProfileTransition(
+                                        pinned:shortHeroPinned,dragX:value.translation.width,
+                                        dragY:value.translation.height,viewportHeight:viewport.size.height,
+                                        heroHeight:heroHeight,contentHeight:profileContentHeight,offset:scrollOffset)
+                                    switch transition {
+                                    case .pin: setShortHeroPinned(true,proxy:proxy)
+                                    case .restore: setShortHeroPinned(false,proxy:proxy)
+                                    case .unchanged: break
+                                    }
+                                }
+                        )
                 }
-                // Permit the real information card to reach the top even
-                // for a short profile. No artificial media grid or data rows.
-                .padding(.bottom,12)
-                .frame(maxWidth:.infinity,minHeight:viewport.size.height + (hasProfile ? max(0,heroHeight-64) : 0),alignment:.top)
             }
             .accessibilityIdentifier("profile-scroll")
             .defaultScrollAnchor(.top)
@@ -270,6 +315,9 @@ struct MaxContactProfile: View {
             .onPreferenceChange(ContactHeroHeightKey.self) { value in
                 if value > 0 && value.isFinite && abs(value-heroHeight) > 0.5 { heroHeight = value }
             }
+            .onPreferenceChange(ContactProfileContentHeightKey.self) { value in
+                if value > 0 && value.isFinite && abs(value-profileContentHeight) > 0.5 { profileContentHeight = value }
+            }
             .onPreferenceChange(ContactHeroDetailsHeightKey.self) { value in
                 if value > 0 && value.isFinite && abs(value-detailsHeight) > 0.5 { detailsHeight = value }
             }
@@ -279,7 +327,7 @@ struct MaxContactProfile: View {
         // their native safe bounds. At compact or pinned state it fades out.
         .background(alignment:.top) {
             if hasProfile {
-                Color.clear.frame(height:1)
+                Color.clear.frame(height:2)
                     .background {
                         coverTop.opacity(Double(expansion*(1-titleVisibility)))
                             .ignoresSafeArea(.container,edges:.top)
@@ -310,6 +358,7 @@ struct MaxContactProfile: View {
         }
         .task(id: "\(session.account):\(id)") {
             coverExpanded = false
+            shortHeroPinned = false
             found = nil
             loading = true
             failed = false
@@ -323,6 +372,39 @@ struct MaxContactProfile: View {
             }
         }
     }
+    private var profileInformation: some View {
+        VStack(spacing:8) {
+            if hasProfile {
+                VStack(alignment:.leading,spacing:8) {
+                    Text("Информация MAX").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                        .padding(.horizontal,4)
+                    MaxContactMetadataRows(id:id,registeredAt:found?.registeredAt)
+                        .padding(12).proMaxCard(radius:12)
+                    #if DEBUG && targetEnvironment(simulator)
+                    if demoContact {
+                        RichDemoContactDetails().padding(12).proMaxCard(radius:12)
+                    }
+                    #endif
+                }
+                .padding(.horizontal,14)
+            }
+            if loading { ProgressView("Получение данных MAX…").padding() }
+            else if failed { Text("Не удалось получить данные MAX.").foregroundStyle(.secondary).padding() }
+            else if !hasProfile { ContentUnavailableView("Пользователь не найден",systemImage:"person.crop.circle.badge.questionmark").padding() }
+        }
+        .padding(.bottom,12)
+    }
+
+    private func setShortHeroPinned(_ pinned:Bool,proxy:ScrollViewProxy) {
+        let update = {
+            coverExpanded = false
+            shortHeroPinned = pinned
+            proxy.scrollTo(profileTopID,anchor:.top)
+        }
+        if instantHero { update() }
+        else { withAnimation(.spring(response:0.36,dampingFraction:0.88)) { update() } }
+    }
+
     private var pinnedTitleActionable: Bool {
         hasProfile && ContactHeroMotion.titleActionable(visibility:titleVisibility)
     }
@@ -331,15 +413,7 @@ struct MaxContactProfile: View {
         ZStack {
             if hasProfile {
                 Button {
-                    if instantHero {
-                        coverExpanded = false
-                        proxy.scrollTo(profileTopID,anchor:.top)
-                    } else {
-                        withAnimation(.spring(response:0.36,dampingFraction:0.88)) {
-                            coverExpanded = false
-                            proxy.scrollTo(profileTopID,anchor:.top)
-                        }
-                    }
+                    setShortHeroPinned(false,proxy:proxy)
                 } label: {
                     Text(name ?? "Профиль MAX")
                         .font(.subheadline.weight(.semibold)).lineLimit(1)

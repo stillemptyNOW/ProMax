@@ -30,6 +30,33 @@ final class ContactHeroMotionTests: XCTestCase {
         XCTAssertTrue(ContactHeroMotion.titleActionable(visibility:ContactHeroMotion.titleVisibility(offset:-500,headerHeight:250,instant:true)))
     }
 
+    func testShortProfilePinRequiresRealVerticalSwipeAndInsufficientNativeTravel() {
+        // Typical short profile: a 230pt hero and 190pt of real data in
+        // a 750pt viewport. No fabricated extra rows or scroll content.
+        func transition(x:CGFloat = 0,y:CGFloat = -120,viewport:CGFloat = 750,
+                        hero:CGFloat = 230,content:CGFloat = 190,
+                        pinned:Bool = false,offset:CGFloat = 0) -> ContactHeroMotion.ShortProfileTransition {
+            ContactHeroMotion.shortProfileTransition(pinned:pinned,dragX:x,dragY:y,
+                viewportHeight:viewport,heroHeight:hero,contentHeight:content,offset:offset)
+        }
+        XCTAssertEqual(transition(),.pin)
+        XCTAssertEqual(transition(viewport:420,content:210),.pin,
+                       "Slightly scrollable profiles still cannot reach the actual pinned-title threshold")
+        XCTAssertEqual(transition(viewport:420,content:500),.unchanged,
+                       "Long/dynamic-type content must keep native scrolling")
+        XCTAssertEqual(transition(x:100,y:-120),.unchanged)
+        XCTAssertEqual(transition(y:-30),.unchanged)
+        XCTAssertEqual(transition(y:120),.unchanged)
+        XCTAssertEqual(transition(viewport:0),.unchanged)
+        XCTAssertEqual(transition(content:0),.unchanged)
+        XCTAssertEqual(transition(hero:0),.unchanged)
+        XCTAssertEqual(transition(y:.nan),.unchanged)
+        XCTAssertEqual(transition(y:120,pinned:true,offset:0),.restore)
+        XCTAssertEqual(transition(y:120,pinned:true,offset:-30),.unchanged,
+                       "Restore only at the top; do not jump over scrolled data")
+        XCTAssertEqual(transition(y:-120,pinned:true),.unchanged)
+    }
+
     func testReduceMotionUsesDiscreteStatesAndTitleClamps() {
         XCTAssertEqual(ContactHeroMotion.expansion(expanded:false,drag:150,pull:120,instant:true),0)
         XCTAssertEqual(ContactHeroMotion.expansion(expanded:true,drag:-150,pull:0,instant:true),1)
