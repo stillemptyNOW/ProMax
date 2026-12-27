@@ -11,24 +11,23 @@ extension View {
     }
 }
 
-enum DeviceProfile: String, CaseIterable {
-    case standard = "Без подмены"
-    case duo = "iPhone Duo"
-    case pro = "iPhone 15 Pro"
-    var screen: String? {
-        switch self {
-        case .standard: nil
-        case .duo: "626x890 3.0x"
-        case .pro: "852x393 3.0x"
-        }
-    }
-}
-
 struct Access: View {
     @EnvironmentObject var session: MaxSession
     @Environment(\.colorScheme) var scheme
     @Environment(\.proMaxAppearance) private var appearance
-    @AppStorage("session.profile") private var model = DeviceProfile.standard
+    @AppStorage(LoginDevice.key) private var storedDevice = LoginDevice.standard.name
+    @State private var previewDevice = LoginDevice.standard
+    private var model: LoginDevice { ScreenshotFixture.active ? previewDevice : LoginDevice.restore(storedDevice) }
+    @State private var country = LoginCountry.catalog["RU"]!
+    @State private var digits = ""
+    @State private var choosingCountry = false
+    @State private var editingDevice = false
+    @State private var createAccount = false
+    private var registering: Bool { session.stage == .registration }
+    private var validName: Bool {
+        let name = input.trimmingCharacters(in:.whitespacesAndNewlines)
+        return !name.isEmpty && name.count <= 64 && name.rangeOfCharacter(from:.controlCharacters) == nil
+    }
     @State private var input = ""
     @State private var confirm = false
     @State private var confirmReset = false
@@ -36,17 +35,68 @@ struct Access: View {
     private var code: Bool { session.stage == .code }
     private var headline: String {
         switch session.stage {
+        case .registration: "Создание аккаунта MAX"
         case .code: "Код подтверждения"
         case .password: "Второй пароль"
         case .offline: "Нет соединения"
         default: "Вход в MAX"
         }
     }
-    private func send() {
-        let value = input
+    private func send(register:Bool = false) {
+        let selected = phone ? country : nil
+        let value: String
+        if let selected {
+            guard let number = selected.number(digits) else { return }
+            value = number
+        } else { value = input }
+        let stage = session.stage
         input = ""
-        Task { await session.authenticate(value) }
+        Task {
+            guard session.stage == stage, !session.busy else { return }
+            await session.authenticate(value,country:selected,confirmRegistration:register)
+        }
     }
+    @ViewBuilder private var credentialsInput: some View {
+        if phone {
+            HStack(spacing:10) {
+                Button {
+                    Task {
+                        await session.loadLoginCountries()
+                        choosingCountry = session.stage == .initial && !session.loginCountries.isEmpty
+                    }
+                } label: {
+                    HStack(spacing:5) {
+                        Text(country.flag).font(.title2)
+                        Text(country.prefix).monospacedDigit()
+                        Image(systemName:"chevron.down").font(.caption2)
+                    }.frame(minHeight:44)
+                }.buttonStyle(.plain).accessibilityLabel(country.name + " " + country.prefix)
+                    .accessibilityIdentifier("login-country")
+                Divider().frame(height:24)
+                LoginPhoneField(country:country,digits:$digits).frame(height:48)
+            }.padding(.horizontal,16).frame(minHeight:56).chatGlass()
+            Button { editingDevice = true } label: {
+                HStack {
+                    Label("Device Spoof",systemImage:"iphone")
+                    Spacer()
+                    Text(model.name).lineLimit(1).foregroundStyle(.secondary)
+                    Image(systemName:"chevron.right").font(.caption)
+                }.font(.subheadline).padding(.horizontal,16).frame(minHeight:50).chatGlass()
+            }.buttonStyle(.plain).accessibilityIdentifier("login-device")
+        } else {
+            HStack {
+                Image(systemName:registering ? "person" : "lock").foregroundStyle(.secondary)
+                if registering {
+                    TextField("Имя",text:$input).textContentType(.givenName)
+                } else if code {
+                    TextField("Код",text:$input).keyboardType(.numberPad).textContentType(.oneTimeCode)
+                } else {
+                    SecureField("Пароль MAX",text:$input).textContentType(.password)
+                }
+            }.font(.title3).padding(.horizontal,20).frame(minHeight:56).chatGlass()
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing:18) {
@@ -72,45 +122,22 @@ struct Access: View {
                 } else if session.stage == .offline {
                     Button("Повторить подключение") { Task { await session.authenticate() } }.buttonStyle(.borderedProminent)
                 } else {
-                    HStack {
-                        Image(systemName:phone ? "phone" : "lock").foregroundStyle(.secondary)
-                        if phone {
-                            TextField("+7 000 000-00-00",text:$input).textContentType(.telephoneNumber).keyboardType(.phonePad)
-                        } else if code {
-                            TextField("Код",text:$input).keyboardType(.numberPad).textContentType(.oneTimeCode)
-                        } else {
-                            SecureField("Пароль MAX",text:$input).textContentType(.password)
-                        }
-                    }.font(.title3).padding(.horizontal,20).frame(minHeight:56).chatGlass()
-                    if phone {
-                        Menu {
-                            Picker("Device Spoof",selection:$model) {
-                                ForEach(DeviceProfile.allCases,id:\.self) { Text($0.rawValue).tag($0) }
-                            }
-                        } label: {
-                            HStack {
-                                Label("Device Spoof",systemImage:"iphone")
-                                Spacer()
-                                Text(model.rawValue).foregroundStyle(.secondary)
-                                Image(systemName:"chevron.up.chevron.down").font(.caption)
-                            }.font(.subheadline).padding(.horizontal,16).frame(minHeight:50).chatGlass()
-                        }.buttonStyle(.plain)
-                    }
+                    credentialsInput
                     VStack(alignment:.leading,spacing:9) {
                         Label(phone ? "Перед входом" : "Безопасность",systemImage:"exclamationmark.shield.fill")
                             .font(.subheadline.bold()).foregroundStyle(scheme == .dark ? Color.yellow : Color.brown)
-                        Text(phone ? "ProMax — экспериментальный клиент. Без двухэтапной проверки вход может завершить другие сеансы MAX." : code ? "Проверьте сообщения в MAX. Код может прийти туда вместо SMS. Никому его не сообщайте." : "Введите пароль двухэтапной проверки MAX. Не передавайте его другим людям.")
+                        Text(registering ? "MAX предложил создать новый аккаунт. Проверьте имя перед подтверждением." : phone ? "ProMax — экспериментальный клиент. Без двухэтапной проверки вход может завершить другие сеансы MAX." : code ? "Проверьте сообщения в MAX. Код может прийти туда вместо SMS. Никому его не сообщайте." : "Введите пароль двухэтапной проверки MAX. Не передавайте его другим людям.")
                         if phone && model != .standard {
-                            Text("Подмена меняет имя и параметры экрана в сессии. IP и часовой пояс остаются видимыми. MAX может запросить дополнительную проверку.")
+                            Text("Подмена меняет имя, ОС и параметры экрана в сессии. IP и часовой пояс остаются видимыми. MAX может запросить дополнительную проверку.")
                         }
                     }.font(.footnote).frame(maxWidth:.infinity,alignment:.leading).padding(16)
                         .background(.orange.opacity(0.10),in:RoundedRectangle(cornerRadius:22))
                     Button {
-                        if phone { confirm = true } else { send() }
+                        if phone { confirm = true } else if registering { createAccount = true } else { send() }
                     } label: {
-                        Text(phone ? "Получить код" : "Продолжить").font(.headline).frame(maxWidth:.infinity,minHeight:28)
+                        Text(phone ? "Получить код" : registering ? "Создать аккаунт" : "Продолжить").font(.headline).frame(maxWidth:.infinity,minHeight:28)
                     }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
-                        .disabled(phone ? !(7...15).contains(input.filter { $0.isASCII && $0.isNumber }.count) : input.isEmpty)
+                        .disabled(phone ? country.number(digits) == nil : registering ? !validName : input.isEmpty)
                     Text("Данные отправляются напрямую в MAX. Сессия WEB сохраняется в Связке ключей iPhone.")
                         .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
@@ -123,6 +150,21 @@ struct Access: View {
         .background {
             if appearance == .oled { ProMaxOLEDPalette.canvas.ignoresSafeArea() }
             else { RadialGradient(colors:[.indigo.opacity(0.19),Color(uiColor:.systemBackground)],center:.top,startRadius:5,endRadius:470).ignoresSafeArea() }
+        }
+        .onChange(of:session.stage) { _,_ in input = "" }
+        .sheet(isPresented:$choosingCountry) {
+            LoginCountriesView(list:session.loginCountries,selected:country) { next in
+                if country != next { digits = ""; country = next }
+            }
+        }
+        .sheet(isPresented:$editingDevice) {
+            LoginDeviceEditor(draft:model) { next in
+                if ScreenshotFixture.active { previewDevice = next } else { storedDevice = next.encoded }
+            }
+        }
+        .confirmationDialog("Создать новый аккаунт MAX?",isPresented:$createAccount,titleVisibility:.visible) {
+            Button("Создать аккаунт MAX") { send(register:true) }
+            Button("Отмена",role:.cancel) {}
         }
         .confirmationDialog("Без 2FA другие сеансы MAX могут завершиться. Запросить код?",isPresented:$confirm,titleVisibility:.visible) {
             Button("Запросить код") { send() }

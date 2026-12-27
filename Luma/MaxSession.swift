@@ -154,7 +154,7 @@ enum SessionKey {
 }
 
 @MainActor final class MaxSession: ObservableObject {
-    enum Stage { case initial, code, password, syncing, ready, offline }
+    enum Stage { case initial, code, password, registration, syncing, ready, offline }
     @Published var stage: Stage = .initial
     @Published var issue: String?
     @Published var busy = false
@@ -171,6 +171,11 @@ enum SessionKey {
     @Published var loading = Set<Int>()
     private(set) var account = 0
     private var challenge = ""
+    @Published private(set) var loginCountries = [LoginCountry]()
+    private var countryListSupplied = false
+    #if DEBUG
+    var handshakeFixture: (() throws -> Fields)?
+    #endif
     private let provisionalLogin = ProvisionalLogin()
     @Published private(set) var removalFailure: LocalSessionRemoval.Failure?
     private var logoutEpoch = 0
@@ -262,6 +267,7 @@ enum SessionKey {
     private let network = URLSession(configuration: .ephemeral)
 
     private func close() {
+        challenge = ""
         activity?.cancel()
         retry?.cancel()
         revokeCallConnection()
@@ -399,10 +405,36 @@ enum SessionKey {
         }
     }
 
+    func loadLoginCountries() async {
+        guard stage == .initial, !busy, account == 0, removalFailure == nil else { return }
+        busy = true
+        let epoch = logoutEpoch
+        defer { busy = false }
+        do {
+            try await connect()
+            guard epoch == logoutEpoch else { return }
+            close()
+            if loginCountries.isEmpty { issue = "MAX не прислал список стран. Повторите запрос позже." }
+        } catch {
+            guard epoch == logoutEpoch else { return }
+            close()
+            stage = .initial
+            issue = "Не удалось получить список стран MAX. Проверьте подключение."
+        }
+    }
+
+    private func acceptHandshake(_ fields:Fields) throws {
+        guard Self.authReplySucceeded(fields) else { throw WireError.rejected }
+        countryListSupplied = fields["reg-country-code"] != nil
+        loginCountries = LoginCountry.allowed(fields["reg-country-code"])
+    }
+
     private func connect() async throws {
         close()
+        loginCountries = []
+        countryListSupplied = false
         #if DEBUG
-        if fixture != nil { return }
+        if fixture != nil { try acceptHandshake(handshakeFixture?() ?? [:]); return }
         #endif
         sequence = 0
         var req = URLRequest(url: URL(string: "wss://api.oneme.ru/websocket")!)
@@ -435,6 +467,7 @@ enum SessionKey {
                     } else if let pending = self.waiting.removeValue(forKey: f.sequence) {
                         pending.timeout.cancel()
                         if pending.opcode != f.opcode || f.cmd != 1 || f.fields["error"] is String ||
+                            ([6,17,18,19,23,115].contains(pending.opcode) && !pending.transmissionAdmitted) ||
                             !NativeOwnDeletion.replyAdmitted(opcode:pending.opcode,transmissionAdmitted:pending.transmissionAdmitted) {
                             pending.result.resume(throwing: WireError.rejected)
                         } else { pending.result.resume(returning: f.fields) }
@@ -444,15 +477,21 @@ enum SessionKey {
         }
         let device = UserDefaults.standard.string(forKey:"max.device") ?? UUID().uuidString.lowercased()
         UserDefaults.standard.set(device,forKey:"max.device")
-        let model = DeviceProfile(rawValue:UserDefaults.standard.string(forKey:"session.profile") ?? "") ?? .standard
+        let model = LoginDevice.restore(UserDefaults.standard.string(forKey:LoginDevice.key))
         let screen = UIScreen.main
-        let profile: Fields = ["deviceType":"WEB","pushDeviceType":"WEBPUSH","locale":"ru","deviceLocale":"ru","osVersion":"iOS","deviceName":model == .standard ? "ProMax iPhone" : model.rawValue,"headerUserAgent":agent,"isPwa":false,"appVersion":"26.9.6","screen":model.screen ?? "\(Int(screen.bounds.height))x\(Int(screen.bounds.width)) \(screen.scale)x","timezone":TimeZone.current.identifier]
-        _ = try await request(6,["deviceId":device,"userAgent":profile])
+        let profile: Fields = ["deviceType":"WEB","pushDeviceType":"WEBPUSH","locale":"ru","deviceLocale":"ru","osVersion":model == .standard ? "iOS" : model.os,"deviceName":model == .standard ? "ProMax iPhone" : model.name,"headerUserAgent":agent,"isPwa":false,"appVersion":"26.9.6","screen":model == .standard ? "\(Int(screen.bounds.height))x\(Int(screen.bounds.width)) \(screen.scale)x" : model.screen,"timezone":TimeZone.current.identifier]
+        let hello = try await request(6,["deviceId":device,"userAgent":profile])
+        guard socket === task else { throw WireError.disconnected }
+        try acceptHandshake(hello)
     }
 
-    func authenticate(_ value: String = "") async {
+    func authenticate(_ value: String = "", country: LoginCountry? = nil, confirmRegistration: Bool = false) async {
         guard !busy, removalFailure == nil || removalFailure == .unavailable else { return }
         let epoch = logoutEpoch
+        guard !confirmRegistration || stage == .registration else { return }
+        let initialStage = stage
+        var checkingSavedSession = false
+        var requestingCode = false
         busy = true
         defer { busy = false }
         issue = nil
@@ -484,25 +523,66 @@ enum SessionKey {
                 }
                 try await connect()
                 guard epoch == logoutEpoch else { return }
-                if let saved { try await login(saved); return }
+                if let saved { checkingSavedSession = true; try await login(saved); return }
+                if let country {
+                    let national = String(value.dropFirst(country.prefix.count))
+                    guard country.number(national) == value,
+                          LoginCountry.catalog[country.id] == country,
+                          !countryListSupplied || loginCountries.contains(country) else {
+                        close()
+                        issue = "Проверьте номер и выберите страну из актуального списка MAX."
+                        return
+                    }
+                }
+                requestingCode = true
                 let phone = value.filter { $0.isASCII && $0.isNumber }
                 guard (7...15).contains(phone.count) else { issue = "Проверьте номер с кодом страны."; return }
+                let connection = generation
                 let result = try await request(17,["phone":"+" + phone,"type":"START_AUTH","language":"ru"])
                 guard epoch == logoutEpoch else { return }
-                guard let token = result["token"] as? String, !token.isEmpty else { throw WireError.malformed }
+                guard connection == generation, Self.authReplySucceeded(result), let token = result["token"] as? String, !token.isEmpty else { throw WireError.malformed }
                 challenge = token
                 stage = .code
+            case .registration:
+                let name = value.trimmingCharacters(in:.whitespacesAndNewlines)
+                guard confirmRegistration, !challenge.isEmpty, !name.isEmpty, name.count <= 64,
+                      name.rangeOfCharacter(from:.controlCharacters) == nil else { return }
+                let connection = generation
+                let payload: Fields = ["token":challenge,"tokenType":"REGISTER","firstName":name]
+                // One explicit submission per challenge, including on an uncertain ACK.
+                challenge = ""
+                let result = try await request(23,payload)
+                guard epoch == logoutEpoch else { return }
+                guard connection == generation, Self.authReplySucceeded(result),
+                      let profile = result["profile"] as? Fields, let me = profile["contact"] as? Fields,
+                      let owner = strictInteger(me["id"]), owner > 0,
+                      let token = result["token"] as? String, !token.isEmpty else { throw WireError.malformed }
+                provisionalLogin.begin(token,expectedOwner:owner)
+                try await login(token)
             case .code, .password:
+                let connection = generation
                 let response = stage == .code
                     ? try await request(18,["token":challenge,"verifyCode":value,"authTokenType":"CHECK_CODE"])
                     : try await request(115,["trackId":challenge,"password":value])
                 guard epoch == logoutEpoch else { return }
+                guard connection == generation, Self.authReplySucceeded(response) else { throw WireError.rejected }
+                let attrs = response["tokenAttrs"] as? Fields
                 if let track = (response["passwordChallenge"] as? Fields)?["trackId"] as? String {
+                    guard stage == .code, !track.isEmpty, attrs?["LOGIN"] == nil, attrs?["REGISTER"] == nil else { throw WireError.malformed }
                     challenge = track
                     stage = .password
                     return
                 }
-                guard let attrs = response["tokenAttrs"] as? Fields, let loginData = attrs["LOGIN"] as? Fields,
+                guard response["passwordChallenge"] == nil || response["passwordChallenge"] is NSNull,
+                      let attrs else { throw WireError.malformed }
+                if let registration = attrs["REGISTER"] {
+                    guard stage == .code, attrs["LOGIN"] == nil, let data = registration as? Fields,
+                          let token = data["token"] as? String, !token.isEmpty else { throw WireError.malformed }
+                    challenge = token
+                    stage = .registration
+                    return
+                }
+                guard let loginData = attrs["LOGIN"] as? Fields,
                       let token = loginData["token"] as? String, !token.isEmpty else { throw WireError.malformed }
                 challenge = ""
                 provisionalLogin.begin(token)
@@ -530,6 +610,19 @@ enum SessionKey {
                 return
             case .notPending:
                 break
+            }
+            if initialStage == .registration && account == 0 && stage != .syncing {
+                close()
+                stage = .initial
+                issue = "Создание аккаунта не подтверждено. Запросите новый код, чтобы проверить вход."
+                return
+            }
+            if initialStage == .initial && !checkingSavedSession && account == 0 {
+                close()
+                stage = .initial
+                issue = requestingCode ? "Не удалось получить подтверждение запроса кода. Проверьте номер и связь." :
+                    "Не удалось открыть сессию MAX. Проверьте сеть и доступ к Связке ключей."
+                return
             }
             if stage == .syncing || stage == .ready {
                 revokeCallConnection()
@@ -573,11 +666,13 @@ enum SessionKey {
         revokeCallConnection()
         stage = .syncing
         let current = generation
+        let expectedOwner = provisionalLogin.expectedOwner
         let response = try await request(19, ["token":token,"interactive":true,"presenceSync":-1,"chatsSync":-1,"contactsSync":-1])
         guard current == generation else { throw WireError.disconnected }
         guard Self.authReplySucceeded(response) else { throw WireError.rejected }
         guard let profile = response["profile"] as? Fields, let me = profile["contact"] as? Fields,
               let own = strictInteger(me["id"]), own > 0 else { throw WireError.malformed }
+        if let expectedOwner, expectedOwner != own { throw WireError.rejected }
         try credentials?.saveVerified((response["token"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? token)
         provisionalLogin.clear()
         if account != own {

@@ -12,6 +12,7 @@ final class ProvisionalLogin {
 
     private struct Entry {
         let token: String
+        let expectedOwner: Int?
         let deadline: ContinuousClock.Instant
         let identity: UUID
     }
@@ -27,12 +28,12 @@ final class ProvisionalLogin {
     }
 
     /// Call only upon receiving a fresh nonempty LOGIN token from verification.
-    func begin(_ token: String) {
+    func begin(_ token: String, expectedOwner:Int? = nil) {
         clear()
         guard !token.isEmpty else { return }
         let deadline = now().advanced(by: Self.lifetime)
         let identity = UUID()
-        entry = Entry(token: token, deadline: deadline, identity: identity)
+        entry = Entry(token: token, expectedOwner:expectedOwner, deadline: deadline, identity: identity)
         // The timer captures only the deadline and identity, never the secret.
         expiration = Task { [weak self] in
             do { try await ContinuousClock().sleep(until: deadline, tolerance: nil) }
@@ -42,6 +43,8 @@ final class ProvisionalLogin {
             self.expiration = nil
         }
     }
+
+    var expectedOwner: Int? { entry?.expectedOwner }
 
     /// Check the monotonic deadline again when the app resumes from suspension.
     func validToken() -> String? {

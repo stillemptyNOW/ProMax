@@ -39,6 +39,7 @@ enum ScreenshotFixture {
         #if DEBUG && targetEnvironment(simulator)
         if let scenario {
             session.fixture = response
+            session.handshakeFixture = { ["reg-country-code":["RU","BY","KZ"]] }
             if scenario == .offline { session.stage = .offline }
         }
         #endif
