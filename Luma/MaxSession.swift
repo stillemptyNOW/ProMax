@@ -336,6 +336,7 @@ enum SessionKey {
     var beforeFolderGetFixture: (() async -> Void)?
     var beforeMessageActionFixture: (() async -> Void)?
     private(set) var fixtureDrafts: [String: String] = [:]
+    var bookmarkFixture: [Int: Data] = [:] // synthetic index; never touch device files in tests
     func replaceFixtureDraft(_ text: String, account: Int, chat: Int) {
         guard fixture != nil else { return }
         fixtureDrafts[draftKey(account:account,chat:chat)] = text

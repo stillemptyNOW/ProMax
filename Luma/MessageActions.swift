@@ -160,6 +160,7 @@ struct ConversationBubble: View {
     @State private var deleteTarget: MaxSession.MessageAction?
     @State private var deleting = false
     @State private var unconfirmedDeletion = false
+    @State private var bookmarkNotice: String?
     @State private var editTarget: MaxSession.MessageAction?
     @State private var pending: Task<Void,Never>?
     private var target: MaxSession.MessageAction? {
@@ -274,6 +275,9 @@ struct ConversationBubble: View {
             }.disabled(draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             Button("Отмена",role:.cancel) {}
         }
+        .alert("Закладки",isPresented:Binding(get:{ bookmarkNotice != nil },set:{ if !$0 { bookmarkNotice=nil } })) {
+            Button("Закрыть") { bookmarkNotice=nil }
+        } message:{ Text(bookmarkNotice ?? "") }
         .alert("Не удалось применить изменение",isPresented:$failure) { Button("Закрыть") {} }
     }
 
@@ -451,6 +455,12 @@ struct ConversationBubble: View {
             if own && item.editable && overrideText == nil {
                 Button("Изменить в MAX",systemImage:"pencil") { beginEdit(captured,deviceOnly:false) }
             }
+        }
+        Button("В закладки",systemImage:"bookmark") {
+            guard allows(captured) else { return }
+            do { try session.saveBookmark(captured); bookmarkNotice="Ссылка сохранена на этом iPhone." }
+            catch MessageBookmarkIndex.Failure.full { bookmarkNotice="Список заполнен. Уберите ненужную закладку." }
+            catch { bookmarkNotice="Не удалось сохранить закладку." }
         }
         Button("Копировать",systemImage:"doc.on.doc") { if allows(captured) { UIPasteboard.general.string = value } }
         Divider()

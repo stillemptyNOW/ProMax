@@ -228,6 +228,9 @@ struct MaxConversation: View {
     @Environment(\.proMaxAppearance) private var appearance
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let chat: RemoteChat
+    var bookmarkJump: BookmarkJump? = nil
+    @State private var bookmarkMode = true
+    @State private var checkedBookmarkPage = false
     @State private var previewAvatarMeasurement = ConversationAvatarMeasurement()
     @State private var profileDestination: ConversationProfileDestination?
     @State private var search = ""
@@ -332,6 +335,17 @@ struct MaxConversation: View {
         return ConversationRowIdentity(room:draftRoom,message:latest.id)
     }
 
+    private var showingBookmark: Bool { bookmarkMode && bookmarkJump != nil }
+    private var bookmarkAnchor: ConversationRowIdentity? {
+        guard showingBookmark,let jump=bookmarkJump,let room=draftRoom,room.chat == chat.id,
+              session.draftLedger.room(chat:chat.id) == room else { return nil }
+        let current = session.bookmarkLease
+        let viewLease = BookmarkLease(owner:room.account,generation:room.generation)
+        guard filtered.contains(where:{ jump.matches(lease:current,room:viewLease,chat:room.chat,
+            messageID:$0.id,time:$0.time,available:$0.fire == nil && !$0.isDeletedReplyPlaceholder) }) else { return nil }
+        return ConversationRowIdentity(room:room,message:String(jump.ref.message))
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -370,7 +384,24 @@ struct MaxConversation: View {
             // The same unique ID is used by the row and ScrollViewReader;
             // re-anchor if initial history or its authenticated scope changes.
             .onChange(of:latestRowAnchor,initial:true) { _,last in
-                if let last { proxy.scrollTo(last,anchor:.bottom) }
+                if !showingBookmark, let last { proxy.scrollTo(last,anchor:.bottom) }
+            }
+            .onChange(of:bookmarkAnchor,initial:true) { _,target in
+                if let target { proxy.scrollTo(target,anchor:.center) }
+            }
+            .safeAreaInset(edge:.top) {
+                if showingBookmark {
+                    HStack {
+                        if bookmarkAnchor != nil {
+                            Label("Сообщение из закладки",systemImage:"bookmark.fill")
+                        } else if checkedBookmarkPage {
+                            Label("Сообщение недоступно в загруженной истории",systemImage:"bookmark.slash")
+                        } else { ProgressView("Проверяем историю…") }
+                        Spacer()
+                        Button("В чат") { bookmarkMode=false }
+                    }.font(.footnote).padding(10).background(.regularMaterial)
+                     .accessibilityIdentifier("bookmark-position")
+                }
             }
         }
         .safeAreaInset(edge:.bottom) {
@@ -500,7 +531,7 @@ struct MaxConversation: View {
             if let destination = profileDestination, current != destination { profileDestination = nil }
         }
         .onChange(of:session.callInbox.current?.id) { _, id in if id != nil { recording.cancel() } }
-        .task { await session.history(chat.id) }
+        .task { await session.history(chat.id); if !Task.isCancelled { checkedBookmarkPage=true } }
         .alert(releasingWarning ? "Разрешить следующие отправки?" : "Отправить в «\(chat.title)»?",isPresented:$confirm) {
             Button(releasingWarning ? "Разрешить" : retryConfirmation != nil ? "Всё равно отправить" : "Отправить") {
                 let attempt = retryConfirmation, release = releasingWarning

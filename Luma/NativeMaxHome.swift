@@ -9,9 +9,10 @@ private struct NativeHomeLease:Hashable {
 private struct NativeChatListRoute:Hashable {
     let chatID:Int
     let lease:NativeHomeLease
+    var bookmark:BookmarkJump? = nil
 }
 private enum NativeHomeSheetKind:Hashable {
-    case notes, push, deviceContacts, lookup(Int), storyArchive
+    case notes, push, deviceContacts, lookup(Int), storyArchive, bookmarks
 }
 private struct NativeHomeSheetRoute:Identifiable,Hashable {
     let kind:NativeHomeSheetKind
@@ -37,6 +38,7 @@ struct NativeMaxHome: View {
     @State private var signOut=false
     @State private var pendingSignOut:NativeHomeLease?
     @State private var presentation:NativeHomeSheetRoute?
+    @State private var pendingBookmark:NativeChatListRoute?
     @State private var pendingArchivedLookup:NativeHomeSheetRoute?
     @State private var showLocalStories=false
     @State private var localStories:[SavedStory] = []
@@ -121,7 +123,7 @@ struct NativeMaxHome: View {
                 .navigationDestination(item:$route) { route in
                     Group {
                         if isCurrent(route.lease),listStore.archiveReady,let chat=session.chats[route.chatID] {
-                            MaxConversation(chat:chat)
+                            MaxConversation(chat:chat,bookmarkJump:route.bookmark)
                         } else {
                             ContentUnavailableView("Подключение изменилось",systemImage:"lock")
                         }
@@ -153,7 +155,7 @@ struct NativeMaxHome: View {
             if next == .active && showLocalStories { reloadLocalStories() }
             else if next != .active { localThumbnails.removeAll();openedStory=nil }
         }
-        .sheet(item:$presentation,onDismiss:reloadLocalStories) { route in
+        .sheet(item:$presentation,onDismiss:finishHomeSheet) { route in
             sheetContent(route).proMaxPresentation()
         }
         .confirmationDialog("Диалог находится в локальном архиве",isPresented:Binding(
@@ -243,6 +245,15 @@ struct NativeMaxHome: View {
                             }
                         }
                 }
+            case .bookmarks:
+                let owner=BookmarkLease(owner:route.lease.connection.owner,generation:route.lease.connection.generation)
+                MessageBookmarkList(lease:owner,visibleChats:Set(session.chats.keys).subtracting(listStore.archived)) { jump in
+                    guard presentation == route,phase == .active,isCurrent(route.lease),listStore.archiveReady,
+                          jump.lease == owner,!listStore.archived.contains(jump.ref.chat),
+                          session.chats[jump.ref.chat] != nil,session.bookmarkStillSaved(jump) else { return }
+                    pendingBookmark=NativeChatListRoute(chatID:jump.ref.chat,lease:route.lease,bookmark:jump)
+                    presentation=nil
+                }
             case .notes:
                 if !ScreenshotFixture.active { ChatsView() }
             case .push:
@@ -279,6 +290,7 @@ struct NativeMaxHome: View {
         guard isCurrent(lease),listStore.archiveReady else { return }
         let route=NativeHomeSheetRoute(kind:kind,lease:lease)
         switch kind {
+        case .bookmarks: break // fixture reads only its own in-memory index
         case .lookup(let id):
             guard id > 0 else { return }
             // The archive is a local list decision, not a security lock.
@@ -295,6 +307,9 @@ struct NativeMaxHome: View {
     }
 
     @ViewBuilder private func extraMenu(lease:NativeHomeLease)->some View {
+        Button("Закладки сообщений",systemImage:"bookmark") { present(.bookmarks,lease:lease) }
+            .disabled(phase != .active || !isCurrent(lease) || !listStore.archiveReady)
+            .accessibilityIdentifier("open-message-bookmarks")
         Button("Локальные заметки") { present(.notes,lease:lease) }
             .disabled(!isCurrent(lease) || !listStore.archiveReady || ScreenshotFixture.active)
         Button("Архив локальных историй") { present(.storyArchive,lease:lease) }
@@ -347,6 +362,17 @@ struct NativeMaxHome: View {
         await listStore.refresh(scope:lease.store)
     }
 
+    private func finishHomeSheet() {
+        defer { reloadLocalStories() }
+        guard let candidate=pendingBookmark else { return }
+        pendingBookmark=nil
+        guard phase == .active,route == nil,presentation == nil,isCurrent(candidate.lease),listStore.archiveReady,
+              !listStore.archived.contains(candidate.chatID),session.chats[candidate.chatID] != nil,
+              let jump=candidate.bookmark,session.bookmarkStillSaved(jump) else { return }
+        // Use the ordinary room route, including any chat gate on that route.
+        route=candidate
+    }
+
     private func openChat(_ id:Int,lease:NativeHomeLease) {
         guard isCurrent(lease),listStore.archiveReady,session.chats[id] != nil else { return }
         route=NativeChatListRoute(chatID:id,lease:lease)
@@ -359,7 +385,7 @@ struct NativeMaxHome: View {
     }
 
     private func resetPresentation() {
-        route=nil;brandSuppressedLease=nil;search="";signOut=false;pendingSignOut=nil;presentation=nil;pendingArchivedLookup=nil
+        route=nil;brandSuppressedLease=nil;pendingBookmark=nil;search="";signOut=false;pendingSignOut=nil;presentation=nil;pendingArchivedLookup=nil
         showLocalStories=false;openedStory=nil;localStories=[];localThumbnails=[:];storyIssue=false
     }
 
