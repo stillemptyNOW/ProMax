@@ -256,6 +256,27 @@ def loaded_chat_search_roundtrip():
     unrelated = "Спасибо, уже открываю"
     quote = "Цитата: Посмотрим макет вместе?"
     empty = "Сообщения не найдены"
+    older = "Напишу, когда поеду."
+
+    def reveal_latest(anchor):
+        # Reverse LazyColumn deliberately retains the matched row's key when
+        # the full history returns. With IME open, newer rows can therefore
+        # be below the viewport. Prove actual restoration and scroll inside
+        # the one native message viewport, rather than weakening assertions.
+        node(anchor, allow_merged=True)
+        for _ in range(3):
+            nodes = list(visible_nodes())
+            if any(matches(n, unrelated, allow_merged=True) for n in nodes):
+                return
+            viewports = [bounds(n) for n in nodes if n.get("scrollable") == "true"]
+            if len(viewports) != 1:
+                raise RuntimeError("Expected one native conversation scroll viewport")
+            l, t, r, b = viewports[0]
+            x, h = (l+r)//2, b-t
+            adb("shell", "input", "swipe", str(x), str(t+h*4//5),
+                str(x), str(t+h//5), "350")
+            time.sleep(0.5)
+        node(unrelated, allow_merged=True)
 
     def open_search():
         tap("Открыть пользователя", allow_merged=True)
@@ -265,7 +286,9 @@ def loaded_chat_search_roundtrip():
 
     def assert_chat_restored():
         node("Открыть пользователя", allow_merged=True)
-        node(unrelated, allow_merged=True)
+        node(found, allow_merged=True)
+        absent(close, anchor=found)
+        reveal_latest(found)
         node(quote, allow_merged=True)
         node(found, allow_merged=True)
         absent(close, anchor=unrelated)
@@ -285,8 +308,14 @@ def loaded_chat_search_roundtrip():
     # search. The unrelated message and old history must reappear.
     adb("shell", "input", "keyevent", "KEYCODE_MOVE_END", *(["KEYCODE_DEL"] * len(term)))
     node(hint, allow_merged=True)
+    # The actual red CI dump showed this older nonmatching row and its quote
+    # restored while the newest row was below the IME-constrained viewport.
+    node(older, allow_merged=True)
+    node(quote, allow_merged=True)
+    node(found, allow_merged=True)
+    absent("Искать на сервере MAX", anchor=older)
+    reveal_latest(older)
     node(unrelated, allow_merged=True)
-    absent("Искать на сервере MAX", anchor=unrelated)
 
     tap(hint, allow_merged=True)
     nonmatch = "no-match-48129"
