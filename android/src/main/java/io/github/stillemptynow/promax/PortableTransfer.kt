@@ -32,12 +32,12 @@ internal data class NativeSettingsPatch(
 internal data class NativeSettingsPreview(val patch: NativeSettingsPatch, val skipped: List<String>)
 
 private object TransferJson {
-    fun objectFrom(bytes: ByteArray, limit: Int): JSONObject {
+    fun objectFrom(bytes: ByteArray, limit: Int, exactVersion: String? = null): JSONObject {
         require(bytes.isNotEmpty() && bytes.size <= limit) { "Invalid transfer size" }
         val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
         // Android's JSONObject accepts some non-JSON syntax. Check grammar,
         // duplicate keys, bounded nesting and trailing bytes before parsing.
-        val scanner = Scanner(bytes)
+        val scanner = Scanner(bytes, exactVersion)
         scanner.value(0)
         scanner.space()
         require(scanner.i == bytes.size) { "Trailing JSON data" }
@@ -49,7 +49,7 @@ private object TransferJson {
 
     fun isVersionOne(value: Any?): Boolean = value is Number && value.toDouble() == 1.0
 
-    private class Scanner(val bytes: ByteArray) {
+    private class Scanner(val bytes: ByteArray, val exactVersion: String?) {
         var i = 0
         private val next: Int get() = if (i < bytes.size) bytes[i].toInt() and 255 else -1
         fun space() { while (next == 9 || next == 10 || next == 13 || next == 32) i++ }
@@ -95,7 +95,14 @@ private object TransferJson {
                         val key = string(true)
                         require(key.isNotEmpty() && key.length <= 64 && keys.size < 64 && keys.add(key)) { "Duplicate or invalid JSON key" }
                         expect(58)
+                        space()
+                        val start = i
                         value(depth+1)
+                        // Check the raw root token before JSONObject can round
+                        // a fractional/exponent version to the expected integer.
+                        if (depth == 0 && key == "version" && exactVersion != null) {
+                            require(String(bytes,start,i-start,Charsets.US_ASCII) == exactVersion) { "Invalid settings version" }
+                        }
                     } while (take(44))
                     expect(125)
                 }
@@ -157,11 +164,8 @@ internal object NativeSettingsLink {
         require(allowedBase64.matches(encoded))
         val data = Base64.getUrlDecoder().decode(encoded)
         require(base64url(data) == encoded)
-        val document = TransferJson.objectFrom(data, MAX_LENGTH)
-        val expected = if (nativeVersion == 2) 2 else 1
-        val version = document.opt("version")
-        require(document.keys().asSequence().toSet() == setOf("format","version","settings") &&
-            version is Number && version.toDouble() == expected.toDouble())
+        val document = TransferJson.objectFrom(data, MAX_LENGTH, exactVersion = if (nativeVersion == 2) "2" else "1")
+        require(document.keys().asSequence().toSet() == setOf("format","version","settings"))
         val settings = document.optJSONObject("settings") ?: throw IllegalArgumentException("Invalid settings")
         require(settings.length() > 0)
 

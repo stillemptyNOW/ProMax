@@ -46,6 +46,57 @@ class PortableTransferTest {
         assertThrows(Exception::class.java) { NativeSettingsLink.preview("a".repeat(NativeSettingsLink.MAX_LENGTH+1),true) }
     }
 
+    @Test fun settingsRequireExactPositiveIntegerVersionToken() {
+        data class VersionCase(val prefix:String, val format:String, val fields:String, val version:String,
+                               val expected:NativeSettingsPatch)
+        val cases = listOf(
+            VersionCase("native1.","ProMaxNativeSettings","\"confirmFirst\":false","1",NativeSettingsPatch(confirmFirst=false)),
+            VersionCase("native2.","ProMaxNativeSettings","\"appearance\":\"oled\"","2",NativeSettingsPatch(appearance=NativeAppearance.oled)),
+            VersionCase("v1.","ProMax","\"app_theme_mode\":\"dark\"","1",NativeSettingsPatch(appearance=NativeAppearance.dark))
+        )
+        val accepted = mutableListOf<String>()
+        for (c in cases) {
+            fun preview(raw:String) = NativeSettingsLink.preview(link(
+                """{"format":"${c.format}","settings":{${c.fields}},"version": $raw }""", c.prefix),true)
+            assertEquals(c.expected,preview(c.version).patch)
+            assertEquals(c.expected,preview("\t${c.version}\r\n").patch)
+            // Decimal/exponent forms, including numbers adjacent to the
+            // integer that round to it when converted to IEEE double.
+            val bad = listOf("${c.version}.00000000000000001", "${c.version}.0", "${c.version}e0", "${c.version}E+0",
+                "${c.version.toInt()-1}.99999999999999999", "0${c.version}", "-${c.version}", "\"${c.version}\"", "true", "null", "0",
+                if (c.version == "1") "2" else "1")
+            for (raw in bad) if (runCatching { preview(raw) }.isSuccess) accepted += "${c.prefix} accepted $raw"
+
+            val root = """{"format":"${c.format}","settings":{${c.fields}}"""
+            val duplicate = root + ",\"version\":${c.version},\"version\":${c.version}}"
+            val escaped = root + ",\"version\":${c.version},\"ver\\u0073ion\":${c.version}}"
+            val absent = root + "}"
+            for (json in listOf(duplicate,escaped,absent)) {
+                assertThrows(Exception::class.java) { NativeSettingsLink.preview(link(json,c.prefix),true) }
+            }
+        }
+        assertTrue("Only raw integer versions are admitted: $accepted", accepted.isEmpty())
+    }
+
+    @Test fun settingsExportContainsOnlyFourExplicitPreferences() {
+        for (theme in NativeAppearance.entries) {
+            val patch = NativeSettingsPatch(true,false,true,theme)
+            val encoded = NativeSettingsLink.encode(patch)
+            val version = if (theme == NativeAppearance.oled) 2 else 1
+            assertTrue(encoded.contains("#native$version."))
+            val bytes = Base64.getUrlDecoder().decode(encoded.substringAfter("#native$version."))
+            val document = org.json.JSONObject(String(bytes,Charsets.UTF_8))
+            assertEquals(setOf("format","version","settings"),document.keys().asSequence().toSet())
+            val settings = document.getJSONObject("settings")
+            assertEquals(setOf("appearance","confirmCalls","confirmFirst","showGreeting"),settings.keys().asSequence().toSet())
+            assertEquals(patch,NativeSettingsLink.preview(encoded,true).patch)
+        }
+        for (key in listOf("chatId","accountId","path","token","deleted","messages","wallpaper","tabLayout","gestures")) {
+            val json = """{"format":"ProMaxNativeSettings","version":2,"settings":{"appearance":"oled","$key":"fixture"}}"""
+            assertThrows(Exception::class.java) { NativeSettingsLink.preview(link(json,"native2."),true) }
+        }
+    }
+
     @Test fun oledLinkVersionAndPlatformCapabilities() {
         assertEquals(NativeAppearance.oled,NativeAppearance.restoreAndroid("oled"))
         assertEquals(NativeAppearance.dark,NativeAppearance.restoreAndroid("light"))
