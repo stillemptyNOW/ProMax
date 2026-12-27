@@ -157,6 +157,9 @@ struct ConversationBubble: View {
     @State private var overrideText: String?
     private var own: Bool { item.sender == session.account }
     @State private var active = false
+    @State private var deleteTarget: MaxSession.MessageAction?
+    @State private var deleting = false
+    @State private var unconfirmedDeletion = false
     @State private var editTarget: MaxSession.MessageAction?
     @State private var pending: Task<Void,Never>?
     private var target: MaxSession.MessageAction? {
@@ -247,7 +250,14 @@ struct ConversationBubble: View {
             guard let target, allows(target) else { return }
             overrideText = try? SessionKey.get(target.storage)
         }
-        .onDisappear { active = false; pending?.cancel() }
+        .onDisappear { active = false; deleting = false; deleteTarget = nil; pending?.cancel() }
+        .alert("Удалить сообщение у всех?",isPresented:$deleting,presenting:deleteTarget) { captured in
+            Button("Удалить у всех",role:.destructive) { confirmDeletion(captured) }
+            Button("Отмена",role:.cancel) { deleteTarget = nil }
+        } message: { _ in Text("Отменить удаление в MAX нельзя.") }
+        .alert("MAX не подтвердил удаление",isPresented:$unconfirmedDeletion) {
+            Button("Закрыть") {}
+        } message: { Text("Проверьте историю чата. Повторный запрос не отправлен.") }
         .alert(local ? "Изменить только на iPhone" : "Изменить в MAX",isPresented:$editing,presenting:editTarget) { captured in
             TextField("Текст",text:$draft)
             Button("Сохранить") {
@@ -425,6 +435,11 @@ struct ConversationBubble: View {
                 }
                 Button("Убрать реакцию",role:.destructive) { react(nil,for:captured) }
             }
+            if overrideText == nil && session.canDeleteForEveryone(captured) {
+                Button("Удалить у всех",systemImage:"trash",role:.destructive) {
+                    requestDeletion(captured)
+                }
+            }
             Button("Ответить",systemImage:"arrowshape.turn.up.left") { if allows(captured) { reply = captured.message } }
             if own && item.editable && overrideText == nil {
                 Button("Изменить в MAX",systemImage:"pencil") { beginEdit(captured,deviceOnly:false) }
@@ -452,6 +467,31 @@ struct ConversationBubble: View {
         draft = deviceOnly ? value : captured.message.text
         editing = true
     }
+    private func requestDeletion(_ captured: MaxSession.MessageAction) {
+        guard !update, !editing, !deleting, overrideText == nil, allows(captured),
+              session.canDeleteForEveryone(captured) else { return }
+        deleteTarget = captured
+        deleting = true
+    }
+
+    private func confirmDeletion(_ captured: MaxSession.MessageAction) {
+        guard let shown = deleteTarget, shown.room == captured.room, shown.id == captured.id,
+              !update, !editing, overrideText == nil, allows(captured),
+              session.canDeleteForEveryone(captured) else { return }
+        deleteTarget = nil
+        update = true
+        pending = Task { @MainActor in
+            defer { update = false; pending = nil }
+            do {
+                try await session.deleteForEveryone(captured,confirmed:true) {
+                    active && overrideText == nil && UIApplication.shared.applicationState == .active
+                }
+            } catch {
+                if !Task.isCancelled && allows(captured) { unconfirmedDeletion = true }
+            }
+        }
+    }
+
     private func saveLocal(_ value:String?, for captured: MaxSession.MessageAction) {
         guard !update, allows(captured) else { return }
         do { try session.setOverride(value,for:captured); overrideText = value }
