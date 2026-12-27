@@ -22,8 +22,8 @@ SCENES = [
     ("contacts", "Контакты MAX", "Контакты"),
     ("calls", "Звонки MAX", "Звонки"),
     ("settings", "Настройки по ссылке", "Настройки"),
-    ("profile", "Дата регистрации:", "Контакты"),
-    ("self-profile", "Дата регистрации:", "Настройки"),
+    ("profile", "Дата регистрации", "Контакты"),
+    ("self-profile", "Дата регистрации", "Настройки"),
     ("incoming", "Входящий звонок. Для ответа откройте приложение MAX.", None),
     ("offline", "Повторить подключение", None),
     ("demo-rooms", "Семейный чат", None),
@@ -198,7 +198,9 @@ def long_press(label):
 
 
 def folder_list():
-    node("Архив на устройстве", allow_merged=True)
+    node("ProMax", allow_merged=True)
+    node("Локальные заметки", allow_merged=True)
+    node("Архив чатов", allow_merged=True)
     node("Каналы", allow_merged=True)
     node("Мира", allow_merged=True)
     # Archived room is deliberately the most recent fixture row. If leaked,
@@ -207,7 +209,7 @@ def folder_list():
 
 
 def open_archive():
-    tap("Архив на устройстве", allow_merged=True)
+    tap("Архив чатов", allow_merged=True)
     node("Семейный чат", allow_merged=True)
     absent("Мира", anchor="Семейный чат")
 
@@ -272,7 +274,7 @@ def capture():
             node("Контакты MAX", allow_merged=True)
             tap("Мира")
             node("ID MAX: 902", allow_merged=True)
-            node("Дата регистрации:", allow_merged=True)
+            node("Дата регистрации", allow_merged=True)
             if scene == "demo-profile":
                 node("Био, номер и истории ещё не подключены.", allow_merged=True)
         elif scene == "self-profile":

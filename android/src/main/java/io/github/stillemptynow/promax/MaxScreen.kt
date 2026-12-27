@@ -105,11 +105,9 @@ import java.util.Date
         }
         return
     }
-    if (client.stage == Stage.READY) Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
-        ProMaxPageTitle("Чаты",Modifier.weight(1f))
-        if (client.stage==Stage.READY) IconButton(enabled = !client.busy,onClick = { client.authenticate("") }) { Icon(Icons.Default.Refresh,"Синхронизация") }
-        Box {
-            IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert,"Меню") }
+    if (client.stage == Stage.READY) {
+        ChatListHeader(syncEnabled=!client.busy,onSync={ client.authenticate("") }) {
+            ChatListChromeButton("Меню",Icons.Default.MoreVert) { menu=true }
             DropdownMenu(expanded = menu,onDismissRequest = { menu = false }) {
                 if (client.liveAccounts) DropdownMenuItem(text = { Text("Сменить или добавить аккаунт") },
                     enabled = !client.busy, onClick = { menu = false; client.chooseAccount() })
@@ -208,81 +206,86 @@ import java.util.Date
     } else {
         val state = key(folders) { folders?.state?.collectAsState()?.value ?:
             if (client.liveAccounts) FolderState() else FolderState(archived=emptySet()) }
-        val id = ContactMetadata.parseID(lookup)
-        if (state.archived!=null) {
-            ProMaxCompactSearch(lookup,{lookup = it},"Чаты, сообщения или ID",Modifier.fillMaxWidth())
-            if (id != null) TextButton(enabled=client.captureProfile(id)!=null,onClick = { lookupContact = client.captureProfile(id) }) { Text("Найти пользователя MAX по ID $id") }
-        }
-        val archived = state.archived.orEmpty()
-        val tabs = remember(client.rooms, state.list, state.archived) {
-            state.visibleTabs(client.rooms.values)
-        }
-        val active = tabs.firstOrNull { it.id == tab }
-        LaunchedEffect(active, tab) { if (active == null) tab = null }
-        var selected by remember(folders, active, archive, lookup) { mutableStateOf(emptySet<Long>()) }
-        val choose: (String?) -> Unit = { tab = it; archive = false; lookup = "" }
-        BackHandler(enabled = selected.isNotEmpty() || archive) {
-            if (selected.isNotEmpty()) selected = emptySet() else choose(null)
-        }
-        if (folders != null) ChatFolderBar(state, tabs, active?.id, archive, selected, choose,
-            retry = { client.retryFolders(folders) },
-            cancel = { selected = emptySet() }, move = { add ->
-                client.changeArchive(folders, selected, add)
-                selected = emptySet()
-            })
-        val rooms = remember(client.rooms, active, archive, state.archived, lookup, client.lockedChats) {
-            val safe = if (client.liveAccounts) privateListRows(client.rooms.values,client.lockedChats,lookup.isNotBlank())
-                       else client.rooms.values
-            state.visibleRooms(safe, active, archive, lookup, id)
-        }
-        val showArchive = folders != null && state.archived != null && !archive && active == null && lookup.isBlank()
-        val roomDesign = client.designPreview?.takeIf { it.scene == OfflineDesignScene.ROOMS }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (state.archived==null) {
-                if (state.archiveError) ProMaxState("Архив недоступен","Повторите чтение локального архива, чтобы восстановить список чатов.",
-                    Modifier.align(Alignment.Center))
-                else CircularProgressIndicator(Modifier.align(Alignment.Center))
-            } else if (rooms.isEmpty() && roomDesign == null && !showArchive) {
-                val searching = lookup.isNotBlank()
-                ProMaxState(
-                    if (client.busy) "Обновляем чаты" else if (searching) "Чаты не найдены" else if (archive) "Архив пуст" else "Нет чатов",
-                    if (client.busy) "Получаем список из MAX" else if (searching) "Попробуйте другое имя или ID." else if (archive) "Удерживайте чат в списке и выберите «В архив»." else "В этом разделе пока нет чатов.",
-                    Modifier.align(Alignment.Center),loading=client.busy
-                )
-            } else LazyColumn(Modifier.fillMaxSize(), state = key(active?.id, archive, folders) { rememberLazyListState() }) {
-                if (showArchive) item(key = "local-archive") {
-                    TextButton(onClick = { archive = true }, modifier = Modifier.fillMaxWidth(), enabled = selected.isEmpty()) {
-                        Text("Архив на устройстве", Modifier.weight(1f))
-                        Text("›")
+        Column(Modifier.widthIn(max=720.dp).fillMaxWidth().align(Alignment.CenterHorizontally)
+            .weight(1f),verticalArrangement=Arrangement.spacedBy(7.dp)) {
+            val id = ContactMetadata.parseID(lookup)
+            if (state.archived!=null) {
+                ProMaxCompactSearch(lookup,{lookup = it},"Поиск по чатам или ID",Modifier.fillMaxWidth())
+                if (id != null) TextButton(enabled=client.captureProfile(id)!=null,onClick = { lookupContact = client.captureProfile(id) }) { Text("Найти пользователя MAX по ID $id") }
+            }
+            val archived = state.archived.orEmpty()
+            val tabs = remember(client.rooms, state.list, state.archived) {
+                state.visibleTabs(client.rooms.values)
+            }
+            val active = tabs.firstOrNull { it.id == tab }
+            LaunchedEffect(active, tab) { if (active == null) tab = null }
+            var selected by remember(folders, active, archive, lookup) { mutableStateOf(emptySet<Long>()) }
+            val choose: (String?) -> Unit = { tab = it; archive = false; lookup = "" }
+            BackHandler(enabled = selected.isNotEmpty() || archive) {
+                if (selected.isNotEmpty()) selected = emptySet() else choose(null)
+            }
+            if (folders != null) ChatFolderBar(state, tabs, active?.id, archive, selected, choose,
+                retry = { client.retryFolders(folders) },
+                cancel = { selected = emptySet() }, move = { add ->
+                    client.changeArchive(folders, selected, add)
+                    selected = emptySet()
+                })
+            val rooms = remember(client.rooms, active, archive, state.archived, lookup, client.lockedChats) {
+                val safe = if (client.liveAccounts) privateListRows(client.rooms.values,client.lockedChats,lookup.isNotBlank())
+                           else client.rooms.values
+                state.visibleRooms(safe, active, archive, lookup, id)
+            }
+            val showArchive = folders != null && state.archived != null && !archive && active == null && lookup.isBlank()
+            val roomDesign = client.designPreview?.takeIf { it.scene == OfflineDesignScene.ROOMS }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (state.archived==null) {
+                    if (state.archiveError) ProMaxState("Архив недоступен","Повторите чтение локального архива, чтобы восстановить список чатов.",
+                        Modifier.align(Alignment.Center))
+                    else CircularProgressIndicator(Modifier.align(Alignment.Center))
+                } else if (rooms.isEmpty() && roomDesign == null && !showArchive) {
+                    val searching = lookup.isNotBlank()
+                    ProMaxState(
+                        if (client.busy) "Обновляем чаты" else if (searching) "Чаты не найдены" else if (archive) "Архив пуст" else "Нет чатов",
+                        if (client.busy) "Получаем список из MAX" else if (searching) "Попробуйте другое имя или ID." else if (archive) "Удерживайте чат в списке и выберите «В архив»." else "В этом разделе пока нет чатов.",
+                        Modifier.align(Alignment.Center),loading=client.busy
+                    )
+                } else LazyColumn(Modifier.fillMaxSize(), state = key(active?.id, archive, folders) { rememberLazyListState() }) {
+                    if (showArchive) item(key = "local-archive") {
+                        DeviceListDestination("Архив чатов","На этом устройстве",R.drawable.list_archive,
+                            selected.isEmpty(),{ archive=true })
                     }
-                    ProMaxDivider()
-                }
-                if (roomDesign != null) item(key = "demo-archive") { roomDesign.Content() }
-                items(rooms,key = { it.id }) { row ->
-                    val checked = row.id in selected
-                    val toggle: () -> Unit = { selected = if (checked) selected - row.id else selected + row.id }
-                    val action = if (folders == null || state.archived == null || state.saving || row.id == 0L) {
-                        Modifier.clickable { if (selected.isEmpty()) client.openRoom = row.id }
-                    } else Modifier.combinedClickable(onLongClickLabel = "Выбрать чат", onLongClick = toggle,
-                        onClick = { if (selected.isEmpty()) client.openRoom = row.id else toggle() })
-                    Row(Modifier.fillMaxWidth().heightIn(min=72.dp).then(action).padding(vertical=7.dp),
-                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                        if (selected.isNotEmpty()) Checkbox(checked, onCheckedChange = null)
-                        ProMaxAvatar(row.peer ?: row.id,row.title,48.dp)
-                        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                Text(row.title,Modifier.weight(1f),fontSize=16.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
-                                val time = remember(row.time) { proMaxRoomTime(row.time) }
-                                time?.let { Text(it,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1) }
-                            }
-                            if (!archive && row.id in archived) Text("В архиве на устройстве",
-                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            val type = when (row.folderType) { "GROUP", "CHAT" -> "Группа"; "CHANNEL" -> "Канал"; else -> null }
-                            val preview = if (client.locked(row.id)) "Чат закрыт" else listOfNotNull(type,row.preview.takeIf { it.isNotBlank() }).joinToString(" · ")
-                            if (preview.isNotBlank()) Text(preview,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,fontSize=14.sp,overflow=TextOverflow.Ellipsis)
+                    if (state.archived!=null && !archive && active==null && lookup.isBlank() && selected.isEmpty()) {
+                        item(key="device-notes") {
+                            DeviceListDestination("Локальные заметки","Только на устройстве",R.drawable.list_notes,true,local)
                         }
                     }
-                    ProMaxDivider(Modifier.padding(start=60.dp))
+                    if (roomDesign != null) item(key = "demo-archive") { roomDesign.Content() }
+                    items(rooms,key = { it.id }) { row ->
+                        val checked = row.id in selected
+                        val toggle: () -> Unit = { selected = if (checked) selected - row.id else selected + row.id }
+                        val action = if (folders == null || state.archived == null || state.saving || row.id == 0L) {
+                            Modifier.clickable { if (selected.isEmpty()) client.openRoom = row.id }
+                        } else Modifier.combinedClickable(onLongClickLabel = "Выбрать чат", onLongClick = toggle,
+                            onClick = { if (selected.isEmpty()) client.openRoom = row.id else toggle() })
+                        Row(Modifier.fillMaxWidth().heightIn(min=61.dp).then(action).padding(vertical=6.dp),
+                            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                            if (selected.isNotEmpty()) Checkbox(checked, onCheckedChange = null)
+                            ListMonogram(row.title,44.dp)
+                            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                    Text(row.title,Modifier.weight(1f),fontSize=16.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                    val time = remember(row.time) { proMaxRoomTime(row.time) }
+                                    time?.let { Text(it,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1) }
+                                }
+                                if (!archive && row.id in archived) Text("В архиве на устройстве",
+                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                val type = when (row.folderType) { "GROUP", "CHAT" -> "Группа"; "CHANNEL" -> "Канал"; else -> null }
+                                val preview = if (client.locked(row.id)) "Чат закрыт" else listOfNotNull(type,row.preview.takeIf { it.isNotBlank() }).joinToString(" · ")
+                                if (preview.isNotBlank()) Text(preview,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,fontSize=14.sp,overflow=TextOverflow.Ellipsis)
+                            }
+                        }
+                        ProMaxDivider(Modifier.padding(start=56.dp))
+                    }
                 }
             }
         }

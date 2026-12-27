@@ -31,12 +31,10 @@ internal fun ChatFolderBar(
             Text("Архив на устройстве", style = MaterialTheme.typography.titleSmall)
         }
     } else if (tabs.isNotEmpty()) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            item { FilterChip(selected == null, { choose(null) }, { Text("Все") }) }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            item { ListFilter("Все", selected == null) { choose(null) } }
             items(tabs, key = { it.id }) { tab ->
-                FilterChip(selected == tab.id, { choose(tab.id) }, {
-                    Text(tab.title, Modifier.widthIn(max = 168.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                })
+                ListFilter(tab.title, selected == tab.id) { choose(tab.id) }
             }
         }
     }

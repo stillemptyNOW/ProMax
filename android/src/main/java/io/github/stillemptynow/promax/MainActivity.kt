@@ -362,7 +362,7 @@ class MainActivity : ComponentActivity() {
                                     Row(verticalAlignment=Alignment.CenterVertically) {
                                         Row(Modifier.weight(1f).heightIn(min=56.dp).clickable(enabled=!client.busy) { selectedProfile=client.captureProfile(id) }.padding(vertical=4.dp),
                                             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                                            ProMaxAvatar(id,name,40.dp)
+                                            ListMonogram(name,44.dp)
                                             Text(name,fontSize=16.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
                                         }
                                         if (room != null) IconButton(onClick={
@@ -374,7 +374,7 @@ class MainActivity : ComponentActivity() {
                                             Icon(Icons.Default.Email,"Открыть чат",modifier=Modifier.size(20.dp),tint=accent)
                                         }
                                     }
-                                    ProMaxDivider(Modifier.padding(start=52.dp))
+                                    ProMaxDivider(Modifier.padding(start=56.dp))
                                 }
 
                             }
