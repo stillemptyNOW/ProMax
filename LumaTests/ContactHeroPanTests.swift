@@ -1,0 +1,130 @@
+import XCTest
+@testable import ProMax
+
+final class ContactHeroPanTests: XCTestCase {
+    private let compact = ContactHeroMotion.CoverHit(rect:CGRect(x:157,y:129,width:88,height:88),radius:44)
+    private let start = CGPoint(x:201,y:194.12) // 0.74 of the actual compact frame
+
+    private func admission(_ point:CGPoint? = nil,cover:ContactHeroMotion.CoverHit? = nil,
+                           hasProfile:Bool = true,pinned:Bool = false) -> ContactHeroMotion.DragAdmission {
+        .init(start:point ?? start,cover:cover ?? compact,informationStart:346,hasProfile:hasProfile,pinned:pinned)
+    }
+
+    private func trace(_ offsets:[CGSize]) throws -> ContactHeroMotion.PanProgress {
+        var tracker = ContactHeroMotion.PanTracker()
+        for value in offsets.dropLast() { tracker.sample(admission:admission(),translation:value) }
+        return try XCTUnwrap(tracker.finish(start:start,translation:try XCTUnwrap(offsets.last)))
+    }
+
+    func testNativeSidewaysCoordinatesAndNoReclassificationFromACurvingTrace() throws {
+        let sideways = try trace([CGSize(width:17,height:-2),CGSize(width:42,height:-4),CGSize(width:84,height:-9)])
+        XCTAssertEqual(sideways.axis,.rejected)
+        XCTAssertEqual(sideways.coverDrag,0)
+        XCTAssertFalse(sideways.coverSettles(expanded:false,predicted:CGSize(width:0,height:-300)))
+        XCTAssertTrue(sideways.coverSettles(expanded:true,predicted:CGSize(width:0,height:300)))
+
+        let bent = try trace([CGSize(width:24,height:-3),CGSize(width:52,height:-12),CGSize(width:35,height:-96)])
+        XCTAssertEqual(bent.axis,.rejected,"A later vertical sample must not relabel an already horizontal pan")
+        XCTAssertFalse(bent.coverSettles(expanded:false,predicted:CGSize(width:10,height:-160)))
+        // The unlatched baseline's final-sample classifier would toggle here.
+        XCTAssertTrue(ContactHeroMotion.settle(expanded:false,
+            drag:ContactHeroMotion.verticalCoverDrag(bent.translation),predicted:-160))
+    }
+
+    func testNativeUpwardAndReverseDownwardRetainTheirOwnAxisAcrossSampleNoise() throws {
+        let up = try trace([CGSize(width:2,height:-9),CGSize(width:3,height:-18),
+                            CGSize(width:7,height:-51),CGSize(width:0,height:-90)])
+        XCTAssertEqual(up.axis,.vertical); XCTAssertEqual(up.coverDrag,-90)
+        XCTAssertTrue(up.coverSettles(expanded:false,predicted:CGSize(width:12,height:-105)))
+        let down = try trace([CGSize(width:0,height:17),CGSize(width:3,height:45),CGSize(width:0,height:100)])
+        XCTAssertEqual(down.axis,.vertical); XCTAssertEqual(down.coverDrag,100)
+        XCTAssertFalse(down.coverSettles(expanded:true,predicted:CGSize(width:0,height:125)))
+    }
+
+    func testDiagonalAndVerticalThenSidewaysAndNonFiniteRemainHarmless() throws {
+        let diagonal = try trace([CGSize(width:12,height:-12),CGSize(width:42,height:-48),CGSize(width:0,height:-100)])
+        XCTAssertEqual(diagonal.axis,.rejected); XCTAssertFalse(diagonal.coverSettles(expanded:false,predicted:.zero))
+        let lateralEnd = try trace([CGSize(width:2,height:-20),CGSize(width:10,height:-80),CGSize(width:90,height:-9)])
+        XCTAssertEqual(lateralEnd.axis,.vertical); XCTAssertEqual(lateralEnd.coverDrag,0)
+        XCTAssertFalse(lateralEnd.coverSettles(expanded:false,predicted:CGSize(width:0,height:-200)))
+        let invalid = try trace([CGSize(width:1,height:-20),CGSize(width:CGFloat.nan,height:-100),CGSize(width:0,height:-100)])
+        XCTAssertEqual(invalid.axis,.rejected); XCTAssertFalse(invalid.coverSettles(expanded:false,predicted:.zero))
+        let tiny = try trace([CGSize(width:0,height:-5),CGSize(width:0,height:-9)])
+        XCTAssertEqual(tiny.axis,.pending); XCTAssertFalse(tiny.coverSettles(expanded:false,predicted:CGSize(width:0,height:-900)))
+    }
+
+    func testLaneCapturedBeforeTheArtworkOrInformationMoves() throws {
+        var track = ContactHeroMotion.PanTracker()
+        let fixed = track.sample(admission:admission(),translation:CGSize(width:2,height:-20))
+        let moved = ContactHeroMotion.CoverHit(rect:CGRect(x:0,y:-30,width:402,height:120),radius:0)
+        let reread = admission(cover:moved)
+        XCTAssertNotEqual(reread.lane,.avatar)
+        let next = track.sample(admission:reread,translation:CGSize(width:1,height:-60))
+        XCTAssertEqual(next.token,fixed.token)
+        XCTAssertEqual(next.admission.lane,.avatar)
+        let end = try XCTUnwrap(track.finish(start:start,translation:CGSize(width:0,height:-90)))
+        XCTAssertTrue(end.coverSettles(expanded:false,predicted:.zero))
+        XCTAssertNil(track.active)
+    }
+
+    func testCancelledPanNeverCommitsAndLateCancellationCannotClearSameStartNextPan() throws {
+        var track = ContactHeroMotion.PanTracker()
+        let first = track.sample(admission:admission(),translation:CGSize(width:0,height:-80))
+        track.cancel(token:first.token)
+        XCTAssertNil(track.active)
+        XCTAssertNil(track.finish(start:start,translation:CGSize(width:0,height:-150)),"Cancellation must not recreate admission")
+        let second = track.sample(admission:admission(),translation:CGSize(width:18,height:1))
+        XCTAssertNotEqual(second.token,first.token)
+        track.cancel(token:first.token)
+        XCTAssertEqual(track.active?.token,second.token,"Delayed cleanup must not erase a newer gesture from the same point")
+        XCTAssertNil(track.finish(start:CGPoint(x:300,y:300),translation:CGSize(width:0,height:-90)))
+        let end = try XCTUnwrap(track.finish(start:start,translation:CGSize(width:18,height:1)))
+        XCTAssertFalse(end.coverSettles(expanded:false,predicted:CGSize(width:0,height:-150)))
+        XCTAssertNil(track.finish(start:start,translation:CGSize(width:18,height:1)))
+    }
+
+    func testASecondGestureBeforeDeferredCleanupHasFreshAxisEvenAtIdenticalStart() throws {
+        var track = ContactHeroMotion.PanTracker()
+        let old = track.sample(admission:admission(),translation:CGSize(width:18,height:1))
+        track.retire(token:old.token)
+        let fresh = track.sample(admission:admission(),translation:CGSize(width:1,height:-20))
+        XCTAssertNotEqual(fresh.token,old.token)
+        XCTAssertEqual(fresh.axis,.vertical)
+        track.cancel(token:old.token)
+        let ended = try XCTUnwrap(track.finish(start:start,translation:CGSize(width:0,height:-90)))
+        XCTAssertTrue(ended.coverSettles(expanded:false,predicted:.zero))
+    }
+
+    func testSuccessfulEndCanArriveAfterGestureStateRetirementBeforeCleanup() throws {
+        var track = ContactHeroMotion.PanTracker()
+        let active = track.sample(admission:admission(),translation:CGSize(width:0,height:-30))
+        track.retire(token:active.token)
+        let completed = try XCTUnwrap(track.finish(start:start,translation:CGSize(width:0,height:-90)))
+        XCTAssertTrue(completed.coverSettles(expanded:false,predicted:.zero))
+        track.cancel(token:active.token)
+        XCTAssertNil(track.active)
+    }
+
+    func testOnlyARealTapInsideTheUnobscuredCoverCanToggle() {
+        func accepted(_ point:CGPoint,profile:Bool = true,pinned:Bool = false) -> Bool {
+            ContactHeroMotion.coverTap(at:point,cover:compact,hasProfile:profile,pinned:pinned)
+        }
+        XCTAssertTrue(accepted(start))
+        XCTAssertFalse(accepted(CGPoint(x:158,y:130)))
+        XCTAssertFalse(accepted(CGPoint(x:201,y:316)))
+        XCTAssertFalse(accepted(CGPoint(x:201,y:390)))
+        XCTAssertFalse(accepted(start,profile:false)); XCTAssertFalse(accepted(start,pinned:true))
+        XCTAssertFalse(accepted(CGPoint(x:CGFloat.nan,y:131)))
+    }
+
+    func testInformationAndIgnoredLanesDoNotDriveTheCoverEvenWithVerticalTravel() {
+        for point in [CGPoint(x:201,y:300),CGPoint(x:201,y:400)] {
+            var tracker = ContactHeroMotion.PanTracker()
+            let preview = tracker.sample(admission:admission(point),translation:CGSize(width:0,height:-90))
+            XCTAssertNotEqual(preview.admission.lane,.avatar)
+            XCTAssertEqual(preview.axis,.vertical)
+            XCTAssertEqual(preview.coverDrag,0)
+            XCTAssertFalse(preview.coverSettles(expanded:false,predicted:CGSize(width:0,height:-200)))
+        }
+    }
+}

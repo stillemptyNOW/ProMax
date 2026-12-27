@@ -75,6 +75,78 @@ enum ContactHeroMotion {
         }
     }
 
+    // Direction belongs to the physical pan, not its final sample. Once a
+    // horizontal or diagonal drag wins, a later bend or bad momentum estimate
+    // must not reinterpret it as an avatar action. Keep the original hit lane.
+    enum PanAxis: Equatable { case pending, vertical, rejected }
+
+    struct PanProgress: Equatable {
+        let admission: DragAdmission
+        let token = UUID()
+        private(set) var axis: PanAxis = .pending
+        private(set) var translation: CGSize = .zero
+
+        mutating func record(_ value: CGSize) {
+            translation = value
+            let x = value.width, y = value.height
+            guard x.isFinite,y.isFinite else { axis = .rejected; return }
+            if axis == .pending, hypot(x,y) >= 16 {
+                axis = abs(y) > abs(x)*1.25 ? .vertical : .rejected
+            }
+        }
+
+        var coverDrag: CGFloat {
+            guard admission.lane == .avatar,axis == .vertical else { return 0 }
+            return verticalCoverDrag(translation)
+        }
+
+        func coverSettles(expanded:Bool,predicted:CGSize) -> Bool {
+            settle(expanded:expanded,drag:coverDrag,predicted:verticalCoverDrag(predicted))
+        }
+    }
+
+    struct PanTracker {
+        private(set) var active: PanProgress?
+        private var retiringToken: UUID?
+
+        @discardableResult
+        mutating func sample(admission:DragAdmission,translation:CGSize) -> PanProgress {
+            var progress: PanProgress
+            if let current = active,current.admission.start == admission.start,current.token != retiringToken {
+                progress = current
+            } else {
+                progress = PanProgress(admission:admission)
+            }
+            progress.record(translation)
+            active = progress
+            retiringToken = nil
+            return progress
+        }
+
+        // SwiftUI resets GestureState on successful completion and cancellation.
+        // Mark that exact incarnation retiring before deferred cleanup;
+        // onEnded may still consume it, but a new pan never inherits its axis.
+        mutating func retire(token:UUID) {
+            if active?.token == token { retiringToken = token }
+        }
+
+        mutating func finish(start:CGPoint,translation:CGSize) -> PanProgress? {
+            guard var progress = active,progress.admission.start == start else { return nil }
+            active = nil
+            retiringToken = nil
+            progress.record(translation)
+            return progress
+        }
+
+        mutating func cancel(token:UUID) {
+            if active?.token == token { active = nil; retiringToken = nil }
+        }
+    }
+
+    static func coverTap(at point:CGPoint,cover:CoverHit,hasProfile:Bool,pinned:Bool) -> Bool {
+        hasProfile && !pinned && cover.contains(point)
+    }
+
     // Only the avatar owns this gesture. Swiping the surrounding information
     // remains normal scrolling. Measure in the stable viewport, not in the
     // animated artwork's shrinking/growing coordinate system.
@@ -255,7 +327,7 @@ struct MaxContactProfile: View {
     private var coverDrag: CGFloat = 0
     @GestureState private var profileDragActive = false
     @State private var toggleHit = ContactHeroMotion.CoverHit.none
-    @State private var dragAdmission: ContactHeroMotion.DragAdmission?
+    @State private var profilePan = ContactHeroMotion.PanTracker()
     private let profileCoordinateSpace = "promax-contact-profile-scroll"
     private let profileTopID = "promax-contact-profile-top"
 
@@ -306,10 +378,57 @@ struct MaxContactProfile: View {
         }
     }
 
-    private func admission(at start:CGPoint) -> ContactHeroMotion.DragAdmission {
-        if let captured = dragAdmission,captured.start == start { return captured }
-        return .init(start:start,cover:toggleHit,informationStart:1+heroHeight+scrollOffset,
-                     hasProfile:hasProfile,pinned:shortHeroPinned)
+    private func admission(at start:CGPoint,viewportTop:CGFloat) -> ContactHeroMotion.DragAdmission {
+        .init(start:start,cover:toggleHit,informationStart:viewportTop+1+heroHeight+scrollOffset,
+              hasProfile:hasProfile,pinned:shortHeroPinned)
+    }
+
+    private func profileDrag(viewport:GeometryProxy,proxy:ScrollViewProxy) -> some Gesture {
+        DragGesture(minimumDistance:16,coordinateSpace:.global)
+            .updating($profileDragActive) { _,state,_ in state = true }
+            .updating($coverDrag) { value,state,transaction in
+                transaction.animation = nil
+                var preview = profilePan
+                state = preview.sample(
+                    admission:admission(at:value.startLocation,viewportTop:viewport.frame(in:.global).minY),
+                    translation:value.translation).coverDrag
+            }
+            .onChanged { value in
+                profilePan.sample(
+                    admission:admission(at:value.startLocation,viewportTop:viewport.frame(in:.global).minY),
+                    translation:value.translation)
+            }
+            .onEnded { value in
+                guard let completed = profilePan.finish(start:value.startLocation,translation:value.translation),
+                      completed.axis == .vertical,hasProfile else { return }
+                switch completed.admission.lane {
+                case .avatar:
+                    guard !shortHeroPinned else { return }
+                    let next = completed.coverSettles(expanded:coverExpanded,predicted:value.predictedEndTranslation)
+                    if next != coverExpanded { settleCover(next,proxy:proxy) }
+                case .information:
+                    let transition = ContactHeroMotion.shortProfileTransition(
+                        pinned:shortHeroPinned,dragX:value.translation.width,
+                        dragY:value.translation.height,viewportHeight:viewport.size.height,
+                        heroHeight:heroHeight,contentHeight:profileContentHeight,offset:scrollOffset)
+                    switch transition {
+                    case .pin: setShortHeroPinned(true,proxy:proxy)
+                    case .restore: setShortHeroPinned(false,proxy:proxy)
+                    case .unchanged: break
+                    }
+                case .ignored:
+                    break
+                }
+            }
+    }
+
+    private func profileTap(proxy:ScrollViewProxy) -> some Gesture {
+        SpatialTapGesture(coordinateSpace:.global)
+            .onEnded { value in
+                guard ContactHeroMotion.coverTap(at:value.location,cover:toggleHit,
+                                                   hasProfile:hasProfile,pinned:shortHeroPinned) else { return }
+                settleCover(!coverExpanded,proxy:proxy)
+            }
     }
 
     private func profilePage(proxy:ScrollViewProxy) -> some View {
@@ -355,56 +474,22 @@ struct MaxContactProfile: View {
             .accessibilityIdentifier("profile-scroll")
             .defaultScrollAnchor(.top)
             .contentMargins(.top,0,for:.scrollContent)
-            // Observe both actions on the scroll surface. An avatar Button's
-            // nested DragGesture lost the vertical pan on iOS 26. Admission is
-            // measured at its start and kept even if the native scroll or
-            // interactive artwork changes the geometry during that pan.
+            // One mutually exclusive physical recognizer on the stable
+            // scroll surface. A horizontal drag cannot fall through as a
+            // Button activation; a normal tap still has its own hit check.
+            // Simultaneous with native scrolling, exclusive only with itself.
             .simultaneousGesture(
-                DragGesture(minimumDistance:16,coordinateSpace:.named(profileCoordinateSpace))
-                    .updating($profileDragActive) { _,state,_ in state = true }
-                    .updating($coverDrag) { value,state,transaction in
-                        transaction.animation = nil
-                        state = admission(at:value.startLocation).lane == .avatar
-                            ? ContactHeroMotion.verticalCoverDrag(value.translation) : 0
-                    }
-                    .onChanged { value in
-                        if dragAdmission?.start != value.startLocation {
-                            dragAdmission = admission(at:value.startLocation)
-                        }
-                    }
-                    .onEnded { value in
-                        let captured = admission(at:value.startLocation)
-                        defer { dragAdmission = nil }
-                        switch captured.lane {
-                        case .avatar:
-                            guard hasProfile,!shortHeroPinned else { return }
-                            let next = ContactHeroMotion.settle(expanded:coverExpanded,
-                                drag:ContactHeroMotion.verticalCoverDrag(value.translation),
-                                predicted:ContactHeroMotion.verticalCoverDrag(value.predictedEndTranslation))
-                            if next != coverExpanded { settleCover(next,proxy:proxy) }
-                        case .information:
-                            guard hasProfile else { return }
-                            let transition = ContactHeroMotion.shortProfileTransition(
-                                pinned:shortHeroPinned,dragX:value.translation.width,
-                                dragY:value.translation.height,viewportHeight:viewport.size.height,
-                                heroHeight:heroHeight,contentHeight:profileContentHeight,offset:scrollOffset)
-                            switch transition {
-                            case .pin: setShortHeroPinned(true,proxy:proxy)
-                            case .restore: setShortHeroPinned(false,proxy:proxy)
-                            case .unchanged: break
-                            }
-                        case .ignored:
-                            break
-                        }
-                    }
+                profileDrag(viewport:viewport,proxy:proxy).exclusively(before:profileTap(proxy:proxy))
             )
             .onChange(of:profileDragActive) { _,active in
-                guard !active,let captured = dragAdmission else { return }
-                // A cancelled gesture has no onEnded. Give a normal onEnded
-                // its synchronous delivery first; never clear a newer pan.
+                guard !active,let token = profilePan.active?.token else { return }
+                profilePan.retire(token:token)
+                // SwiftUI cancellation has no onEnded. Give the synchronous
+                // completion a chance first; a stale cancellation must not
+                // clear a subsequent gesture with the same starting point.
                 Task { @MainActor in
                     await Task.yield()
-                    if !profileDragActive,dragAdmission == captured { dragAdmission = nil }
+                    if !profileDragActive { profilePan.cancel(token:token) }
                 }
             }
             .onPreferenceChange(ContactHeroToggleHitKey.self) { toggleHit = $0 }
@@ -460,7 +545,7 @@ struct MaxContactProfile: View {
         .task(id: "\(session.account):\(id)") {
             coverExpanded = false
             shortHeroPinned = false
-            dragAdmission = nil
+            profilePan = .init()
             found = nil
             loading = true
             failed = false
@@ -575,19 +660,22 @@ struct MaxContactProfile: View {
             ZStack(alignment:.top) {
                 profileCoverArtwork(shape:shape,width:coverWidth,height:coverHeight,
                                     overlap:overlap,progress:progress)
-                Button { settleCover(!coverExpanded) } label: {
-                    shape.fill(Color.clear)
-                        .frame(width:coverWidth,height:hitHeight)
-                        .contentShape(shape)
-                }
-                .buttonStyle(.plain)
+                // Physical touches are handled by the exclusive viewport
+                // gesture, not a second Button recognizer. Preserve native
+                // accessibility activation, role, value and hit bounds.
+                shape.fill(Color.clear)
+                    .frame(width:coverWidth,height:hitHeight)
+                    .contentShape(shape)
+                .accessibilityElement(children:.ignore)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { settleCover(!coverExpanded) }
                 .accessibilityLabel(Text(coverExpanded ? "Свернуть оформление профиля" : "Развернуть оформление профиля"))
                 .accessibilityValue(Text(coverExpanded ? "Развёрнуто" : "Свёрнуто"))
                 .accessibilityIdentifier("profile-hero-toggle")
                 .background {
                     GeometryReader { hit in
                         Color.clear.preference(key:ContactHeroToggleHitKey.self,
-                            value:.init(rect:hit.frame(in:.named(profileCoordinateSpace)),radius:radius))
+                            value:.init(rect:hit.frame(in:.global),radius:radius))
                     }.allowsHitTesting(false)
                 }
             }
