@@ -307,12 +307,17 @@ internal fun NativeComposerRecordButton(
     }
 }
 
-internal enum class ComposerGlyph { PAPERCLIP, EMOJI, MIC, VIDEO }
+internal enum class ComposerGlyph { PAPERCLIP, EMOJI, MIC, VIDEO, SEND }
 
 /** Small, locally drawn geometric symbols; no extended icon dependency. */
 @Composable
 internal fun NativeComposerGlyph(glyph:ComposerGlyph,label:String?) {
-    val tint=MaterialTheme.colorScheme.onSurfaceVariant
+    val tint=when {
+        glyph==ComposerGlyph.SEND -> Color.Black
+        LocalProMaxAppearance.current!=NativeAppearance.oled -> MaterialTheme.colorScheme.onSurfaceVariant
+        glyph==ComposerGlyph.EMOJI -> Color(0xffb8b8b8)
+        else -> Color.White
+    }
     Canvas(Modifier.size(22.dp).then(if(label==null) Modifier else Modifier.semantics { contentDescription=label })) {
         val w=size.width/24f
         val stroke=Stroke(width=1.8f*w,cap=StrokeCap.Round)
@@ -329,9 +334,21 @@ internal fun NativeComposerGlyph(glyph:ComposerGlyph,label:String?) {
                 drawPath(path,tint,style=stroke)
             }
             ComposerGlyph.EMOJI -> {
-                drawCircle(tint,10f*w,p(12f,12f),style=stroke)
-                drawCircle(tint,1.3f*w,p(8f,9f));drawCircle(tint,1.3f*w,p(16f,9f))
-                drawArc(tint,15f,150f,false,p(6.5f,9f),Size(11f*w,10f*w),style=stroke)
+                val h=size.height
+                val e=size.width
+                val path=Path().apply {
+                    moveTo(.5f*e,.07f*h)
+                    cubicTo(.78f*e,.07f*h,.92f*e,.25f*h,.92f*e,.48f*h)
+                    quadraticTo(.92f*e,.66f*h,.80f*e,.76f*h)
+                    lineTo(.55f*e,.91f*h)
+                    quadraticTo(.08f*e,.94f*h,.08f*e,.50f*h)
+                    quadraticTo(.08f*e,.07f*h,.50f*e,.07f*h);close()
+                    moveTo(.55f*e,.91f*h);quadraticTo(.49f*e,.65f*h,.80f*e,.76f*h)
+                }
+                drawPath(path,tint,style=stroke)
+            }
+            ComposerGlyph.SEND -> {
+                line(12f,20f,12f,4f);line(12f,4f,5f,11f);line(12f,4f,19f,11f)
             }
             ComposerGlyph.MIC -> {
                 drawRoundRect(tint,p(9f,2f),Size(6f*w,13f*w),androidx.compose.ui.geometry.CornerRadius(3f*w),style=stroke)

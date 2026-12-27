@@ -77,7 +77,9 @@ internal class CaptureApplication : ProMaxApplication(), OfflineUiSnapshotSource
             message(4,viewer,time-360000,"выглядит классно ♥"),
             message(5,peer,time-300000,"Посмотрим макет вместе?"),
             message(6,viewer,time-240000,"Да, давай вечером.","Посмотрим макет вместе?"),
+            *if (name=="conversation") arrayOf(message(67,viewer,time-220000,"Напишу, когда поеду.")) else emptyArray(),
             message(7,peer,time,last),
+            *if (name=="conversation") arrayOf(message(78,viewer,time+30000,"Хорошо, жду")) else emptyArray(),
             message(8,viewer,time+60000,"Спасибо, уже открываю")
         )
         val dialog = JSONObject().put("id",room).put("type","DIALOG")

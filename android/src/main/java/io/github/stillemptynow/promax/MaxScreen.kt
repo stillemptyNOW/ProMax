@@ -8,6 +8,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,12 +22,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.Layout
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
@@ -310,8 +317,9 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
     val recording = remember(room.id,owner) { AndroidComposerRecordingModel(context) }
     val requestMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { recording.permissionResult(it) }
     val appearance = LocalProMaxAppearance.current
-    val composerSurface = if (appearance == NativeAppearance.oled) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surface
-    val composerEdge = MaterialTheme.colorScheme.outline
+    val oled = appearance == NativeAppearance.oled
+    val composerSurface = if (oled) Color(0xff262629) else MaterialTheme.colorScheme.surface
+    val composerEdge = if (oled) Color(0xff45454a) else MaterialTheme.colorScheme.outline
     var emojiMenu by remember { mutableStateOf(false) }
     ComposerRecordingLifecycle(recording)
     LaunchedEffect(client.stage,client.incoming,draft) {
@@ -587,7 +595,10 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
     BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
         val design = client.designPreview?.takeIf { it.scene == OfflineDesignScene.MEDIA || it.scene == OfflineDesignScene.SECURITY }
         val visibleRows = currentSearchResults ?: client.visibleMessages(room.id,rows.filter { it.text.contains(query,true) })
-        val maxBubbleWidth = minOf(maxWidth * 0.84f, 320.dp)
+        val maxBubbleWidth = if (oled) minOf((maxWidth-26.dp).coerceAtLeast(1.dp),
+            if (maxWidth>=576.dp) 390.dp else 288.dp) else minOf(maxWidth*.84f,320.dp)
+        val group = oled && query.isEmpty() && results == null && !searching
+        val zone = java.time.ZoneId.systemDefault()
         val selectionBubbleWidth = minOf(maxBubbleWidth,(maxWidth-48.dp).coerceAtLeast(0.dp))
         if (visibleRows.isEmpty() && design == null) {
             when {
@@ -603,13 +614,21 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
                     Modifier.align(Alignment.Center),action="Повторить загрузку",onAction={ client.load(room.id) })
             }
         } else LazyColumn(Modifier.fillMaxSize(),state=listState,reverseLayout=true,
-            verticalArrangement=Arrangement.spacedBy(4.dp,Alignment.Bottom),contentPadding=PaddingValues(vertical=4.dp)) {
+            verticalArrangement=Arrangement.spacedBy(if (oled) 3.dp else 4.dp,Alignment.Bottom),contentPadding=PaddingValues(vertical=5.dp)) {
             if (design != null) item(key="demo-visual-${design.scene}") { design.Content() }
-            items(visibleRows.asReversed(),key={it.id}) { row ->
+            itemsIndexed(visibleRows.asReversed(),key={_,row -> row.id}) { reverseIndex,row ->
+                val i = visibleRows.lastIndex-reverseIndex
+                val joinsPrevious = group && i>0 && visibleRows[i-1].let {
+                    ConversationOutline.canJoin(it.sender,it.time,row.sender,row.time,zone)
+                }
+                val joinsNext = group && i<visibleRows.lastIndex && visibleRows[i+1].let {
+                    ConversationOutline.canJoin(row.sender,row.time,it.sender,it.time,zone)
+                }
                 val own = row.sender == client.self
                 val selectable = !searching && results == null && !deleting && !sending && !recording.busy &&
                     client.canDeleteOwn(room.id,row)
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=if (own) Arrangement.End else Arrangement.Start,
+                Row(Modifier.fillMaxWidth().padding(top=if (oled && !joinsPrevious) 2.dp else 0.dp),
+                    horizontalArrangement=if (own) Arrangement.End else Arrangement.Start,
                     verticalAlignment=Alignment.CenterVertically) {
                     if (selectionMode) {
                         if (selectable || row.id in selectedDeletes) {
@@ -628,7 +647,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
                         if (own) Spacer(Modifier.weight(1f))
                     }
                     val width = if (selectionMode) selectionBubbleWidth else maxBubbleWidth
-                    LineBubble(client,room.id,row,own,room.peer == null,clock,width,
+                    LineBubble(client,room.id,row,own,room.peer == null && !joinsPrevious,clock,width,!joinsNext,
                         selectionMode,selectable,{selectDelete(row)}) { reply = client.reviewReply(room.id,row) }
                     if (selectionMode && !own) Spacer(Modifier.weight(1f))
                 }
@@ -710,15 +729,15 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
                 }
             }
         }
-        Row(Modifier.weight(1f).heightIn(min=48.dp).clip(RoundedCornerShape(24.dp))
-            .background(composerSurface).border(1.dp,composerEdge,RoundedCornerShape(24.dp)),
-            verticalAlignment=Alignment.Bottom) {
-            BasicTextField(draft,{draft=it},Modifier.weight(1f).padding(start=13.dp,top=12.dp,bottom=12.dp),
-                enabled=!sending && restored && !recording.busy,maxLines=5,
-                textStyle=MaterialTheme.typography.bodyMedium.copy(color=MaterialTheme.colorScheme.onSurface),
+        Row(Modifier.weight(1f).heightIn(min=48.dp).clip(RoundedCornerShape(23.dp))
+            .background(composerSurface).border(.8.dp,composerEdge,RoundedCornerShape(23.dp)),
+            verticalAlignment=Alignment.CenterVertically) {
+            BasicTextField(draft,{draft=it},Modifier.weight(1f).padding(start=14.dp,top=10.dp,bottom=10.dp),
+                enabled=!sending && restored && !recording.busy,maxLines=6,
+                textStyle=MaterialTheme.typography.bodyLarge.copy(color=MaterialTheme.colorScheme.onSurface),
                 cursorBrush=SolidColor(MaterialTheme.colorScheme.primary),decorationBox={ field ->
-                    Box { if (draft.isEmpty()) Text("Сообщение",color=MaterialTheme.colorScheme.onSurfaceVariant,
-                        style=MaterialTheme.typography.bodyMedium); field() }
+                    Box { if (draft.isEmpty()) Text("Сообщение",color=if (oled) Color(0xffa3a3a5) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        style=MaterialTheme.typography.bodyLarge); field() }
                 })
             Box {
                 IconButton(onClick={emojiMenu=true},enabled=!sending && restored && !recording.busy,
@@ -747,7 +766,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
                 }
             },
                 modifier=Modifier.size(48.dp).clip(CircleShape).background(ProMaxPalette.accent)) {
-                Icon(Icons.Default.Send,"Отправить в MAX",modifier=Modifier.size(22.dp),tint=Color.Black)
+                NativeComposerGlyph(ComposerGlyph.SEND,"Отправить в MAX")
             }
         } else {
             NativeComposerRecordButton(recording,enabled=!sending && restored,
@@ -795,7 +814,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
 }
 
 @OptIn(ExperimentalFoundationApi::class)
-@Composable private fun LineBubble(client:MaxClient,chat:Long,item:Line,own:Boolean,showSender:Boolean,clock:DateFormat,maxBubbleWidth:Dp,
+@Composable private fun LineBubble(client:MaxClient,chat:Long,item:Line,own:Boolean,showSender:Boolean,clock:DateFormat,maxBubbleWidth:Dp,terminal:Boolean,
     selectingDelete:Boolean,selectableDelete:Boolean,onSelect:()->Unit,reply:()->Unit) {
     val key = "${client.self}:$chat:${item.id}"
     val scope = rememberCoroutineScope()
@@ -825,23 +844,26 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
     Box {
         val appearance = LocalProMaxAppearance.current
         val outlined = appearance == NativeAppearance.oled
-        val tail = if (outlined) 4.dp else 6.dp
-        val corners = RoundedCornerShape(topStart=16.dp,topEnd=16.dp,
-            bottomStart=if (own) 16.dp else tail,bottomEnd=if (own) tail else 16.dp)
-        val fill = if (outlined) ProMaxPalette.black else if (own) ProMaxPalette.outgoing else ProMaxPalette.incoming(appearance)
+        val outline = remember(own,terminal) { ConversationBubbleShape(own,terminal) }
+        val corners = if (outlined) outline else RoundedCornerShape(topStart=16.dp,topEnd=16.dp,
+            bottomStart=if (own) 16.dp else 6.dp,bottomEnd=if (own) 6.dp else 16.dp)
+        val ink = if (outlined) Modifier.oledBubbleInk(outline) else Modifier.background(
+            if (own) ProMaxPalette.outgoing else ProMaxPalette.incoming(appearance),corners)
         val displayed = local ?: item.text
         val rendered = MessageFormat(displayed,if (local == null) item.spans else org.json.JSONArray()).render()
         val timestamp = item.time.takeIf { it in 1L..253_402_300_799_999L }?.let { clock.format(Date(it)) }
         val delivery = if (own && local == null) client.delivery(chat, item) else null
         val stamp = listOfNotNull("Локально".takeIf { local != null },timestamp).joinToString(" · ")
         val hasAddress = remember(displayed) { android.util.Patterns.WEB_URL.matcher(displayed).find() }
-        val inline = outlined && item.quote == null && !hasAddress && reaction.isBlank()
-        Column(Modifier.widthIn(max=maxBubbleWidth).clip(corners).background(fill)
-            .then(if (outlined) Modifier.border(1.dp,ProMaxPalette.oledMessageOutline,corners) else Modifier)
+        val inline = outlined && local == null && !hasAddress && reaction.isBlank()
+        Column(Modifier.widthIn(max=maxBubbleWidth).then(ink).clip(corners)
             .combinedClickable(enabled=!busy && (!selectingDelete || selectableDelete),
                 onLongClick={ if (selectingDelete) onSelect() else if (client.canInteractMessage(chat,item)) menu=true },
                 onClick={ if (selectingDelete) onSelect() })
-            .padding(horizontal=12.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+            .padding(start=if (!outlined) 12.dp else if (own) 9.dp else 15.dp,
+                end=if (!outlined) 12.dp else if (own) 15.dp else 9.dp,
+                top=if (outlined) 5.dp else 8.dp,bottom=if (outlined) 5.dp else 8.dp),
+            verticalArrangement=Arrangement.spacedBy(3.dp)) {
             if (!own && showSender) client.names[item.sender]?.let {
                 Text(it,color=ProMaxPalette.accent,fontSize=12.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
             }
@@ -849,13 +871,13 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
                 if (outlined) Row(Modifier.height(IntrinsicSize.Min).background(ProMaxPalette.oledQuote,RoundedCornerShape(8.dp))
                     .padding(end=6.dp,top=4.dp,bottom=4.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                     Box(Modifier.width(2.dp).fillMaxHeight().background(ProMaxPalette.accent,RoundedCornerShape(1.dp)))
-                    Text("↩ " + it,Modifier.weight(1f,fill=false),maxLines=2,color=ProMaxPalette.oledMetadata,
+                    Text(it,Modifier.weight(1f,fill=false).semantics { contentDescription="Цитата: $it" },maxLines=2,color=ProMaxPalette.oledMetadata,
                         fontSize=12.sp,overflow=TextOverflow.Ellipsis)
                 } else Text("↩ " + it,maxLines=2,color=if (own) Color(0xffe5e5e5) else Color.LightGray,
                     fontSize=12.sp,overflow=TextOverflow.Ellipsis)
             }
             if (inline) {
-                OledTextAndTime(rendered,stamp,delivery,allowInline=!displayed.contains('\n'))
+                OledTextAndTime(rendered,stamp,delivery,(maxBubbleWidth-24.dp).coerceAtLeast(0.dp))
             } else {
                 Text(rendered,color=Color(0xfff3f3f7),fontSize=16.sp,lineHeight=21.sp)
                 AddressCard(displayed)
@@ -910,59 +932,71 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
         }) { Text("Сохранить") } },dismissButton={TextButton(onClick={edit=false}) {Text("Отмена")}})
 }
 
+private val stampStyle = TextStyle(fontSize=11.sp,lineHeight=14.sp,letterSpacing=0.sp)
+private val oledBodyStyle = TextStyle(fontSize=17.sp,lineHeight=21.sp,color=Color.White,letterSpacing=0.sp)
+
+private fun deliveryLabel(delivery:Delivery?) = when (delivery) {
+    Delivery.READ -> "Прочитано собеседником"
+    Delivery.SENT -> "Отправлено, подтверждено MAX"
+    null -> ""
+}
+
 @Composable
-private fun MessageStamp(text: String, delivery: Delivery?, color: Color, modifier: Modifier = Modifier) {
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(text, fontSize = 11.sp, color = color)
-        if (delivery != null) {
+private fun MessageStamp(text:String,delivery:Delivery?,color:Color,modifier:Modifier=Modifier) {
+    val density = LocalDensity.current
+    Row(modifier,verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
+        Text(text,style=stampStyle,color=color,maxLines=1,softWrap=false)
+        if (delivery!=null) {
             val read = delivery == Delivery.READ
-            Canvas(Modifier.size(if (read) 16.dp else 12.dp, 11.dp).semantics {
-                contentDescription = if (read) "Прочитано собеседником" else "Отправлено, подтверждено MAX"
+            val units = if (read) 15 else 10
+            Canvas(Modifier.size(with(density){units.sp.toDp()},with(density){10.sp.toDp()}).semantics {
+                contentDescription=deliveryLabel(delivery)
             }) {
-                fun segment(x: Float, y: Float, endX: Float, endY: Float) {
-                    drawLine(Color.White, Offset(x.dp.toPx(), y.dp.toPx()), Offset(endX.dp.toPx(), endY.dp.toPx()),
-                        strokeWidth = 1.45.dp.toPx(), cap = StrokeCap.Round)
+                val x=size.width/units
+                val y=size.height/10f
+                val path=androidx.compose.ui.graphics.Path().apply {
+                    moveTo(x,5.7f*y);lineTo(3.7f*x,8.3f*y);lineTo(9.1f*x,1.9f*y)
+                    if (read) { moveTo(5.9f*x,6.7f*y);lineTo(7.6f*x,8.3f*y);lineTo(13.9f*x,1.9f*y) }
                 }
-                segment(1f, 5.5f, 4f, 8.5f)
-                segment(4f, 8.5f, 10.5f, 2f)
-                if (read) {
-                    segment(7f, 7f, 8.5f, 8.5f)
-                    segment(8.5f, 8.5f, 15f, 2f)
-                }
+                drawPath(path,Color.White,style=androidx.compose.ui.graphics.drawscope.Stroke(
+                    width=1.35f*x,cap=StrokeCap.Round,join=androidx.compose.ui.graphics.StrokeJoin.Round))
             }
         }
     }
 }
 
-// Plain OLED messages place their actual time beside a single line only when
-// both measured widths fit. Multiline or narrow layouts fall back to bottom-right.
+// One measured, indivisible timestamp/check run follows the actual formatted text.
+// When a last line is full the footer wraps as a unit; previous lines retain their spans.
 @Composable
-private fun OledTextAndTime(text:AnnotatedString,stamp:String,delivery:Delivery?,allowInline:Boolean) {
-    if (stamp.isBlank()) {
-        Text(text,color=Color(0xfff3f3f7),fontSize=16.sp,lineHeight=21.sp)
+private fun OledTextAndTime(text:AnnotatedString,stamp:String,delivery:Delivery?,available:Dp) {
+    if (stamp.isBlank()) { Text(text,style=oledBodyStyle);return }
+    val density=LocalDensity.current
+    val measurer=rememberTextMeasurer()
+    val stampSize=measurer.measure(stamp,style=stampStyle,softWrap=false).size
+    val widthPx=with(density) { stampSize.width + when (delivery) {
+        null -> 0
+        Delivery.SENT -> 3.dp.roundToPx()+10.sp.roundToPx()
+        Delivery.READ -> 3.dp.roundToPx()+15.sp.roundToPx()
+    } }
+    val width=with(density){widthPx.toFloat().toSp()}
+    val height=with(density){stampSize.height.toFloat().toSp()}
+    val footerColor=Color(0xff969696)
+    if (with(density){available.roundToPx()} < widthPx) {
+        Column(horizontalAlignment=Alignment.End) {
+            Text(text,Modifier.align(Alignment.Start),style=oledBodyStyle)
+            // Very large accessibility type in a narrow pane: no clipped inline placeholder.
+            Text(stamp,style=stampStyle,color=footerColor)
+            if (delivery!=null) MessageStamp("",delivery,footerColor)
+        }
         return
     }
-    Layout(content={
-        Text(text,color=Color(0xfff3f3f7),fontSize=16.sp,lineHeight=21.sp)
-        MessageStamp(stamp, delivery, ProMaxPalette.oledMetadata)
-    }) { measurables,constraints ->
-        val loose = constraints.copy(minWidth=0,minHeight=0)
-        val message = measurables[0].measure(loose)
-        val meta = measurables[1].measure(loose)
-        val gap = 8.dp.roundToPx()
-        val between = 2.dp.roundToPx()
-        val sameLine = allowInline && message.height <= 24.sp.roundToPx() &&
-            message.width + gap + meta.width <= constraints.maxWidth
-        val desiredWidth = if (sameLine) message.width+gap+meta.width else maxOf(message.width,meta.width)
-        val desiredHeight = if (sameLine) maxOf(message.height,meta.height) else message.height+between+meta.height
-        val width = desiredWidth.coerceIn(constraints.minWidth,constraints.maxWidth)
-        val height = desiredHeight.coerceIn(constraints.minHeight,constraints.maxHeight)
-        layout(width,height) {
-            message.placeRelative(0,0)
-            meta.placeRelative((width-meta.width).coerceAtLeast(0),
-                if (sameLine) (message.height-meta.height).coerceAtLeast(0) else message.height+between)
-        }
-    }
+    val annotation=remember(text,stamp,delivery) { buildAnnotatedString {
+        append(text); append("  ")
+        appendInlineContent("stamp",listOf(stamp,deliveryLabel(delivery)).filter { it.isNotBlank() }.joinToString(", "))
+    } }
+    Text(annotation,style=oledBodyStyle,inlineContent=mapOf("stamp" to InlineTextContent(
+        Placeholder(width,height,PlaceholderVerticalAlign.TextBottom)
+    ) { MessageStamp(stamp,delivery,footerColor) }))
 }
 
 @Composable private fun AddressCard(text:String) {

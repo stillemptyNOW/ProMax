@@ -280,7 +280,7 @@ def capture():
             tap("Мой профиль MAX · ID 901")
             node("ID MAX: 901", allow_merged=True)
         elif scene == "conversation":
-            node("↩ Посмотрим макет вместе?", allow_merged=True)
+            node("Цитата: Посмотрим макет вместе?", allow_merged=True)
             node("example.com", allow_merged=True)
             node("Прочитано собеседником", allow_merged=True)
             node("Отправлено, подтверждено MAX", allow_merged=True)
