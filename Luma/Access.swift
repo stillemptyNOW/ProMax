@@ -100,14 +100,10 @@ struct Access: View {
     var body: some View {
         ScrollView {
             VStack(spacing:18) {
-                Image("Mark").resizable().frame(width:94,height:94)
-                    .clipShape(RoundedRectangle(cornerRadius:23,style:.continuous))
-                    .shadow(color:.indigo.opacity(0.24),radius:28,y:10)
-                    .padding(.top,40)
-                VStack(spacing:6) {
-                    Text("ProMax").font(.system(size:36,weight:.bold,design:.rounded))
+                VStack(spacing:16) {
+                    ProMaxBrandCapsule(large:true)
                     Text(headline).font(.headline).foregroundStyle(.secondary)
-                }.padding(.bottom,8)
+                }.padding(.top,40).padding(.bottom,8)
                 if session.busy {
                     ProgressView(session.stage == .syncing ? "Загрузка чатов…" : "Подключение…")
                 } else if let failure = session.removalFailure {

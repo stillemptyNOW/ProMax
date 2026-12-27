@@ -430,6 +430,15 @@ struct NativeChatListContent<ExtraMenu:View>:View {
         }.scrollDismissesKeyboard(.interactively)
     }
 
+    @ViewBuilder private var listTitle: some View {
+        if archivedOnly || (!stories.isEmpty && collapse > 0.02) {
+            ChatListCompactTitle(title:archivedOnly ? "Архив чатов":"Чаты",stories:archivedOnly ? []:stories,progress:collapse)
+        } else {
+            ProMaxBrandCapsule().accessibilityAddTraits(.isHeader)
+                .accessibilityLabel("ProMax, чаты")
+        }
+    }
+
     @ToolbarContentBuilder private var listToolbar:some ToolbarContent {
         ToolbarItem(placement:.topBarLeading) {
             if archivedOnly {
@@ -444,11 +453,11 @@ struct NativeChatListContent<ExtraMenu:View>:View {
         }
         if #available(iOS 26.0,*),appearance == .oled {
             ToolbarItem(placement:.principal) {
-                ChatListCompactTitle(title:archivedOnly ? "Архив чатов":"Чаты",stories:archivedOnly ? []:stories,progress:collapse)
+                listTitle
             }.sharedBackgroundVisibility(.hidden)
         } else {
             ToolbarItem(placement:.principal) {
-                ChatListCompactTitle(title:archivedOnly ? "Архив чатов":"Чаты",stories:archivedOnly ? []:stories,progress:collapse)
+                listTitle
             }
         }
         ToolbarItemGroup(placement:.topBarTrailing) {

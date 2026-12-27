@@ -4,10 +4,14 @@ import SwiftUI
 /// This does not alter the system status bar or Dynamic Island.
 struct ProMaxBrandCapsule: View {
     @Environment(\.displayScale) private var displayScale
-    @ScaledMetric(relativeTo: .caption2) private var markSize: CGFloat = 17
-    @ScaledMetric(relativeTo: .caption2) private var horizontalInset: CGFloat = 8
-    @ScaledMetric(relativeTo: .caption2) private var verticalInset: CGFloat = 4
-    @ScaledMetric(relativeTo: .caption2) private var gap: CGFloat = 4
+    let large: Bool
+    init(large:Bool = false) { self.large = large }
+    @ScaledMetric(relativeTo:.subheadline) private var base: CGFloat = 14
+    private var size: CGFloat { min(base,17) * (large ? 1.65 : 1) }
+    private var markSize: CGFloat { size * 1.64 }
+    private var horizontalInset: CGFloat { size * 0.94 }
+    private var verticalInset: CGFloat { size * 0.38 }
+    private var gap: CGFloat { size * 0.48 }
 
     private var mark: some View {
         Image("Mark")
@@ -23,8 +27,8 @@ struct ProMaxBrandCapsule: View {
             HStack(spacing: gap) {
                 mark
                 Text("PRO MAX")
-                    .font(.caption2.weight(.semibold))
-                    .tracking(0.7)
+                    .font(.system(size:size,weight:.bold))
+                    .tracking(size * 0.025)
                     .foregroundStyle(.white)
                     .lineLimit(1)
             }

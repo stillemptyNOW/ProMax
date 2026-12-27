@@ -458,6 +458,7 @@ final class PreviewCaptureTests: XCTestCase {
 
     @MainActor func testLogin() {
         let app = launch("login")
+        wait(element("promax-brand-capsule",on:app))
         wait(app.staticTexts["Вход в MAX"])
         wait(app.buttons["Получить код"])
         capture("01-Login")
@@ -480,6 +481,7 @@ final class PreviewCaptureTests: XCTestCase {
         all.tap()
         wait(alice)
         XCTAssertFalse(element("native-chat-row-47",on:app).exists)
+        wait(element("promax-brand-capsule",on:app))
         capture("02-ChatList")
         alice.tap()
         waitForConversation("Алиса",on:app)
