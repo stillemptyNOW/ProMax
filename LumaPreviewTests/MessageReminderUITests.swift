@@ -34,8 +34,15 @@ final class MessageReminderUITests: XCTestCase {
         notifications.tap()
         let list = app.descendants(matching:.any).matching(identifier:"message-reminder-list").firstMatch
         XCTAssertTrue(list.waitForExistence(timeout:5)); list.tap()
-        let message = app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS %@", "Сообщение №115")).firstMatch
-        XCTAssertTrue(message.waitForExistence(timeout:5)); message.swipeLeft()
+        let message = app.descendants(matching:.any).matching(identifier:"message-reminder-row").firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout:5))
+        XCTAssertTrue(message.label.contains("Напоминание о сообщении"))
+        XCTAssertFalse(message.label.contains("Алиса"))
+        XCTAssertFalse(message.label.contains("Сообщение №"))
+        XCTAssertFalse(message.label.contains("Чат "))
+        XCTAssertFalse(app.staticTexts["Алиса"].exists)
+        XCTAssertFalse(app.staticTexts["Сообщение №115"].exists)
+        message.swipeLeft()
         let remove = app.buttons["Удалить"].firstMatch
         XCTAssertTrue(remove.waitForExistence(timeout:5)); remove.tap()
         XCTAssertTrue(app.staticTexts["Напоминаний пока нет"].waitForExistence(timeout:5))

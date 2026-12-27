@@ -57,7 +57,7 @@ struct PendingMessageRemindersView: View {
 
     var body: some View {
         Group {
-            if let scope, scope == session.chatListConnectionScope {
+            if let scope, phase == .active, scope == session.chatListConnectionScope {
                 if !loaded { ProgressView() }
                 else if rows.isEmpty {
                     ContentUnavailableView("Напоминаний пока нет",systemImage:"bell",
@@ -66,10 +66,13 @@ struct PendingMessageRemindersView: View {
                     List {
                         ForEach(rows) { row in
                             VStack(alignment:.leading,spacing:4) {
-                                Text(session.chats[row.chat]?.title ?? "Чат \(row.chat)")
-                                Text("Сообщение №\(row.message)").font(.caption).foregroundStyle(.secondary)
+                                // Privacy: only the schedule is visible here. A future
+                                // per-chat visibility policy must explicitly authorize
+                                // metadata before we display titles or coordinates.
+                                Text("Напоминание о сообщении")
                                 Text(row.date,format:.dateTime.day().month().hour().minute())
                             }.accessibilityElement(children:.combine)
+                             .accessibilityIdentifier("message-reminder-row")
                             .swipeActions {
                                 Button("Удалить",role:.destructive) { remove(row,scope:scope) }
                             }
@@ -89,16 +92,17 @@ struct PendingMessageRemindersView: View {
     }
 
     private func load(_ scope:NativeChatListConnectionScope) async {
+        guard phase == .active, session.chatListConnectionScope == scope else { rows=[]; loaded=false; return }
         let fetched = try? await session.messageReminders.list(account:scope.owner,
-            allowed:{ session.chatListConnectionScope == scope })
-        guard !Task.isCancelled, session.chatListConnectionScope == scope else { return }
+            allowed:{ phase == .active && session.chatListConnectionScope == scope })
+        guard !Task.isCancelled, phase == .active, session.chatListConnectionScope == scope else { return }
         rows = fetched ?? []; loaded = true
     }
 
     private func remove(_ row:MessageReminder, scope:NativeChatListConnectionScope) {
         do {
             try session.messageReminders.remove(row,account:scope.owner,
-                allowed:{session.chatListConnectionScope == scope})
+                allowed:{phase == .active && session.chatListConnectionScope == scope})
             rows.removeAll { $0.id == row.id }
         } catch { refresh = UUID() }
     }
