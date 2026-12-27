@@ -38,7 +38,12 @@ enum ScreenshotFixture {
         let session = MaxSession()
         #if DEBUG && targetEnvironment(simulator)
         if let scenario {
-            session.fixture = response
+            if scenario == .loginRecovery {
+                let script = RecoveryLoginFixture()
+                session.fixture = { try script.reply($0,$1) }
+            } else {
+                session.fixture = response
+            }
             session.handshakeFixture = { ["location":"RU","reg-country-code":["BY","KZ"]] }
             if scenario == .loading { session.stage = .syncing; session.busy = true }
             if scenario == .offline { session.stage = .offline }
@@ -76,9 +81,53 @@ enum ScreenshotFixture {
 
     #if DEBUG && targetEnvironment(simulator)
     private enum Scenario: String {
-        case login, loading, chats, incomingCall, offline
+        case login, loginRecovery, loading, chats, incomingCall, offline
         case nativeCallIncoming, nativeCallOutgoing, nativeCallActive
     }
+    // Per-session script for the real Access flow. It never advances the UI or
+    // writes to Keychain; MaxSession must consume the replies itself. Available
+    // only in Debug on the simulator. Unexpected auth requests fail closed.
+    private final class RecoveryLoginFixture {
+        private enum Step { case refuse, request, wrongCode, correctCode, interruptSync, retrySync, finished }
+        private var step: Step = .refuse
+
+        func reply(_ op: Int, _ data: Fields?) throws -> Fields {
+            switch (step,op) {
+            case (.refuse,17), (.request,17):
+                guard data?["phone"] as? String == "+70000000000",
+                      data?["type"] as? String == "START_AUTH" else { throw WireError.malformed }
+                if step == .refuse {
+                    step = .request
+                    return ["error":"synthetic.refusal","message":"private-fixture-marker"]
+                }
+                step = .wrongCode
+                return ["token":"qa-challenge"]
+            case (.wrongCode,18), (.correctCode,18):
+                guard data?["token"] as? String == "qa-challenge",
+                      data?["authTokenType"] as? String == "CHECK_CODE" else { throw WireError.malformed }
+                if step == .wrongCode {
+                    guard data?["verifyCode"] as? String == "111111" else { throw WireError.malformed }
+                    step = .correctCode
+                    return ["error":"synthetic.invalid-code"]
+                }
+                guard data?["verifyCode"] as? String == "222222" else { throw WireError.malformed }
+                step = .interruptSync
+                return ["tokenAttrs":["LOGIN":["token":"qa-pending"]]]
+            case (.interruptSync,19), (.retrySync,19):
+                guard data?["token"] as? String == "qa-pending" else { throw WireError.malformed }
+                if step == .interruptSync {
+                    step = .retrySync
+                    throw WireError.disconnected
+                }
+                step = .finished
+                return try ScreenshotFixture.response(19,data)
+            case (.finished,_) where ![6,17,18,19,23,115].contains(op):
+                return try ScreenshotFixture.response(op,data)
+            default: throw WireError.malformed
+            }
+        }
+    }
+
     private static let scenario: Scenario? = {
         let args = ProcessInfo.processInfo.arguments
         guard let index = args.firstIndex(of: "--promax-preview"),
