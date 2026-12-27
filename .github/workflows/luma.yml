@@ -9,7 +9,9 @@ permissions:
 jobs:
   ios:
     runs-on: macos-15-intel
-    timeout-minutes: 65
+    # Separate bounded screenshot and auxiliary UI gates must both have
+    # time to finish and record their outcomes after compilation/unit tests.
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v5
       - name: Prepare Xcode
@@ -104,11 +106,6 @@ jobs:
           name: Native-iOS-Unit-Test-Diagnostics
           path: UnitTest-${{ github.run_id }}-${{ github.run_attempt }}/
           retention-days: 7
-      - uses: actions/upload-artifact@v4
-        if: ${{ success() && steps.release_compile.outcome == 'success' && steps.unit_test.outcome == 'success' }}
-        with:
-          name: ProMax-iOS
-          path: ProMax-ios-unsigned.ipa
       - name: Capture native login
         if: ${{ success() && steps.unit_test.outcome == 'success' }}
         continue-on-error: true
@@ -164,7 +161,7 @@ jobs:
           }
           capture() {
             local bundle="$1" log="$2" action="$3"
-            xcodebuild -project ProMax.xcodeproj -scheme ProMax -configuration Debug -destination "platform=iOS Simulator,id=$PHONE" -derivedDataPath build -parallel-testing-enabled NO -only-testing:ProMaxPreviewTests -resultBundlePath "$bundle" "$action" 2>&1 | tee "$log"
+            xcodebuild -project ProMax.xcodeproj -scheme ProMax -configuration Debug -destination "platform=iOS Simulator,id=$PHONE" -derivedDataPath build -parallel-testing-enabled NO -only-testing:ProMaxPreviewTests/PreviewCaptureTests -resultBundlePath "$bundle" "$action" 2>&1 | tee "$log"
           }
           prepare_simulator
           echo "first" > "$capture_root/attempt"
@@ -342,6 +339,8 @@ jobs:
                         "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
                         "result_selection": os.environ["PREVIEW_SELECTION"],
                         "fixture_data": True, "device": device,
+                        "capture_suite": "ProMaxPreviewTests/PreviewCaptureTests",
+                        "auxiliary_ui_gate": "independent_after_capture; see Native-iOS-Gate-Results",
                         "compile_outcome": compile_outcome,
                         "unit_test_outcome": unit_outcome,
                         "diagnostic_only": diagnostic_only,
@@ -387,3 +386,86 @@ jobs:
         with:
           name: ${{ steps.unit_test.outcome == 'failure' && 'Native-iOS-Screenshot-Diagnostics-Unit-Gate-Red' || 'Native-iOS-Screenshot-Diagnostics' }}
           path: Native-iOS-Preview-${{ github.run_id }}-${{ github.run_attempt }}/
+      # #32 lost already captured real PNGs because unrelated UI tests ran
+      # before the screenshot class and the single xcresult timed out. Export
+      # that class first, then execute EVERY remaining UI test independently.
+      # Neither test class is omitted, no failing assertion is waived.
+      - name: Test remaining native UI regressions
+        id: auxiliary_ui
+        if: ${{ !cancelled() && steps.capture_context.outcome == 'success' }}
+        timeout-minutes: 18
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          aux_root="AuxiliaryUI-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir "$aux_root"
+          printf '%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$aux_root/context"
+          xcrun simctl boot "$PHONE" || true
+          xcrun simctl bootstatus "$PHONE" -b
+          xcrun simctl ui "$PHONE" appearance dark
+          # The target includes all current and future UI test classes; only
+          # the exact screenshot class already executed above is excluded.
+          xcodebuild -project ProMax.xcodeproj -scheme ProMax -configuration Debug -destination "platform=iOS Simulator,id=$PHONE" -derivedDataPath build -parallel-testing-enabled NO -only-testing:ProMaxPreviewTests -skip-testing:ProMaxPreviewTests/PreviewCaptureTests -resultBundlePath "$aux_root/AuxiliaryUI.xcresult" test 2>&1 | tee "$aux_root/xcodebuild.log"
+      - name: Collect remaining UI failure diagnostics
+        if: ${{ !cancelled() && steps.auxiliary_ui.outcome == 'failure' }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          aux_root="AuxiliaryUI-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if [ -f "$aux_root/context" ] && [ -d "$aux_root/AuxiliaryUI.xcresult" ]; then
+            xcrun xcresulttool get test-results summary --path "$aux_root/AuxiliaryUI.xcresult" > "$aux_root/summary.json" 2> "$aux_root/summary-error.log" || true
+            xcrun xcresulttool get test-results tests --path "$aux_root/AuxiliaryUI.xcresult" > "$aux_root/tests.json" 2> "$aux_root/tests-error.log" || true
+          fi
+      - name: Upload remaining UI failure diagnostics
+        uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.auxiliary_ui.outcome == 'failure' && hashFiles(format('AuxiliaryUI-{0}-{1}/context', github.run_id, github.run_attempt)) != '' }}
+        with:
+          name: Native-iOS-Auxiliary-UI-Diagnostics
+          path: |
+            AuxiliaryUI-${{ github.run_id }}-${{ github.run_attempt }}/context
+            AuxiliaryUI-${{ github.run_id }}-${{ github.run_attempt }}/*.log
+            AuxiliaryUI-${{ github.run_id }}-${{ github.run_attempt }}/*.json
+          retention-days: 7
+      - name: Record actual independent build and UI gate outcomes
+        id: record_gates
+        if: ${{ !cancelled() }}
+        env:
+          GATE_COMPILE: ${{ steps.release_compile.outcome }}
+          GATE_UNIT: ${{ steps.unit_test.outcome }}
+          GATE_VISUAL_CAPTURE: ${{ steps.capture_interface.outcome }}
+          GATE_VISUAL_EXPORT: ${{ steps.export_interface.outcome }}
+          GATE_AUXILIARY_UI: ${{ steps.auxiliary_ui.outcome }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          export GATE_ROOT="Native-iOS-Gates-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir "$GATE_ROOT"
+          python3 - <<'PY'
+          import os, json
+          from pathlib import Path
+          gates = {key.lower(): os.environ.get("GATE_"+key,"unknown") for key in
+                   ("COMPILE","UNIT","VISUAL_CAPTURE","VISUAL_EXPORT","AUXILIARY_UI")}
+          record = {"commit":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],
+                    "run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"gates":gates,
+                    "all_gates_passed":all(value=="success" for value in gates.values()),
+                    "visual_suite":"ProMaxPreviewTests/PreviewCaptureTests",
+                    "auxiliary_suite":"ProMaxPreviewTests except PreviewCaptureTests"}
+          (Path(os.environ["GATE_ROOT"])/"gates.json").write_text(json.dumps(record,indent=2)+"\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as summary:
+              summary.write("### Independent iOS gates\n\n"+"\n".join(f"- {key}: **{value}**" for key,value in gates.items())+"\n")
+          PY
+      - name: Upload actual build and UI gate outcomes
+        uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.record_gates.outcome == 'success' }}
+        with:
+          name: Native-iOS-Gate-Results
+          path: Native-iOS-Gates-${{ github.run_id }}-${{ github.run_attempt }}/gates.json
+      # The unsigned installable artifact is a release candidate, not an
+      # earlier build byproduct. Screenshots/diagnostics can be useful on red,
+      # but release delivery requires every independent actual gate green.
+      - name: Upload fully verified unsigned iOS build
+        uses: actions/upload-artifact@v4
+        if: ${{ success() && !cancelled() && steps.record_gates.outcome == 'success' && steps.release_compile.outcome == 'success' && steps.unit_test.outcome == 'success' && steps.capture_interface.outcome == 'success' && steps.export_interface.outcome == 'success' && steps.auxiliary_ui.outcome == 'success' }}
+        with:
+          name: ProMax-iOS
+          path: ProMax-ios-unsigned.ipa
