@@ -456,12 +456,12 @@ struct ConversationBubble: View {
     private func openTappedEditor(_ settings: MessageTapPreferences) {
         guard let target, allows(target),
               session.permitsEditorTap(.double,preferences:settings,captured:target,
-                localOverride:overrideText != nil,occupied:editing || update || failure) else { return }
+                localOverride:overrideText != nil,occupied:editing || update || failure || deleting || unconfirmedDeletion) else { return }
         beginEdit(target,deviceOnly:false)
     }
 
     private func beginEdit(_ captured: MaxSession.MessageAction, deviceOnly: Bool) {
-        guard !update, allows(captured) else { return }
+        guard !update, !deleting, !unconfirmedDeletion, allows(captured) else { return }
         editTarget = captured
         local = deviceOnly
         draft = deviceOnly ? value : captured.message.text
