@@ -22,6 +22,56 @@ final class NativeCallPresentationTests: XCTestCase {
         XCTAssertFalse(incoming.canDismiss)
     }
 
+    func testIncomingPermissionDeniedKeepsDeclineButNotAnswer() {
+        var incoming = state(.prepared)
+        incoming.answerAllowed = false
+        XCTAssertEqual(incoming.actions,[.decline])
+        XCTAssertTrue(incoming.canPerform(.decline))
+        XCTAssertFalse(incoming.canPerform(.answer))
+    }
+
+    func testUnscopedProviderAudioCannotActivateReplacementOrBeforeAnswer() {
+        var fence = NativeCallProviderFence()
+        let old = UUID(), other = UUID()
+        XCTAssertNil(fence.didActivate())
+        XCTAssertFalse(fence.arm(old))
+        XCTAssertTrue(fence.claim(old))
+        XCTAssertFalse(fence.claim(other))
+        XCTAssertNil(fence.didActivate())
+        XCTAssertNil(fence.didDeactivate())
+        XCTAssertFalse(fence.arm(other))
+        XCTAssertTrue(fence.owns(old))
+        XCTAssertTrue(fence.arm(old))
+        XCTAssertFalse(fence.arm(old))
+        XCTAssertEqual(fence.didActivate(),old)
+        XCTAssertNil(fence.didActivate())
+        XCTAssertEqual(fence.didDeactivate(),old)
+        XCTAssertNil(fence.didDeactivate())
+        XCTAssertEqual(fence.didActivate(),old)
+
+        XCTAssertTrue(fence.retire())
+        XCTAssertFalse(fence.owns(old))
+        XCTAssertFalse(fence.claim(other))
+        XCTAssertFalse(fence.arm(other))
+        XCTAssertNil(fence.didActivate())
+        XCTAssertNil(fence.didDeactivate())
+        XCTAssertFalse(fence.retire())
+
+        var newProvider = NativeCallProviderFence()
+        XCTAssertTrue(newProvider.claim(other))
+        XCTAssertNil(newProvider.didActivate())
+        XCTAssertNil(fence.didActivate(),"Old provider callback cannot carry new ownership")
+        XCTAssertTrue(newProvider.arm(other))
+        XCTAssertEqual(newProvider.didActivate(),other)
+    }
+
+    func testUnboundLeaseCannotPresentIncomingOrOutgoingSystemCall() {
+        let any = NativeVoiceAuthorizationLease()
+        XCTAssertTrue(any.valid)
+        XCTAssertFalse(any.permitsSystemPresentation(role:.caller,conversation:"fixture",handle:"22"))
+        XCTAssertFalse(any.permitsSystemPresentation(role:.callee,conversation:"fixture",handle:"22"))
+    }
+
     func testOutgoingRingingCannotShowActiveControls() {
         let ringing = state(.ringing, role: .caller, output: .speaker)
         XCTAssertEqual(ringing.actions, [.cancel])

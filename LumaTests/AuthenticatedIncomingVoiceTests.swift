@@ -180,6 +180,64 @@ final class AuthenticatedIncomingVoiceTests: XCTestCase {
         XCTAssertThrowsError(try take(&rejected))
     }
 
+    func testConsumedBootstrapIsRevokedWhenInboxClosesOrTerminalMatches() throws {
+        for terminal in [true,false] {
+            var box = MaxCallInbox()
+            XCTAssertTrue(box.start(try event(),authenticated:a))
+            let first = try take(&box)
+            XCTAssertTrue(first.authorization.valid)
+            XCTAssertTrue(first.authorization.permitsSystemPresentation(role:.callee,conversation:"c1",handle:"22"))
+            // Calls service user ID 41 is not MAX caller handle 22.
+            XCTAssertFalse(first.authorization.permitsSystemPresentation(role:.callee,conversation:"c1",handle:"41"))
+            XCTAssertFalse(first.authorization.permitsSystemPresentation(role:.callee,conversation:"other",handle:"22"))
+            XCTAssertFalse(first.authorization.permitsSystemPresentation(role:.caller,conversation:"c1",handle:"22"))
+            XCTAssertThrowsError(try take(&box))
+            if terminal {
+                box.finish(["sender":99,"attaches":[["_type":"CALL","conversationId":"c1","hangupType":"MISSED"] as Fields]],authenticated:a)
+                XCTAssertTrue(first.authorization.valid)
+                box.finish(["sender":22,"attaches":[["_type":"CALL","conversationId":"c1","hangupType":"MISSED"] as Fields]],authenticated:a)
+            } else { box.current = nil }
+            XCTAssertFalse(first.authorization.valid)
+            XCTAssertFalse(first.valid())
+            XCTAssertNil(box.current)
+        }
+    }
+
+    func testExpiredNoticeCannotClearConsumedOrDifferentOwnerCallWithReusedID() throws {
+        var box = MaxCallInbox()
+        XCTAssertTrue(box.start(try event(),authenticated:a))
+        let oldNotice = try XCTUnwrap(box.current?.noticeID)
+        let active = try take(&box)
+        box.expireUnclaimedNotice(oldNotice)
+        XCTAssertEqual(box.current?.noticeID,oldNotice)
+        XCTAssertTrue(active.authorization.valid,"Fallback notice timer must not revoke consumed authorization")
+
+        box.current = nil
+        XCTAssertFalse(active.authorization.valid)
+        let b = try XCTUnwrap(MaxCallInbox.Connection(account:33,generation:4))
+        XCTAssertTrue(box.start(try event(),authenticated:b))
+        let newNotice = try XCTUnwrap(box.current?.noticeID)
+        XCTAssertNotEqual(oldNotice,newNotice)
+        box.expireUnclaimedNotice(oldNotice)
+        XCTAssertEqual(box.current?.noticeID,newNotice)
+        box.expireUnclaimedNotice(newNotice)
+        XCTAssertNil(box.current)
+    }
+
+    func testRingWindowRespectsMonotonicAndVCPExpiry() throws {
+        var box = MaxCallInbox()
+        let received = ContinuousClock().now
+        let now = Date(timeIntervalSince1970:1000)
+        XCTAssertTrue(box.start(try event(expiry:1035),authenticated:a,received:received,now:now))
+        let boot = try take(&box,now:now,instant:received)
+        XCTAssertEqual(boot.ringWindow(now:now,instant:received),.seconds(30))
+        XCTAssertEqual(boot.ringWindow(now:now,instant:received.advanced(by:.seconds(55))),.seconds(5))
+        XCTAssertEqual(boot.ringWindow(now:now.addingTimeInterval(31),instant:received),.zero)
+        XCTAssertEqual(boot.ringWindow(now:now,instant:received.advanced(by:.seconds(60))),.zero)
+        box.current = nil
+        XCTAssertEqual(boot.ringWindow(now:now,instant:received),.zero)
+    }
+
     @MainActor func testOpcode137ThroughAuthenticatedMaxSessionWithoutNetwork() async throws {
         let session = MaxSession()
         session.fixture = { opcode, _ in
@@ -209,6 +267,38 @@ final class AuthenticatedIncomingVoiceTests: XCTestCase {
         XCTAssertEqual(handoff.callsUserID, 41)
         XCTAssertThrowsError(try session.takeIncomingVoiceForAnswer(id: "c1", caller: 22,
             profile: profile, origins: origins, relayOnly: true))
+    }
+
+    @MainActor func testAlreadyConsumedBootstrapDiesOnActualFixtureDisconnectAndReauth() async throws {
+        let session = MaxSession()
+        let frame = MaxFrame(cmd:0,sequence:0,opcode:137,fields:try event())
+        var owner = 11
+        session.fixture = { opcode,_ in
+            switch opcode {
+            case 17: return ["token":"fixture-challenge"]
+            case 18: return ["tokenAttrs":["LOGIN":["token":"fixture-login"]]]
+            case 19: return ["profile":["contact":["id":owner]],"contacts":[Fields](),"chats":[Fields]()]
+            default: throw WireError.malformed
+            }
+        }
+        await session.authenticate("0000000")
+        await session.authenticate("1234")
+        session.receiveFixture(frame)
+        let before = try session.takeIncomingVoiceForAnswer(id:"c1",caller:22,
+            profile:profile,origins:origins,relayOnly:true)
+        XCTAssertTrue(before.authorization.valid)
+        session.disconnectFixture()
+        XCTAssertFalse(before.authorization.valid)
+        owner = 33
+        await session.authenticate("0000000")
+        await session.authenticate("1234")
+        session.receiveFixture(frame)
+        let after = try session.takeIncomingVoiceForAnswer(id:"c1",caller:22,
+            profile:profile,origins:origins,relayOnly:true)
+        XCTAssertTrue(after.authorization.valid)
+        XCTAssertFalse(before.authorization.valid,"Another authenticated account never revives old credentials")
+        session.clear()
+        XCTAssertFalse(after.authorization.valid)
     }
 
     @MainActor func testUnverifiedAndDisconnectedEventsCannotPrepareNativeCall() async throws {

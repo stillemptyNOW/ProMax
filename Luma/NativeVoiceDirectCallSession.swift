@@ -19,6 +19,76 @@ enum NativeVoiceCallPhase: Equatable {
 // Only a real server response/incoming vcp may supply a bootstrap. The client
 // profile must be selected by the authenticated app transport (do not guess
 // Android capabilities). The caller's exact WSS origin must be approved.
+// Main-actor confined in production: owned by the authenticated inbox and
+// consumed by exactly one direct session. It carries no credentials. Copies
+// of a bootstrap share this irreversible authorization, not a new grant.
+final class NativeVoiceAuthorizationLease {
+    enum Origin {
+        // Portable fixtures and as-yet unbound callers can exercise the
+        // injected media/signaling driver, but cannot present a system call.
+        case unbound
+        case authenticatedIncoming(MaxCallInbox.IncomingAuthorization)
+    }
+
+    private let origin: Origin
+    private let deadline: ContinuousClock.Instant?
+    private var attached = false
+    private var onRevoke: (() -> Void)?
+    private(set) var valid = true
+
+    init(deadline: ContinuousClock.Instant? = nil, origin: Origin = .unbound) {
+        self.deadline = deadline
+        self.origin = origin
+    }
+
+    // The verified authenticated inbox is the only system-presentation
+    // issuer today. No verified outbound response/profile hook exists yet.
+    // The handle is the exact MAX caller ID, not a guessed phone or WS2 ID.
+    func permitsSystemPresentation(role:NativeVoiceCallRole,conversation:String,handle:String) -> Bool {
+        guard valid, role == .callee,
+              case let .authenticatedIncoming(proof) = origin,
+              proof.connection.account > 0, proof.caller > 0,
+              proof.caller != proof.connection.account,
+              proof.conversation == conversation, handle == String(proof.caller) else { return false }
+        return true
+    }
+
+    func mayOpen(at instant: ContinuousClock.Instant = ContinuousClock().now) -> Bool {
+        guard valid else { return false }
+        return deadline.map { instant < $0 } ?? true
+    }
+
+    func remainingStartWindow(at instant:ContinuousClock.Instant = ContinuousClock().now) -> Duration {
+        guard valid else { return .zero }
+        return deadline.map { max(.zero,instant.duration(to:$0)) } ?? .seconds(60)
+    }
+
+    // The first owner wins. Ending or releasing it never grants ownership to
+    // a second session constructed from a stale copy of the bootstrap.
+    func attach(_ onRevoke: @escaping () -> Void) -> Bool {
+        guard !attached, mayOpen() else { return false }
+        attached = true
+        self.onRevoke = onRevoke
+        return true
+    }
+
+    // Revoke before invoking any callback; shutdown can never reuse it.
+    func revoke() {
+        guard valid else { return }
+        valid = false
+        let callback = onRevoke
+        onRevoke = nil
+        callback?()
+    }
+
+    // Called only by the attached session as it ends. Clear the observer
+    // without re-entering the same shutdown; no future attach is possible.
+    fileprivate func retire() {
+        valid = false
+        onRevoke = nil
+    }
+}
+
 struct NativeVoiceDirectBootstrap: CustomDebugStringConvertible {
     let conversationID: String
     let role: NativeVoiceCallRole
@@ -29,32 +99,41 @@ struct NativeVoiceDirectBootstrap: CustomDebugStringConvertible {
     let inviteICE: [NativeVoiceIceServer]
     let expiresAt: Int64?
     let relayOnly: Bool
+    let authorization: NativeVoiceAuthorizationLease
 
     var debugDescription: String { "NativeVoiceDirectBootstrap(<redacted>)" }
 
     static func incoming(_ invite: NativeVoiceInvite, conversationID: String,
                          profile: NativeVoiceClientInfo, allowedOrigins: Set<NativeVoiceTLSOrigin>,
-                         relayOnly: Bool, now: Date = Date()) throws -> Self {
-        guard !invite.isVideo, let id = invite.callsUserID, id > 0 else {
+                         relayOnly: Bool, authorization: NativeVoiceAuthorizationLease, now: Date = Date()) throws -> Self {
+        guard authorization.mayOpen(), !invite.isVideo, let id = invite.callsUserID, id > 0 else {
             throw NativeVoiceSessionError.unavailable
         }
         let url = try invite.wsURL(conversationID: conversationID, client: profile,
                                    allowedOrigins: allowedOrigins, now: now)
         return .init(conversationID: conversationID, role: .callee, callsUserID: id,
                      endpoint: url, allowedOrigins: allowedOrigins, capabilities: profile.capabilities,
-                     inviteICE: invite.iceServers, expiresAt: invite.expiresAt, relayOnly: relayOnly)
+                     inviteICE: invite.iceServers, expiresAt: invite.expiresAt, relayOnly: relayOnly,
+                     authorization:authorization)
     }
 
     static func outgoing(_ response: NativeVoiceOutgoing, profile: NativeVoiceClientInfo,
-                         allowedOrigins: Set<NativeVoiceTLSOrigin>, relayOnly: Bool) throws -> Self {
+                         allowedOrigins: Set<NativeVoiceTLSOrigin>, relayOnly: Bool,
+                         authorization: NativeVoiceAuthorizationLease) throws -> Self {
+        guard authorization.mayOpen() else { throw NativeVoiceSessionError.unavailable }
         let url = try response.wsURL(client: profile, allowedOrigins: allowedOrigins)
         return .init(conversationID: response.conversationID, role: .caller,
                      callsUserID: response.callsUserID, endpoint: url, allowedOrigins: allowedOrigins,
-                     capabilities: profile.capabilities, inviteICE: [], expiresAt: nil, relayOnly: relayOnly)
+                     capabilities: profile.capabilities, inviteICE: [], expiresAt: nil, relayOnly: relayOnly, authorization:authorization)
+    }
+
+    func ringWindow(now:Date = Date(),instant:ContinuousClock.Instant = ContinuousClock().now) -> Duration {
+        let seconds = expiresAt.map { min(60,max(0,Double($0)-now.timeIntervalSince1970-5)) } ?? 60
+        return min(.seconds(seconds),authorization.remainingStartWindow(at:instant))
     }
 
     func valid(now: Date = Date()) -> Bool {
-        guard !conversationID.isEmpty, callsUserID > 0, !capabilities.isEmpty,
+        guard authorization.mayOpen(), !conversationID.isEmpty, callsUserID > 0, !capabilities.isEmpty,
               let parts = URLComponents(url: endpoint, resolvingAgainstBaseURL: false),
               parts.scheme?.lowercased() == "wss", parts.user == nil, parts.password == nil, parts.fragment == nil,
               let host = parts.host, (1...65535).contains(parts.port ?? 443),
@@ -105,6 +184,7 @@ struct NativeVoiceMuteIntent {
 
     private let signal: NativeVoiceSignalDriving
     private let media: NativeVoiceMediaDriving
+    private var ownsAuthorization = false
     private var selfAccepted = false
     private var remoteAccepted = false
     private var mediaConnected = false
@@ -127,28 +207,67 @@ struct NativeVoiceMuteIntent {
     init(bootstrap: NativeVoiceDirectBootstrap, signal: NativeVoiceSignalDriving,
          media: NativeVoiceMediaDriving) {
         self.bootstrap = bootstrap; self.signal = signal; self.media = media
+        ownsAuthorization = bootstrap.authorization.attach { [weak self] in
+            // Synchronously close media and transport on the owner's actor.
+            // Defer phase observers to avoid reentering the mutable inbox that
+            // revoked this lease.
+            self?.finish(.failed, deferNotification:true)
+        }
+        if !ownsAuthorization { phase = .ended(.failed) }
     }
+
+    private var authorized: Bool { ownsAuthorization && bootstrap.authorization.valid }
 
     // CallKit may activate audio only after the answer action is fulfilled.
     // Never use audioActive as a prerequisite to fulfill that action.
     var negotiationReady: Bool { running && selfAccepted && remoteAccepted && mediaConnected }
 
-    var canPresent: Bool {
-        phase == .prepared && bootstrap.valid() && media.microphoneAuthorized
+    // Reporting a genuine incoming call to CallKit does not use a mic.
+    // Permission is checked separately at the actual answer/start action.
+    var canRing: Bool {
+        bootstrap.role == .callee && authorized && phase == .prepared && bootstrap.valid()
+    }
+    var canAnswerOrStart: Bool {
+        authorized && phase == .prepared && bootstrap.valid() && media.microphoneAuthorized
+    }
+
+    // Use this for async system-transaction completion. Once a real session
+    // has started, invitation expiry alone does not cut off active media.
+    var hasLiveAuthorizationForCallKit: Bool {
+        guard authorized else { return false }
+        switch phase {
+        case .prepared: return bootstrap.valid()
+        case .connecting,.ringing,.active: return true
+        case .ending,.ended: return false
+        }
+    }
+
+    func permitsSystemPresentation(handle:String) -> Bool {
+        hasLiveAuthorizationForCallKit &&
+            bootstrap.authorization.permitsSystemPresentation(role:bootstrap.role,
+                conversation:bootstrap.conversationID,handle:handle)
     }
     private var running: Bool {
+        guard authorized else { return false }
         switch phase {
         case .connecting, .ringing, .active: return true
         default: return false
         }
     }
 
-    private func adopt(_ value: NativeVoiceCallPhase) {
+    private func adopt(_ value: NativeVoiceCallPhase, deferNotification: Bool = false) {
         guard phase != value else { return }
         // Only .active means real negotiated media and CallKit audio.
         elapsed.setConnected(value == .active, at: ContinuousClock().now)
         phase = value
-        onPhase?(value)
+        if deferNotification {
+            // CallKit still receives the terminal phase on the main actor,
+            // but no observer can reopen a socket during inbox revocation.
+            Task { @MainActor [weak self] in
+                guard let self, self.phase == value else { return }
+                self.onPhase?(value)
+            }
+        } else { onPhase?(value) }
     }
 
     var outputRoute: NativeVoiceOutputRoute? {
@@ -157,7 +276,7 @@ struct NativeVoiceMuteIntent {
     }
 
     func setSpeakerEnabled(_ enabled: Bool) throws {
-        guard phase == .active, let routing = media as? NativeVoiceOutputRouting else {
+        guard authorized, phase == .active, let routing = media as? NativeVoiceOutputRouting else {
             throw NativeVoiceSessionError.badState
         }
         try routing.setSpeakerEnabled(enabled)
@@ -167,13 +286,16 @@ struct NativeVoiceMuteIntent {
     // Only a CallKit start/answer action (or explicit equivalent consent) calls
     // this. Incoming invitations do not enter this before the user answers.
     func begin() async throws {
-        guard phase == .prepared, bootstrap.valid() else { throw NativeVoiceSessionError.badState }
+        guard authorized, phase == .prepared, bootstrap.valid() else { throw NativeVoiceSessionError.badState }
         guard media.microphoneAuthorized else { throw NativeVoiceSessionError.microphonePermission }
         do {
             try media.prepareAudio()
+            guard authorized, phase == .prepared, bootstrap.valid() else { throw NativeVoiceSessionError.disconnected }
             attach()
             try signal.open(url: bootstrap.endpoint, allowedOrigins: bootstrap.allowedOrigins)
+            guard authorized, phase == .prepared else { throw NativeVoiceSessionError.disconnected }
             adopt(.connecting)
+            guard running else { throw NativeVoiceSessionError.disconnected }
             deadline = Task { [weak self] in
                 do { try await Task.sleep(for: .seconds(60)) } catch { return }
                 guard let self, self.running, self.phase != .active else { return }
@@ -249,6 +371,7 @@ struct NativeVoiceMuteIntent {
                 peer = other
                 try media.configure(iceServers: connection.iceServers ?? bootstrap.inviteICE,
                                     relayOnly: bootstrap.relayOnly)
+                guard running else { return }
                 if bootstrap.role == .caller {
                     adopt(.ringing)
                     try await makeAndSend(.offer)
@@ -408,6 +531,7 @@ struct NativeVoiceMuteIntent {
             media.setMuted(true)
             onControlsChanged?()
         }
+        guard running else { throw NativeVoiceSessionError.disconnected }
         _ = try await signal.send(.changeMedia(audio: !value))
         guard running else { throw NativeVoiceSessionError.disconnected }
         guard muteIntent.acknowledge(token, value: value) else { throw NativeVoiceSessionError.badState }
@@ -418,13 +542,16 @@ struct NativeVoiceMuteIntent {
     // Rejecting a pending incoming call must use ws2 hangup REJECTED but
     // never configure the media engine or request microphone permission.
     func declinePending() async throws {
-        guard bootstrap.role == .callee, phase == .prepared, bootstrap.valid() else {
+        guard authorized, bootstrap.role == .callee, phase == .prepared, bootstrap.valid() else {
             throw NativeVoiceSessionError.badState
         }
         adopt(.ending)
         do {
+            guard authorized, phase == .ending, bootstrap.valid() else { throw NativeVoiceSessionError.disconnected }
             try signal.open(url:bootstrap.endpoint, allowedOrigins:bootstrap.allowedOrigins)
+            guard authorized, phase == .ending else { throw NativeVoiceSessionError.disconnected }
             _ = try await signal.send(.hangup(reason:"REJECTED"))
+            guard authorized, phase == .ending else { throw NativeVoiceSessionError.disconnected }
             finish(.local)
         } catch {
             finish(.failed); throw error
@@ -432,6 +559,7 @@ struct NativeVoiceMuteIntent {
     }
 
     func end(reason: NativeVoiceCallEndReason = .local) async {
+        guard authorized else { return }
         if phase == .prepared && bootstrap.role == .callee {
             do { try await declinePending() } catch { finish(.failed) }
             return
@@ -441,20 +569,23 @@ struct NativeVoiceMuteIntent {
         muteIntent.invalidate()
         adopt(.ending)
         // Stop sending audio immediately; never wait for the remote acknowledgement.
+        guard authorized, phase == .ending else { return }
         media.close()
         let hangup = wasConnected ? "HUNGUP" :
             (bootstrap.role == .caller ? "CANCELED" : (selfAccepted ? "HUNGUP" : "REJECTED"))
         do {
             // A user-triggered outbound bootstrap may exist even if CallKit
             // refused its start transaction. Signal cancellation if still valid.
+            guard authorized, phase == .ending else { return }
             if !signal.isOpen && bootstrap.valid() {
                 try signal.open(url:bootstrap.endpoint, allowedOrigins:bootstrap.allowedOrigins)
             }
+            guard authorized, phase == .ending else { return }
             if signal.isOpen { _ = try await signal.send(.hangup(reason:hangup)) }
         } catch {
             if reason == .local { finish(.failed); return }
         }
-        finish(reason)
+        if authorized && phase == .ending { finish(reason) }
     }
 
     func abort() { finish(.failed) }
@@ -464,8 +595,9 @@ struct NativeVoiceMuteIntent {
         finish(.unanswered)
     }
 
-    private func finish(_ reason: NativeVoiceCallEndReason) {
+    private func finish(_ reason: NativeVoiceCallEndReason, deferNotification: Bool = false) {
         if case .ended = phase { return }
+        if ownsAuthorization { bootstrap.authorization.retire() }
         muteIntent.invalidate()
         deadline?.cancel(); deadline = nil
         lostMediaDeadline?.cancel(); lostMediaDeadline = nil
@@ -474,6 +606,6 @@ struct NativeVoiceMuteIntent {
         signal.onFrame = nil; signal.onDisconnect = nil; media.onEvent = nil
         signal.close(); media.close()
         pendingEarly.removeAll(); pendingRemote.removeAll(); pendingLocal.removeAll(); signalQueue.removeAll()
-        adopt(.ended(reason))
+        adopt(.ended(reason),deferNotification:deferNotification)
     }
 }

@@ -11,12 +11,15 @@ import XCTest
     var isOpen = false
     var commands: [NativeVoiceCommand] = []
     var rejectCommand: String?
+    var onSend: ((NativeVoiceCommand) async throws -> Void)?
 
     func open(url: URL, allowedOrigins: Set<NativeVoiceTLSOrigin>) throws { isOpen = true }
     func send(_ command: NativeVoiceCommand) async throws -> Fields {
         guard isOpen else { throw NativeVoiceSessionError.disconnected }
         commands.append(command)
         if command.name == rejectCommand { throw NativeVoiceSessionError.rejected }
+        try await onSend?(command)
+        guard isOpen else { throw NativeVoiceSessionError.disconnected }
         return [:]
     }
     func close() { isOpen = false }
@@ -47,10 +50,15 @@ import XCTest
     var onEvent: ((NativeVoiceMediaEvent) -> Void)?
     var steps: [String] = []
     var muted = false
+    var onCreateDescription: (() async -> Void)?
     func prepareAudio() throws { steps.append("prepare") }
     func configure(iceServers: [NativeVoiceIceServer], relayOnly: Bool) throws { steps.append("configure") }
     func createDescription(_ type: NativeVoiceSDPType) async throws -> String {
         steps.append("create-\(type.rawValue)")
+        if let onCreateDescription {
+            await onCreateDescription()
+            steps.append("create-finished-\(type.rawValue)")
+        }
         return "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\n"
     }
     func setLocal(_ type: NativeVoiceSDPType, sdp: String) async throws { steps.append("local-\(type.rawValue)") }
@@ -64,14 +72,15 @@ import XCTest
 
 final class NativeVoiceDirectCallTests: XCTestCase {
     @MainActor private func make(_ role: NativeVoiceCallRole, expiry: Int64? = nil,
-                                 endpoint: String = "wss://calls.example.invalid/ws2")
+                                 endpoint: String = "wss://calls.example.invalid/ws2",
+                                 authorization: NativeVoiceAuthorizationLease = .init())
         -> (NativeVoiceDirectCallSession, FakeVoiceSignal, FakeVoiceMedia) {
         let signal = FakeVoiceSignal()
         let media = FakeVoiceMedia()
         let bootstrap = NativeVoiceDirectBootstrap(
             conversationID: "fixture", role: role, callsUserID: 42, endpoint: URL(string: endpoint)!,
             allowedOrigins: [.init(host: "calls.example.invalid")], capabilities: "fixture",
-            inviteICE: [], expiresAt: expiry, relayOnly: false)
+            inviteICE: [], expiresAt: expiry, relayOnly: false, authorization:authorization)
         return (.init(bootstrap: bootstrap, signal: signal, media: media), signal, media)
     }
 
@@ -87,7 +96,7 @@ final class NativeVoiceDirectCallTests: XCTestCase {
     @MainActor func testAnswerQueuingAndAudioActivationRequireRealState() async throws {
         let (call, signal, media) = make(.callee)
         defer { call.abort() }
-        XCTAssertTrue(call.canPresent)
+        XCTAssertTrue(call.canAnswerOrStart)
         XCTAssertTrue(media.steps.isEmpty)
         try await call.begin()
         XCTAssertEqual(call.phase, .connecting)
@@ -139,7 +148,8 @@ final class NativeVoiceDirectCallTests: XCTestCase {
     @MainActor func testDeclineNeverPreparesMicrophone() async throws {
         let (call, signal, media) = make(.callee)
         media.microphoneAuthorized = false
-        XCTAssertFalse(call.canPresent)
+        XCTAssertTrue(call.canRing,"An authenticated incoming call can ring without microphone permission")
+        XCTAssertFalse(call.canAnswerOrStart)
         try await call.declinePending()
         XCTAssertEqual(signal.commands.map(\.name), ["hangup"])
         XCTAssertEqual(signal.commands.last?.extra["reason"] as? String, "REJECTED")
@@ -151,6 +161,8 @@ final class NativeVoiceDirectCallTests: XCTestCase {
     @MainActor func testMicrophoneDeniedNeverOpensSignaling() async {
         let (call, signal, media) = make(.callee)
         media.microphoneAuthorized = false
+        XCTAssertTrue(call.canRing)
+        XCTAssertFalse(call.canAnswerOrStart)
         do {
             try await call.begin()
             XCTFail("Unapproved microphone")
@@ -175,7 +187,8 @@ final class NativeVoiceDirectCallTests: XCTestCase {
     @MainActor func testInvalidExpiryAndOriginDoNotOpenSocket() async {
         let fixtures = [make(.callee, expiry: 1), make(.caller, endpoint: "wss://calls.example.invalid:444/ws2")]
         for (call, signal, media) in fixtures {
-            XCTAssertFalse(call.canPresent)
+            XCTAssertFalse(call.canAnswerOrStart)
+            XCTAssertFalse(call.canRing)
             do { try await call.begin(); XCTFail("Invalid bootstrap") }
             catch { XCTAssertEqual(error as? NativeVoiceSessionError, .badState) }
             XCTAssertFalse(signal.isOpen)
@@ -203,4 +216,160 @@ final class NativeVoiceDirectCallTests: XCTestCase {
         XCTAssertTrue(media.muted)
         XCTAssertTrue(call.muted)
     }
+
+    @MainActor func testRevokedAuthorizationCannotStartOrDeclineOrReopenSignal() async throws {
+        for role in [NativeVoiceCallRole.caller,.callee] {
+            let lease = NativeVoiceAuthorizationLease()
+            let (call,signal,media) = make(role,authorization:lease)
+            lease.revoke()
+            XCTAssertEqual(call.phase,.ended(.failed))
+            XCTAssertFalse(call.canRing)
+            XCTAssertFalse(call.canAnswerOrStart)
+            do { try await call.begin(); XCTFail("Revoked call began") } catch { }
+            do { try await call.declinePending(); XCTFail("Revoked call declined over new socket") } catch { }
+            await call.end()
+            XCTAssertFalse(signal.isOpen)
+            XCTAssertTrue(signal.commands.isEmpty)
+            XCTAssertFalse(media.steps.contains("prepare"))
+            XCTAssertFalse(media.steps.contains("configure"))
+            let (replacement,otherSignal,otherMedia) = make(role,authorization:lease)
+            XCTAssertEqual(replacement.phase,.ended(.failed))
+            XCTAssertFalse(otherSignal.isOpen)
+            XCTAssertTrue(otherMedia.steps.isEmpty)
+        }
+    }
+
+    @MainActor func testCopiedBootstrapCannotGrantSecondActiveOwner() async throws {
+        let (first,signal,media) = make(.callee)
+        let otherSignal = FakeVoiceSignal()
+        let otherMedia = FakeVoiceMedia()
+        let second = NativeVoiceDirectCallSession(bootstrap:first.bootstrap,signal:otherSignal,media:otherMedia)
+        XCTAssertEqual(second.phase,.ended(.failed))
+        second.abort()
+        XCTAssertTrue(first.canRing)
+        try await first.begin()
+        XCTAssertEqual(signal.commands.map(\.name),["accept-call"])
+        XCTAssertTrue(signal.isOpen)
+        XCTAssertFalse(otherSignal.isOpen)
+        XCTAssertTrue(otherMedia.steps.isEmpty)
+        XCTAssertTrue(media.steps.contains("prepare"))
+        first.abort()
+        XCTAssertFalse(first.bootstrap.authorization.valid)
+    }
+
+    @MainActor func testRevocationWhileAnswerAckPendingClosesImmediately() async throws {
+        let lease = NativeVoiceAuthorizationLease()
+        let (call,signal,media) = make(.callee,authorization:lease)
+        var waiter: CheckedContinuation<Void,Never>?
+        signal.onSend = { command in
+            if command.name == "accept-call" {
+                await withCheckedContinuation { waiter = $0 }
+            }
+        }
+        let answer = Task { @MainActor in
+            try await call.begin()
+        }
+        await waitUntil { waiter != nil }
+        guard let continuation = waiter else { answer.cancel(); return }
+        lease.revoke()
+        XCTAssertEqual(call.phase,.ended(.failed))
+        XCTAssertFalse(signal.isOpen)
+        XCTAssertTrue(media.steps.contains("close"))
+        continuation.resume()
+        do { try await answer.value; XCTFail("Late answer succeeded after revoke") }
+        catch { }
+        await call.end()
+        XCTAssertEqual(signal.commands.map(\.name),["accept-call"])
+        XCTAssertFalse(call.negotiationReady)
+    }
+
+    @MainActor func testRevocationWhileActiveStopsAudioAndRejectsLateCallbacks() async throws {
+        let lease = NativeVoiceAuthorizationLease()
+        let (call,signal,media) = make(.callee,authorization:lease)
+        try await call.begin()
+        signal.connection()
+        signal.description(.offer)
+        await waitUntil { signal.commands.map(\.name).contains("transmit-data") }
+        call.audioActivated(AVAudioSession.sharedInstance())
+        media.onEvent?(.connection(true))
+        XCTAssertEqual(call.phase,.active)
+        let lateFrame = signal.onFrame
+        let lateMedia = media.onEvent
+        let oldCount = signal.commands.count
+        lease.revoke()
+        XCTAssertEqual(call.phase,.ended(.failed))
+        XCTAssertFalse(signal.isOpen)
+        XCTAssertTrue(media.steps.contains("close"))
+        lateFrame?(.notification(name:"accepted-call",payload:[:]))
+        lateMedia?(.connection(true))
+        call.audioActivated(AVAudioSession.sharedInstance())
+        do { try await call.setMuted(false); XCTFail("Revoked microphone unmuted") } catch { }
+        await call.end()
+        XCTAssertEqual(signal.commands.count,oldCount)
+        XCTAssertFalse(media.steps.contains("unmute"))
+        XCTAssertFalse(call.negotiationReady)
+    }
+
+
+    @MainActor func testRevocationDuringOfferCreationRejectsLateSDPAndLeavesFreshCallAlone() async throws {
+        let oldLease = NativeVoiceAuthorizationLease()
+        let (old,oldSignal,oldMedia) = make(.caller,authorization:oldLease)
+        var waiter: CheckedContinuation<Void,Never>?
+        oldMedia.onCreateDescription = {
+            await withCheckedContinuation { waiter = $0 }
+        }
+        try await old.begin()
+        oldSignal.connection()
+        await waitUntil { waiter != nil }
+        guard let continuation = waiter else { old.abort(); return }
+        oldLease.revoke()
+        XCTAssertEqual(old.phase,.ended(.failed))
+        XCTAssertFalse(oldSignal.isOpen)
+
+        let (newCall,newSignal,newMedia) = make(.callee)
+        defer { newCall.abort() }
+        try await newCall.begin()
+        continuation.resume()
+        await waitUntil { oldMedia.steps.contains("create-finished-offer") }
+        await Task.yield()
+        oldLease.revoke()
+        await old.end()
+        XCTAssertTrue(oldSignal.commands.isEmpty)
+        XCTAssertFalse(oldMedia.steps.contains("local-offer"))
+        XCTAssertEqual(newSignal.commands.map(\.name),["accept-call"])
+        XCTAssertTrue(newSignal.isOpen)
+        XCTAssertFalse(newMedia.steps.contains("close"))
+        XCTAssertTrue(newCall.bootstrap.authorization.valid)
+    }
+
+    @MainActor func testRevocationDuringUnmuteAckNeverRestoresSender() async throws {
+        let lease = NativeVoiceAuthorizationLease()
+        let (call,signal,media) = make(.callee,authorization:lease)
+        try await call.begin()
+        signal.connection()
+        signal.description(.offer)
+        await waitUntil { signal.commands.map(\.name).contains("transmit-data") }
+        media.onEvent?(.connection(true))
+        call.audioActivated(AVAudioSession.sharedInstance())
+        try await call.setMuted(true)
+        XCTAssertTrue(media.muted)
+        var waiter: CheckedContinuation<Void,Never>?
+        signal.onSend = { command in
+            if command.name == "change-media-settings" {
+                await withCheckedContinuation { waiter = $0 }
+            }
+        }
+        let unmute = Task { @MainActor in try await call.setMuted(false) }
+        await waitUntil { waiter != nil }
+        guard let continuation = waiter else { unmute.cancel(); call.abort(); return }
+        lease.revoke()
+        XCTAssertEqual(call.phase,.ended(.failed))
+        XCTAssertFalse(signal.isOpen)
+        XCTAssertTrue(media.steps.contains("close"))
+        continuation.resume()
+        do { try await unmute.value; XCTFail("Stale unmute succeeded") } catch { }
+        XCTAssertFalse(media.steps.contains("unmute"))
+        XCTAssertTrue(call.muted)
+    }
+
 }

@@ -188,10 +188,10 @@ struct ProMaxApp: App {
                         return Alert(title: Text("Входящий звонок MAX"), message: Text("\(name). Для ответа откройте MAX."), dismissButton: .default(Text("Закрыть")))
                     }
                     .task { await ScreenshotFixture.presentCall(session) }
-                    .task(id: session.callInbox.current?.id) {
-                        guard let id = session.callInbox.current?.id else { return }
+                    .task(id: session.callInbox.current?.noticeID) {
+                        guard let notice = session.callInbox.current?.noticeID else { return }
                         do { try await Task.sleep(for: .seconds(60)) } catch { return }
-                        if session.callInbox.current?.id == id { session.callInbox.current = nil }
+                        session.callInbox.expireUnclaimedNotice(notice)
                     }
                 } else {
                     Access()

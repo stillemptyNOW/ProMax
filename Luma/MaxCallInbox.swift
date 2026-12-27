@@ -4,6 +4,8 @@ import Foundation
 struct MaxCallInvite: Identifiable {
     let id: String
     let caller: Int
+    // UI/ring lifetime is unique even if a conversation ID is reused.
+    let noticeID = UUID()
 }
 
 // Owned by MaxSession on the main actor. Never pass this mutable inbox
@@ -19,6 +21,18 @@ struct MaxCallInbox {
         }
     }
 
+    // Only the inbox can mint this proof after accepting the authenticated
+    // invitation's actual owner/generation/peer. No general session builder
+    // or test fixture can directly label its arbitrary URL as a real caller.
+    struct IncomingAuthorization {
+        let connection: Connection
+        let caller: Int
+        let conversation: String
+        fileprivate init(connection:Connection,caller:Int,conversation:String) {
+            self.connection = connection; self.caller = caller; self.conversation = conversation
+        }
+    }
+
     // @Published and SwiftUI copy values. All copies share a revocable, one-use
     // slot: a stale view or a second answer action cannot reuse the credential.
     private final class Pending: CustomDebugStringConvertible, CustomStringConvertible {
@@ -26,13 +40,17 @@ struct MaxCallInbox {
         let id: String
         let caller: Int
         let deadline: ContinuousClock.Instant
+        let authorization: NativeVoiceAuthorizationLease
         var invite: NativeVoiceInvite?
         var description: String { "PendingCall(<redacted>)" }
         var debugDescription: String { description }
         init(_ invite: NativeVoiceInvite, scope: Connection, id: String, caller: Int,
              received: ContinuousClock.Instant) {
             self.invite = invite; self.scope = scope; self.id = id; self.caller = caller
-            deadline = received.advanced(by: .seconds(60))
+            let deadline = received.advanced(by: .seconds(60))
+            self.deadline = deadline
+            authorization = .init(deadline:deadline,origin:.authenticatedIncoming(
+                .init(connection:scope,caller:caller,conversation:id)))
         }
     }
 
@@ -40,9 +58,15 @@ struct MaxCallInbox {
     private var currentConnection: Connection?
     var current: MaxCallInvite? {
         didSet {
-            if current?.id != oldValue?.id || current?.caller != oldValue?.caller {
-                pending?.invite = nil; pending = nil
+            if current?.noticeID != oldValue?.noticeID {
+                // Keep consumed authorization revocable as long as this call
+                // remains current. Scope close/terminal/dismissal must stop an
+                // already-prepared/active native session too.
+                pending?.invite = nil
+                let authorization = pending?.authorization
+                pending = nil
                 currentConnection = nil
+                authorization?.revoke()
             }
         }
     }
@@ -117,10 +141,27 @@ struct MaxCallInbox {
               current?.id == id, slot.id == id, current?.caller == caller, slot.caller == caller,
               let invite = slot.invite else { throw NativeVoiceSessionError.unavailable }
         // Consume on the first *matching* attempt, even if expired or disallowed.
-        slot.invite = nil; pending = nil
-        guard instant < slot.deadline else { throw NativeVoiceSessionError.unavailable }
-        return try .incoming(invite, conversationID: id, profile: profile, allowedOrigins: origins,
-                             relayOnly: relayOnly, now: now)
+        slot.invite = nil
+        // Retain the credential-free slot until dismissal/terminal or an
+        // authenticated scope close. No reusable VCP remains in this inbox.
+        do {
+            guard instant < slot.deadline else { throw NativeVoiceSessionError.unavailable }
+            return try .incoming(invite, conversationID: id, profile: profile, allowedOrigins: origins,
+                                 relayOnly: relayOnly, authorization:slot.authorization, now: now)
+        } catch {
+            slot.authorization.revoke()
+            pending = nil
+            throw error
+        }
+    }
+
+    // A fallback notice timeout belongs to the exact originally displayed
+    // invitation. Once a bootstrap is consumed, the lifetime of the prepared
+    // or active native call belongs to its authorization/CallKit owner.
+    mutating func expireUnclaimedNotice(_ noticeID: UUID) {
+        guard current?.noticeID == noticeID else { return }
+        if let pending, pending.invite == nil { return }
+        current = nil
     }
 
     mutating func finish(_ message: Fields, authenticated scope: Connection? = nil) {

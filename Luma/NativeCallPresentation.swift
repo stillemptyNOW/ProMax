@@ -64,12 +64,14 @@ struct NativeCallSurfaceState: Equatable {
     let output: NativeVoiceOutputRoute?
     let pending: NativeCallSurfaceAction?
     let error: String?
+    var answerAllowed = true
 
     var actions: [NativeCallSurfaceAction] {
         guard interactive else { return [] }
         switch phase {
         case .prepared:
-            return role == .callee ? [.decline, .answer] : [.cancel]
+            if role == .callee { return answerAllowed ? [.decline, .answer] : [.decline] }
+            return [.cancel]
         case .connecting, .ringing:
             return [role == .caller && !elapsed.hasConnected ? .cancel : .end]
         case .active:
@@ -160,7 +162,7 @@ struct NativeCallSurfaceState: Equatable {
         self.handle = verifiedHandle
         state = .init(identity: identity, role: session.bootstrap.role, phase: session.phase,
                       elapsed: session.elapsed, interactive: false, muted: session.muted,
-                      output: nil, pending: nil, error: nil)
+                      output: nil, pending: nil, error: nil, answerAllowed:session.canAnswerOrStart)
     }
 
     func present() async {
@@ -197,7 +199,10 @@ struct NativeCallSurfaceState: Equatable {
         let phase: NativeVoiceCallPhase = presentationFailure ? .ended(.failed) : session.phase
         state = .init(identity: identity, role: session.bootstrap.role, phase: phase,
                       elapsed: session.elapsed, interactive: bound && !presentationFailure && kit.isBound(to: session), muted: session.muted,
-                      output: session.outputRoute, pending: pending, error: issue)
+                      output: session.outputRoute, pending: pending,
+                      error: issue ?? (phase == .prepared && session.bootstrap.role == .callee &&
+                                      !session.microphoneAuthorized ? "Нет доступа к микрофону." : nil),
+                      answerAllowed:session.canAnswerOrStart)
     }
 
     func perform(_ action: NativeCallSurfaceAction) async {
