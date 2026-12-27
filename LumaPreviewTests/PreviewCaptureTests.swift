@@ -429,12 +429,31 @@ final class PreviewCaptureTests: XCTestCase {
         // Exercise the gesture actually requested, not just the accessible tap.
         // Begin on the avatar; its compact geometry is too small for a useful
         // canned element swipe. Endpoints are deltas in the screen viewport.
-        let handle = hero.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.74))
-        handle.press(forDuration:0.08,thenDragTo:handle.withOffset(CGVector(dx:84,dy:-9)))
+        // Snapshot fixed screen coordinates before a moving element is dragged.
+        // Never derive an end point from its potentially expanding AX frame.
+        func dragAvatar(y:CGFloat,dx:CGFloat,dy:CGFloat) {
+            let frame=hero.frame, screen=app.frame
+            XCTAssertTrue(hero.isHittable && !frame.isEmpty && screen.contains(frame))
+            let point=CGPoint(x:frame.midX,y:frame.minY+frame.height*y)
+            let end=CGPoint(x:point.x+dx,y:point.y+dy)
+            XCTAssertTrue(screen.contains(point) && screen.contains(end))
+            let origin=app.coordinate(withNormalizedOffset:CGVector(dx:0,dy:0))
+            let from=origin.withOffset(CGVector(dx:point.x-screen.minX,dy:point.y-screen.minY))
+            let to=origin.withOffset(CGVector(dx:end.x-screen.minX,dy:end.y-screen.minY))
+            from.press(forDuration:0.08,thenDragTo:to)
+        }
+        dragAvatar(y:0.74,dx:84,dy:-9)
         XCTAssertEqual(hero.value as? String,"Свёрнуто","A sideways drag must not open the avatar")
-        handle.press(forDuration:0.08,thenDragTo:handle.withOffset(CGVector(dx:0,dy:-90)))
+        dragAvatar(y:0.74,dx:0,dy:-90)
         let expanded = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@", "Развёрнуто"),object:hero)
-        XCTAssertEqual(XCTWaiter.wait(for:[expanded],timeout:5),.completed)
+        let outcome=XCTWaiter.wait(for:[expanded],timeout:5)
+        if outcome != .completed {
+            let failureScreenshot=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
+            failureScreenshot.name="Diagnostic-AvatarUpwardPan"
+            failureScreenshot.lifetime = .keepAlways
+            add(failureScreenshot)
+        }
+        XCTAssertEqual(outcome,.completed,"Actual avatar gesture did not expand: toggle \(hero.frame), value \(String(describing:hero.value)), scroll \(scroll.frame)")
         let expandedWidth = app.frame.width * 0.82
         let geometry = XCTNSPredicateExpectation(predicate:NSPredicate { object,_ in
             guard let element = object as? XCUIElement else { return false }
@@ -456,8 +475,7 @@ final class PreviewCaptureTests: XCTestCase {
                              "Lower artwork must leave the profile actions independently tappable")
         capture("21-ContactProfileExpanded")
         // Reverse the direct gesture without dragging the actions below it.
-        let expandedHandle = hero.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
-        expandedHandle.press(forDuration:0.08,thenDragTo:expandedHandle.withOffset(CGVector(dx:0,dy:100)))
+        dragAvatar(y:0.5,dx:0,dy:100)
         let compact = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@", "Свёрнуто"),object:hero)
         XCTAssertEqual(XCTWaiter.wait(for:[compact],timeout:5),.completed)
         let compactWidth = app.frame.width * 0.55

@@ -51,6 +51,43 @@ final class ContactHeroMotionTests: XCTestCase {
         XCTAssertTrue(ContactHeroMotion.settle(expanded:true,drag:.infinity,predicted:100))
     }
 
+    func testAncestorPanAdmissionUsesOnlyTheActualAvatarHitArea() {
+        let compact=ContactHeroMotion.CoverHit(rect:CGRect(x:157,y:9,width:88,height:88),radius:44)
+        func lane(_ start:CGPoint,cover:ContactHeroMotion.CoverHit = compact,
+                  information:CGFloat = 226,profile:Bool = true,pinned:Bool = false) -> ContactHeroMotion.DragLane {
+            ContactHeroMotion.DragAdmission(start:start,cover:cover,informationStart:information,
+                hasProfile:profile,pinned:pinned).lane
+        }
+        XCTAssertEqual(lane(CGPoint(x:201,y:74)),.avatar)
+        XCTAssertEqual(lane(CGPoint(x:158,y:10)),.ignored,"Invisible round corner isn't a target")
+        XCTAssertEqual(lane(CGPoint(x:201,y:210)),.ignored,"Profile buttons are neither avatar nor the information pan")
+        XCTAssertEqual(lane(CGPoint(x:201,y:270)),.information)
+        XCTAssertEqual(lane(CGPoint(x:201,y:74),pinned:true),.information)
+        XCTAssertEqual(lane(CGPoint(x:201,y:74),profile:false),.ignored)
+        XCTAssertEqual(lane(CGPoint(x:CGFloat.nan,y:74)),.ignored)
+        XCTAssertEqual(lane(CGPoint(x:201,y:74),cover:.none),.ignored)
+
+        let expanded=ContactHeroMotion.CoverHit(rect:CGRect(x:0,y:5,width:402,height:170),radius:0)
+        XCTAssertEqual(lane(CGPoint(x:5,y:10),cover:expanded),.avatar)
+        XCTAssertEqual(lane(CGPoint(x:201,y:210),cover:expanded),.ignored,
+                       "Expanded art below its actual hit area must not steal action buttons")
+    }
+
+    func testAdmissionKeepsTheOriginalLaneAcrossMovingArtworkAndScrollBounce() {
+        let start=CGPoint(x:201,y:74)
+        let hit=ContactHeroMotion.CoverHit(rect:CGRect(x:157,y:9,width:88,height:88),radius:44)
+        let captured=ContactHeroMotion.DragAdmission(start:start,cover:hit,informationStart:226,
+            hasProfile:true,pinned:false)
+        let moved=ContactHeroMotion.CoverHit(rect:CGRect(x:0,y:-200,width:402,height:170),radius:0)
+        let reread=ContactHeroMotion.DragAdmission(start:start,cover:moved,informationStart:55,
+            hasProfile:true,pinned:false)
+        XCTAssertEqual(captured.lane,.avatar)
+        XCTAssertEqual(reread.lane,.information,"Reclassification after scrolling would steal the avatar pan")
+        XCTAssertEqual(ContactHeroMotion.settle(expanded:false,
+            drag:ContactHeroMotion.verticalCoverDrag(CGSize(width:8,height:-90)),
+            predicted:ContactHeroMotion.verticalCoverDrag(CGSize(width:8,height:-115))),true)
+    }
+
     func testPinnedTitleOnlyBecomesActionableAtVisibleThreshold() {
         XCTAssertFalse(ContactHeroMotion.titleActionable(visibility:0))
         XCTAssertFalse(ContactHeroMotion.titleActionable(visibility:0.84))
