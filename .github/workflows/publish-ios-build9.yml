@@ -1,0 +1,33 @@
+name: Publish verified iOS build 9
+on:
+  push:
+    branches: [dot/ios-build9-publish]
+    paths: [.github/workflows/publish-ios-build9.yml]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'stillemptyNOW/ProMax'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the exact successful run and publish the unchanged IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: stillemptyNOW/ProMax
+          SOURCE: 24d3969b0688aa6b6279645d786ef182fe9efcec
+        run: |
+          set -euo pipefail
+          gh api repos/$GH_REPO/actions/runs/52111533189 | jq -e --arg sha "$SOURCE" '.head_sha == $sha and .conclusion == "success" and .path == ".github/workflows/luma.yml"'
+          gh run download 52111533189 -n ProMax-iOS
+          echo '251d9c3a790dbb290cbdc1b59e6334f3d3edd25851bd7924797b477643faf57e  ProMax-ios-unsigned.ipa' | sha256sum -c
+          gh release create v0.1.0-beta+9 ProMax-ios-unsigned.ipa --target "$SOURCE" --prerelease --title "ProMax iOS 0.1.0 · сборка 9" --notes 'Тестовая версия для iPhone с iOS 17 и новее. IPA требует самостоятельной подписи.
+
+          Добавлены выбор страны и форматирование номера, шаг создания аккаунта при запросе MAX, 50 редактируемых профилей устройства, фирменная капсула, лиса на экране приватности и анимация загрузки. Уменьшен объём передаваемых сведений об устройстве. MAX по-прежнему видит IP и идентификатор установки.
+
+          Проверки Xcode, 26 экранов и UI-тесты прошли на симуляторе с синтетическими данными. Физический iPhone, вход и регистрация в MAX, отправка вложений через MAX не проверены. Вход без двухэтапной проверки может завершить другие сеансы. Используйте тестовое устройство без личных данных.
+
+          [Проверки GitHub Actions](https://github.com/stillemptyNOW/ProMax/actions/runs/52111533189)
+
+          SHA-256 `251d9c3a790dbb290cbdc1b59e6334f3d3edd25851bd7924797b477643faf57e`'
