@@ -109,7 +109,7 @@ struct Access: View {
         ScrollView {
             VStack(spacing:18) {
                 VStack(spacing:16) {
-                    ProMaxBrandCapsule(large:true)
+                    ProMaxBrandCapsule()
                     Text(headline).font(.headline).foregroundStyle(.secondary)
                 }.padding(.top,40).padding(.bottom,8)
                 if let failure = session.removalFailure {

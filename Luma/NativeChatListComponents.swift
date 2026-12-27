@@ -270,19 +270,20 @@ struct NativeChatListContent<ExtraMenu:View>:View {
     var openDeviceContacts:(()->Void)?
     var searchID:((Int)->Void)?
     var refreshChats:(() async -> Void)?
+    var brandSuppressionChanged:(Bool)->Void
     @ViewBuilder var extraMenu:()->ExtraMenu
 
     init(store:NativeChatListStore,query:Binding<String>,scope:NativeChatListStore.Scope,
          rows:[NativeListChatRow],people:[NativeListPerson],stories:[NativeListStory] = [],
          navigationPushed:Bool = false,openChat:@escaping (Int)->Void,openNotes:(()->Void)? = nil,
          openDeviceContacts:(()->Void)? = nil,searchID:((Int)->Void)? = nil,
-         refreshChats:(() async -> Void)? = nil,
+         refreshChats:(() async -> Void)? = nil,brandSuppressionChanged:@escaping (Bool)->Void = { _ in },
          @ViewBuilder extraMenu:@escaping ()->ExtraMenu) {
         self.store=store; self._query=query; self.scope=scope
         self.rows=rows; self.people=people; self.stories=stories
         self.navigationPushed=navigationPushed; self.openChat=openChat; self.openNotes=openNotes; self.openDeviceContacts=openDeviceContacts
         self.searchID=searchID
-        self.refreshChats=refreshChats; self.extraMenu=extraMenu
+        self.refreshChats=refreshChats; self.brandSuppressionChanged=brandSuppressionChanged; self.extraMenu=extraMenu
     }
 
     @FocusState private var searchFocused:Bool
@@ -348,6 +349,11 @@ struct NativeChatListContent<ExtraMenu:View>:View {
         .toolbar { listToolbar }
         .safeAreaInset(edge:.bottom) {
             if editing { bulkActions }
+        }
+        // The parent owns a separate safe sibling ABOVE its NavigationStack.
+        // Report only our presentation mode, never rebind another account.
+        .onChange(of:archivedOnly || editing,initial:true) { _,hidden in
+            brandSuppressionChanged(hidden)
         }
         .onChange(of:query) { _,_ in selected.removeAll() }
         .onChange(of:selectedFolder) { _,_ in selected.removeAll() }
@@ -432,13 +438,8 @@ struct NativeChatListContent<ExtraMenu:View>:View {
         }.scrollDismissesKeyboard(.interactively)
     }
 
-    @ViewBuilder private var listTitle: some View {
-        if archivedOnly || (!stories.isEmpty && collapse > 0.02) {
-            ChatListCompactTitle(title:archivedOnly ? "Архив чатов":"Чаты",stories:archivedOnly ? []:stories,progress:collapse)
-        } else {
-            ProMaxBrandCapsule().accessibilityAddTraits(.isHeader)
-                .accessibilityLabel("ProMax, чаты")
-        }
+    private var listTitle: some View {
+        ChatListCompactTitle(title:archivedOnly ? "Архив чатов":"Чаты",stories:archivedOnly ? []:stories,progress:collapse)
     }
 
     @ToolbarContentBuilder private var listToolbar:some ToolbarContent {

@@ -1,68 +1,46 @@
 import SwiftUI
 
-/// A passive brand mark for ProMax-owned content (e.g. a navigation title).
-/// This does not alter the system status bar or Dynamic Island.
+/// Passive app-owned branding. It never relocates or draws inside the
+/// system status bar / Dynamic Island, and never replaces a screen title.
 struct ProMaxBrandCapsule: View {
     @Environment(\.displayScale) private var displayScale
-    let large: Bool
-    init(large:Bool = false) { self.large = large }
-    @ScaledMetric(relativeTo:.subheadline) private var base: CGFloat = 14
-    private var size: CGFloat { min(base,17) * (large ? 1.65 : 1) }
-    private var markSize: CGFloat { size * 1.64 }
-    private var horizontalInset: CGFloat { size * 0.94 }
-    private var verticalInset: CGFloat { size * 0.38 }
-    private var gap: CGFloat { size * 0.48 }
-
-    private var mark: some View {
-        Image("Mark")
-            .renderingMode(.original)
-            .resizable()
-            .scaledToFit()
-            .frame(width: markSize, height: markSize)
-            .accessibilityHidden(true)
-    }
+    @ScaledMetric(relativeTo: .caption2) private var typeScale: CGFloat = 1
+    private var scale: CGFloat { min(max(typeScale, 1), 1.65) }
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: gap) {
-                mark
-                Text("PRO MAX")
-                    .font(.system(size:size,weight:.bold))
-                    .tracking(size * 0.025)
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-            }
-            .fixedSize(horizontal: true, vertical: false)
-            mark
+        HStack(spacing: 5 * scale) {
+            // Mark has its own black background. Keep the actual original
+            // white fox, not a template (which would turn it into a square).
+            Image("Mark")
+                .renderingMode(.original)
+                .resizable()
+                .scaledToFit()
+                // The original 256px Mark is inset: its white drawing
+                // occupies about 76% × 83%, thus a 20pt image gives a
+                // visibly 15–17pt fox at the default text size.
+                .frame(width: 20 * scale, height: 20 * scale)
+                .accessibilityHidden(true)
+            Text("PROMAX")
+                .font(.system(size: 13 * scale, weight: .bold).width(.condensed))
+                .foregroundStyle(.white)
+                .lineLimit(1)
         }
-        .padding(.horizontal, horizontalInset)
-        .padding(.vertical, verticalInset)
+        .frame(width: 108 * scale, height: 26 * scale)
         .background(.black, in: Capsule())
         .overlay {
-            Capsule()
-                .strokeBorder(.white.opacity(0.18), lineWidth: 1 / max(displayScale, 1))
+            Capsule().strokeBorder(.white.opacity(0.26), lineWidth: 1 / max(displayScale, 1))
         }
+        .fixedSize(horizontal: true, vertical: true)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("ProMax")
         .accessibilityIdentifier("promax-brand-capsule")
     }
 }
 
-#Preview("ProMax capsule") {
+#Preview("ProMax compact mark") {
     VStack(spacing: 24) {
         ProMaxBrandCapsule()
-            .padding(24)
-            .frame(maxWidth: .infinity)
-            .background(Color(red: 0.13, green: 0.13, blue: 0.14))
-        ProMaxBrandCapsule()
-            .padding(24)
-            .frame(maxWidth: .infinity)
-            .background(.white)
-        ProMaxBrandCapsule()
-            .environment(\.dynamicTypeSize, .accessibility3)
-            .padding(24)
-        ProMaxBrandCapsule()
-            .frame(width: 45)
+        ProMaxBrandCapsule().environment(\.dynamicTypeSize, .accessibility3)
     }
     .padding()
     .preferredColorScheme(.dark)

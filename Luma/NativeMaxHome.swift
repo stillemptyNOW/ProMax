@@ -32,6 +32,7 @@ struct NativeMaxHome: View {
     @StateObject private var listStore=NativeChatListStore()
     @State private var activeConnection:NativeChatListConnectionScope?
     @State private var route:NativeChatListRoute?
+    @State private var brandSuppressedLease:NativeHomeLease?
     @State private var search=""
     @State private var signOut=false
     @State private var pendingSignOut:NativeHomeLease?
@@ -97,26 +98,44 @@ struct NativeMaxHome: View {
         }
     }
 
+    private var showsRootBrand:Bool {
+        guard let lease=validLease,listStore.archiveReady,route == nil else { return false }
+        return brandSuppressedLease != lease
+    }
+
     var body:some View {
-        NavigationStack {
-            homeContent
-            .navigationDestination(item:$route) { route in
-                Group {
-                    if isCurrent(route.lease),listStore.archiveReady,let chat=session.chats[route.chatID] {
-                        MaxConversation(chat:chat)
-                    } else {
-                        ContentUnavailableView("Подключение изменилось",systemImage:"lock")
-                    }
-                }
-                // The retained list root and destination agree while pushed,
-                // including a stale-route placeholder and nested profile.
-                .toolbar(.hidden,for:.tabBar)
+        // The app owns this small safe-area sibling, above the real native
+        // navigation stack. No overlay, no system Island or status-bar art.
+        // Keep the NavigationStack mounted at all times so pushing a chat
+        // cannot replace its identity or lose its real back-stack.
+        VStack(spacing:0) {
+            if showsRootBrand {
+                HStack(spacing:0) {
+                    Spacer(minLength:0)
+                    ProMaxBrandCapsule()
+                    Spacer(minLength:0)
+                }.padding(.vertical,4)
             }
-            .confirmLocalSessionRemoval($signOut) {
-                guard let lease=pendingSignOut,isCurrent(lease) else { pendingSignOut=nil;return }
-                pendingSignOut=nil
-                session.clear()
-                resetPresentation()
+            NavigationStack {
+                homeContent
+                .navigationDestination(item:$route) { route in
+                    Group {
+                        if isCurrent(route.lease),listStore.archiveReady,let chat=session.chats[route.chatID] {
+                            MaxConversation(chat:chat)
+                        } else {
+                            ContentUnavailableView("Подключение изменилось",systemImage:"lock")
+                        }
+                    }
+                    // The retained list root and destination agree while pushed,
+                    // including a stale-route placeholder and nested profile.
+                    .toolbar(.hidden,for:.tabBar)
+                }
+                .confirmLocalSessionRemoval($signOut) {
+                    guard let lease=pendingSignOut,isCurrent(lease) else { pendingSignOut=nil;return }
+                    pendingSignOut=nil
+                    session.clear()
+                    resetPresentation()
+                }
             }
         }
         .task(id:session.chatListConnectionScope) {
@@ -196,7 +215,12 @@ struct NativeMaxHome: View {
             openNotes:{ present(.notes,lease:lease) },
             openDeviceContacts:localContacts,
             searchID:{ id in present(.lookup(id),lease:lease) },
-            refreshChats:{ await refreshChats(lease:lease) }) {
+            refreshChats:{ await refreshChats(lease:lease) },
+            brandSuppressionChanged:{ hidden in
+                guard isCurrent(lease) else { return }
+                if hidden { brandSuppressedLease=lease }
+                else if brandSuppressedLease == lease { brandSuppressedLease=nil }
+            }) {
                 extraMenu(lease:lease)
             }
             .id(lease)
@@ -335,7 +359,7 @@ struct NativeMaxHome: View {
     }
 
     private func resetPresentation() {
-        route=nil;search="";signOut=false;pendingSignOut=nil;presentation=nil;pendingArchivedLookup=nil
+        route=nil;brandSuppressedLease=nil;search="";signOut=false;pendingSignOut=nil;presentation=nil;pendingArchivedLookup=nil
         showLocalStories=false;openedStory=nil;localStories=[];localThumbnails=[:];storyIssue=false
     }
 
