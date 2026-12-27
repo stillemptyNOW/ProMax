@@ -293,6 +293,7 @@ enum SessionKey {
     // Synthetic fixture only: let tests hold a folder read immediately
     // before the real beforeTransmit admission check. No live wire hook.
     var beforeFolderGetFixture: (() async -> Void)?
+    var beforeMessageActionFixture: (() async -> Void)?
     private(set) var fixtureDrafts: [String: String] = [:]
     func replaceFixtureDraft(_ text: String, account: Int, chat: Int) {
         guard fixture != nil else { return }
@@ -346,6 +347,7 @@ enum SessionKey {
         if let fixture {
             if op == 64, let beforeSendFixture { await beforeSendFixture() }
             if op == NativeFolderWire.get, let beforeFolderGetFixture { await beforeFolderGetFixture() }
+            if [67,178,179].contains(op), let beforeMessageActionFixture { await beforeMessageActionFixture() }
             guard beforeTransmit?() != false else { throw BeforeTransmissionError.blocked }
             if op == 64, let delayedSendFixture { return try await delayedSendFixture(data) }
             return try fixture(op,data)
@@ -1270,21 +1272,123 @@ extension MaxSession {
         return visibleRemoteMessages(rows.filter { NativeRemoteDeletionWire.matches($0,chat:chat) }
             .compactMap(RemoteMessage.init),in:chat).sorted { ($0.fire ?? $0.time) < ($1.fire ?? $1.time) }
     }
-    func react(_ message:RemoteMessage,in chat:Int,emoji:String?) async throws {
-        guard stage == .ready, chats[chat] != nil, let id = Int(message.id) else { throw WireError.missing }
-        var body:Fields = ["chatId":chat,"messageId":id]
-        if let emoji { body["reaction"] = ["reactionType":"EMOJI","id":emoji] }
-        _ = try await request(emoji == nil ? 179 : 178,body)
+    // Created from the conversation's captured room, never from the account
+    // that happens to be current when a menu or alert callback finally runs.
+    struct MessageAction {
+        let room: NativeDraftSendLedger.Room
+        let message: RemoteMessage
+        let id: Int
+        var storage: String { "edit.\(room.account).\(room.chat).\(id)" }
+
+        init?(_ message: RemoteMessage, chat: Int, room: NativeDraftSendLedger.Room?) {
+            guard let room, room.chat == chat, message.fire == nil, !message.isDeletedReplyPlaceholder,
+                  let id = NativeRemoteDeletionWire.messageID(message.id) else { return nil }
+            self.room = room
+            self.message = message
+            self.id = id
+        }
     }
-    func edit(_ message:RemoteMessage,in chat:Int,text:String) async throws {
-        guard stage == .ready, chats[chat] != nil, let id = Int(message.id), message.sender == account,
-              message.editable, !text.isEmpty else { throw WireError.missing }
-        let current = generation
-        _ = try await request(67,["chatId":chat,"messageId":id,"text":text,"elements":[Any]()])
-        guard current == generation else { throw WireError.disconnected }
-        var updated = message
+
+    func accepts(_ target: MessageAction) -> Bool {
+        let room = target.room
+        guard !busy, let connection = currentCallConnection, connection.account == room.account,
+              connection.generation == room.generation, chats[room.chat]?.id == room.chat,
+              draftLedger.room(chat:room.chat) == room, let scope = remoteMessageScope(room.chat),
+              remoteDeletions.visible(scope,id:target.id) else { return false }
+        // Search hits need not be paged into history. A conflicting loaded
+        // version, however, must not be overwritten by a delayed edit.
+        if let row = messages[room.chat]?.first(where: { $0.id == target.message.id }) {
+            return row.sender == target.message.sender && row.time == target.message.time &&
+                row.text == target.message.text && row.fire == nil && row.editable == target.message.editable
+        }
+        return true
+    }
+
+    func setOverride(_ value: String?, for target: MessageAction,
+                     write: (String?, String) throws -> Void = SessionKey.set) throws {
+        try Task.checkCancellation()
+        guard accepts(target) else { throw WireError.disconnected }
+        try write(value,target.storage)
+    }
+
+    // request queues its actual socket send in another Task. Its cancellation
+    // bit is not the caller's, so carry cancellation up to the wire gate.
+    private final class ActionCancellation: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+        func cancel() { lock.withLock { cancelled = true } }
+        var allowed: Bool { lock.withLock { !cancelled } }
+    }
+
+    // Legacy v1.3.0+124 MSG_EDIT/MSG_REACTION/MSG_CANCEL_REACTION
+    // use Packet.isOk, so a correctly correlated empty response remains a
+    // valid no-echo success. Explicit ordinary-message echoes may not disagree.
+    private func confirmedMessageAction(_ response: Fields, target: MessageAction,
+                                        opcode: Int, payload: Fields) -> Bool {
+        guard [67,178,179].contains(opcode) else { return false }
+        var levels = [response]
+        if let nested = response["message"] {
+            guard let row = nested as? Fields, row["message"] == nil else { return false }
+            levels.append(row)
+        }
+        for fields in levels {
+            guard NativeRemoteDeletionWire.matchesRegular(fields,chat:target.room.chat),
+                  fields["delayedAttributes"] == nil || fields["delayedAttributes"] is NSNull,
+                  fields["status"] == nil || (fields["status"] as? String) == "SENT" else { return false }
+            for key in ["id","messageId"] {
+                if let echo = fields[key], NativeRemoteDeletionWire.messageID(echo) != target.id { return false }
+            }
+            if opcode == 67 {
+                guard let text = payload["text"] as? String else { return false }
+                if let sender = fields["sender"], strictInteger(sender) != target.room.account { return false }
+                if let echo = fields["text"], (echo as? String) != text { return false }
+            } else if let rawInfo = fields["reactionInfo"], !(rawInfo is NSNull) {
+                // The legacy response may include reactionInfo.yourReaction.
+                // An absent echo is permitted; an explicit different one is not.
+                guard let info = rawInfo as? Fields, Self.authReplySucceeded(info) else { return false }
+                if let echo = info["yourReaction"] {
+                    if opcode == 178 {
+                        guard let intended = (payload["reaction"] as? Fields)?["id"] as? String,
+                              (echo as? String) == intended else { return false }
+                    } else if !(echo is NSNull) && (echo as? String) != "" { return false }
+                }
+            }
+        }
+        return true
+    }
+
+    private func performMessageAction(_ target: MessageAction, opcode: Int, payload: Fields) async throws {
+        try Task.checkCancellation()
+        guard accepts(target) else { throw WireError.disconnected }
+        let cancellation = ActionCancellation()
+        let response = try await withTaskCancellationHandler {
+            try await request(opcode,payload,beforeTransmit:{
+                cancellation.allowed && self.accepts(target)
+            })
+        } onCancel: { cancellation.cancel() }
+        try Task.checkCancellation()
+        guard accepts(target) else { throw WireError.disconnected }
+        guard confirmedMessageAction(response,target:target,opcode:opcode,payload:payload)
+        else { throw WireError.rejected }
+    }
+
+    func react(_ target: MessageAction, emoji: String?) async throws {
+        var body: Fields = ["chatId":target.room.chat,"messageId":target.id]
+        if let emoji { body["reaction"] = ["reactionType":"EMOJI","id":emoji] }
+        try await performMessageAction(target,opcode:emoji == nil ? 179 : 178,payload:body)
+    }
+
+    func edit(_ target: MessageAction, text: String) async throws {
+        var updated = target.message
+        guard updated.sender == target.room.account, updated.editable,
+              !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { throw WireError.missing }
+        try await performMessageAction(target,opcode:67,payload:[
+            "chatId":target.room.chat,"messageId":target.id,"text":text,"elements":[Any]()
+        ])
+        try Task.checkCancellation()
+        guard accepts(target) else { throw WireError.disconnected }
         updated.text = text
-        merge([updated],chat)
+        merge([updated],target.room.chat)
     }
     func contactMetadata(_ id: Int) async throws -> MaxContactMetadata? {
         guard stage == .ready, account > 0, id > 0 else { throw WireError.missing }

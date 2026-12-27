@@ -302,9 +302,9 @@ struct MaxConversation: View {
                         let item = row.element
                         let previous = group && index > 0 && OutlineBubbleGrouping.canJoin(visible[index-1],item)
                         let next = group && index+1 < visible.count && OutlineBubbleGrouping.canJoin(item,visible[index+1])
-                        ConversationBubble(item:item,chat:chat.id,reply:replyBinding,
+                        ConversationBubble(item:item,chat:chat.id,room:draftRoom,reply:replyBinding,
                                            joinsPrevious:previous,joinsNext:next,directPeer:chat.peer,
-                                           maxBubbleWidth:bubbleWidth).id(item.id)
+                                           maxBubbleWidth:bubbleWidth).id(draftRoom).id(item.id)
                     }
                 }.padding(.horizontal,10).padding(.vertical,5)
             }

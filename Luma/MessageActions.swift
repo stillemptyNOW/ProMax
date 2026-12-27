@@ -109,6 +109,7 @@ struct ConversationBubble: View {
     @Environment(\.proMaxAppearance) private var appearance
     let item: RemoteMessage
     let chat: Int
+    let room: NativeDraftSendLedger.Room?
     @Binding var reply: RemoteMessage?
     var joinsPrevious = false
     var joinsNext = false
@@ -122,7 +123,15 @@ struct ConversationBubble: View {
     @State private var reaction: String?
     @State private var overrideText: String?
     private var own: Bool { item.sender == session.account }
-    private var storage: String { "edit.\(session.account).\(chat).\(item.id)" }
+    @State private var active = false
+    @State private var editTarget: MaxSession.MessageAction?
+    @State private var pending: Task<Void,Never>?
+    private var target: MaxSession.MessageAction? {
+        MaxSession.MessageAction(item,chat:chat,room:room)
+    }
+    private func allows(_ captured: MaxSession.MessageAction) -> Bool {
+        active && session.accepts(captured)
+    }
     private var value: String { overrideText ?? item.text }
     private var oled: Bool { appearance == .oled }
     private var quoteAccent: Color { Color(red:0.59,green:0.72,blue:0.92) }
@@ -188,7 +197,7 @@ struct ConversationBubble: View {
                         else { outlineBubble }
                     }.frame(maxWidth:maxBubbleWidth,alignment:own ? .trailing : .leading)
                 } else { standardBubble }
-            }.contextMenu { actions }
+            }.contextMenu { if let target, allows(target) { actions(target) } }
                 // Identify the actual bubble bounds, not its spacer row.
                 // Keep child receipt and media accessibility elements.
                 .accessibilityElement(children:.contain)
@@ -196,12 +205,18 @@ struct ConversationBubble: View {
             if !own { Spacer(minLength:oled ? 26 : 38) }
         }
         .padding(.top,oled && !joinsPrevious ? 2 : 0)
-        .onAppear { overrideText = try? SessionKey.get(storage) }
-        .alert(local ? "Изменить только на iPhone" : "Изменить в MAX",isPresented:$editing) {
+        .onAppear {
+            active = true
+            guard let target, allows(target) else { return }
+            overrideText = try? SessionKey.get(target.storage)
+        }
+        .onDisappear { active = false; pending?.cancel() }
+        .alert(local ? "Изменить только на iPhone" : "Изменить в MAX",isPresented:$editing,presenting:editTarget) { captured in
             TextField("Текст",text:$draft)
             Button("Сохранить") {
-                if local { saveLocal(draft) }
-                else { perform { try await session.edit(item,in:chat,text:draft) } }
+                let text = draft
+                if local { saveLocal(text,for:captured) }
+                else { perform(captured) { try await session.edit(captured,text:text) } }
             }.disabled(draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             Button("Отмена",role:.cancel) {}
         }
@@ -365,46 +380,52 @@ struct ConversationBubble: View {
         }.font(.caption2)
     }
 
-    @ViewBuilder private var actions: some View {
+    @ViewBuilder private func actions(_ captured: MaxSession.MessageAction) -> some View {
         if Int(item.id) != nil {
             Menu("Реакция",systemImage:"face.smiling") {
                 ForEach(["👍","❤️","😂","🔥","😢","👏"],id:\.self) { emoji in
-                    Button(emoji) { react(emoji) }
+                    Button(emoji) { react(emoji,for:captured) }
                 }
-                Button("Убрать реакцию",role:.destructive) { react(nil) }
+                Button("Убрать реакцию",role:.destructive) { react(nil,for:captured) }
             }
-            Button("Ответить",systemImage:"arrowshape.turn.up.left") { reply = item }
+            Button("Ответить",systemImage:"arrowshape.turn.up.left") { if allows(captured) { reply = captured.message } }
             if own && item.editable && overrideText == nil {
-                Button("Изменить в MAX",systemImage:"pencil") { local = false; draft = item.text; editing = true }
+                Button("Изменить в MAX",systemImage:"pencil") { beginEdit(captured,deviceOnly:false) }
             }
         }
-        Button("Копировать",systemImage:"doc.on.doc") { UIPasteboard.general.string = value }
+        Button("Копировать",systemImage:"doc.on.doc") { if allows(captured) { UIPasteboard.general.string = value } }
         Divider()
-        Button("Изменить локально",systemImage:"iphone") { local = true; draft = value; editing = true }
+        Button("Изменить локально",systemImage:"iphone") { beginEdit(captured,deviceOnly:true) }
         if overrideText != nil {
-            Button("Вернуть оригинал",systemImage:"arrow.uturn.backward") { saveLocal(nil) }
+            Button("Вернуть оригинал",systemImage:"arrow.uturn.backward") { saveLocal(nil,for:captured) }
         }
     }
 
-    private func saveLocal(_ value:String?) {
-        do { try SessionKey.set(value,storage); overrideText = value }
+    private func beginEdit(_ captured: MaxSession.MessageAction, deviceOnly: Bool) {
+        guard !update, allows(captured) else { return }
+        editTarget = captured
+        local = deviceOnly
+        draft = deviceOnly ? value : captured.message.text
+        editing = true
+    }
+    private func saveLocal(_ value:String?, for captured: MaxSession.MessageAction) {
+        guard !update, allows(captured) else { return }
+        do { try session.setOverride(value,for:captured); overrideText = value }
         catch { failure = true }
     }
-    private func perform(_ action:@escaping @MainActor () async throws -> Void) {
-        guard !update else { return }
+    private func perform(_ captured: MaxSession.MessageAction, _ action:@escaping @MainActor () async throws -> Void) {
+        guard !update, allows(captured) else { return }
         update = true
-        Task { @MainActor in
-            defer { update = false }
-            do { try await action() } catch { failure = true }
+        pending = Task { @MainActor in
+            defer { update = false; pending = nil }
+            do { try await action() }
+            catch { if !Task.isCancelled && allows(captured) { failure = true } }
         }
     }
-    private func react(_ emoji:String?) {
-        let owner = session.account
-        perform {
-            try await session.react(item,in:chat,emoji:emoji)
-            if session.account == owner && session.stage == .ready {
-                reaction = emoji
-            }
+    private func react(_ emoji:String?, for captured: MaxSession.MessageAction) {
+        perform(captured) {
+            try await session.react(captured,emoji:emoji)
+            if !Task.isCancelled && allows(captured) { reaction = emoji }
         }
     }
 }
