@@ -190,6 +190,7 @@ enum SessionKey {
         let opcode: Int
         let result: CheckedContinuation<Fields, Error>
         let timeout: Task<Void, Never>
+        var transmissionAdmitted = false
     }
     private var waiting: [Int: Pending] = [:]
     private var generation = 0
@@ -387,6 +388,11 @@ enum SessionKey {
                     pending?.result.resume(throwing:BeforeTransmissionError.blocked)
                     return
                 }
+                // No suspension between admission and the socket call. An
+                // early matching frame must not settle a queued mutation.
+                guard self.generation == requestGeneration, self.socket === socket,
+                      self.waiting[id]?.opcode == op else { return }
+                self.waiting[id]?.transmissionAdmitted = true
                 do { try await socket.send(.data(packet)) }
                 catch { if self.socket === socket { self.lost() } }
             }
@@ -428,7 +434,8 @@ enum SessionKey {
                         else { self.event(f) }
                     } else if let pending = self.waiting.removeValue(forKey: f.sequence) {
                         pending.timeout.cancel()
-                        if pending.opcode != f.opcode || f.cmd != 1 || f.fields["error"] is String {
+                        if pending.opcode != f.opcode || f.cmd != 1 || f.fields["error"] is String ||
+                            !NativeOwnDeletion.replyAdmitted(opcode:pending.opcode,transmissionAdmitted:pending.transmissionAdmitted) {
                             pending.result.resume(throwing: WireError.rejected)
                         } else { pending.result.resume(returning: f.fields) }
                     }
@@ -1135,7 +1142,7 @@ enum SessionKey {
     private func transmitText(_ text: String, to id: Int, reply: RemoteMessage?, formatted: Bool,
                               at date: Date?, notify: Bool, scope: NativeRemoteDeletionLedger.Scope,
                               attempt: NativeDraftSendLedger.Attempt?) async -> Bool {
-        guard remoteMessageScope(id) == scope, !text.isEmpty, validReply(reply,in:id) else { return false }
+        guard !Task.isCancelled, remoteMessageScope(id) == scope, !text.isEmpty, validReply(reply,in:id) else { return false }
         let plainPeer = reply == nil && !formatted && date == nil ? deletionPeer(id) : nil
         let current = scope.generation, owner = scope.owner
         do {
@@ -1152,16 +1159,21 @@ enum SessionKey {
                 guard let target = positiveMessageID(reply.id) else { throw WireError.malformed }
                 body["link"] = ["type":"REPLY","chatId":id,"messageId":target] as Fields
             }
-            let result = try await request(64,["chatId":id,"message":body,"notify":notify],beforeTransmit: {
-                guard self.remoteMessageScope(id) == scope, self.validReply(reply,in:id) else { return false }
-                if let attempt {
-                    guard attempt.room.account == owner, attempt.room.generation == current,
-                          attempt.room.chat == id else { return false }
-                    return self.draftLedger.beginTransmission(attempt)
-                }
-                return true
-            })
-            guard current == generation, owner == account, stage == .ready else { return false }
+            let cancellation = ActionCancellation()
+            var dispatchAdmitted = false
+            let result = try await withTaskCancellationHandler {
+                try await request(64,["chatId":id,"message":body,"notify":notify],beforeTransmit: {
+                    guard cancellation.allowed, self.remoteMessageScope(id) == scope,
+                          self.validReply(reply,in:id) else { return false }
+                    if let attempt {
+                        guard attempt.room.account == owner, attempt.room.generation == current,
+                              attempt.room.chat == id, self.draftLedger.beginTransmission(attempt) else { return false }
+                    }
+                    dispatchAdmitted = true
+                    return true
+                })
+            } onCancel: { cancellation.cancel() }
+            guard dispatchAdmitted, current == generation, owner == account, stage == .ready else { return false }
             let confirmed = confirmedSendRow(result,owner:owner,chat:id,cid:cid,expectedTime:expectedTime)
             if expectedTime != nil {
                 guard confirmed != nil else {
@@ -1171,7 +1183,9 @@ enum SessionKey {
                 return true
             }
             if let confirmed, var row = RemoteMessage(confirmed) {
-                if let plainPeer, deletionPeer(id) == plainPeer {
+                // A delivered SEND still reconciles after cancellation;
+                // it may not grant a new destructive action capability.
+                if let plainPeer, cancellation.allowed, !Task.isCancelled, deletionPeer(id) == plainPeer {
                     row.plainSendReceipt = NativeOwnDeletion.Receipt(confirmed:confirmed,response:result,
                         sent:text,scope:scope,peer:plainPeer)
                 }
@@ -1449,7 +1463,7 @@ extension MaxSession {
         } onCancel: { cancellation.cancel() }
         // Once sent, a genuine ACK is authoritative even if the bubble has
         // disappeared. Never carry it across a reconnect/account switch.
-        guard remoteMessageScope(chat) == proof.scope, deletionPeer(chat) == proof.peer,
+        guard proof.used, remoteMessageScope(chat) == proof.scope, deletionPeer(chat) == proof.peer,
               draftLedger.room(chat:chat) == target.room,
               NativeOwnDeletion.confirms(response,chat:chat,id:target.id) else { throw WireError.rejected }
         observeDeletion(.removed(chat:chat,ids:[target.id]))

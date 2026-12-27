@@ -5,6 +5,13 @@ import Foundation
 enum NativeOwnDeletion {
     static let opcode = 66
 
+    // A pending sequence can exist before its queued socket send. Only
+    // SEND/DELETE replies need this extra proof; other RPC behavior is
+    // intentionally unchanged.
+    static func replyAdmitted(opcode:Int,transmissionAdmitted:Bool) -> Bool {
+        (opcode != 64 && opcode != Self.opcode) || transmissionAdmitted
+    }
+
     static func payload(chat: Int, id: Int) -> Fields {
         ["chatId":chat,"messageIds":[id],"forMe":false,"itemType":"REGULAR"]
     }
@@ -16,7 +23,11 @@ enum NativeOwnDeletion {
         if let flag = ack["forMe"], type(of:flag) != Bool.self || flag as? Bool != false { return false }
         if let echo = ack["messageId"], NativeRemoteDeletionWire.messageID(echo) != id { return false }
         if let nested = ack["chat"] as? Fields {
-            guard NativeRemoteDeletionWire.matchesRegular(nested,chat:chat) else { return false }
+            // The documented ACK is the top-level ID list. An optional
+            // nested chat may only echo its identity/regular scope, not
+            // silently contradict the operation through unmodeled fields.
+            guard NativeRemoteDeletionWire.matchesRegular(nested,chat:chat),
+                  nested.keys.allSatisfy({ ["id","chatId","itemType","error"].contains($0) }) else { return false }
         }
         return ack.keys.allSatisfy { ["messageIds","messageId","chatId","chat","itemType","forMe","error"].contains($0) }
     }

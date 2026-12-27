@@ -137,4 +137,48 @@ import XCTest
             XCTAssertEqual(session.messages[7]?.first?.id,"9")
         }
     }
+    func testCancelledSendDoesNotMintDestructiveCapabilityBeforeOrAfterAdmission() async throws {
+        for cancelBefore in [true,false] {
+            let session=MaxSession()
+            var sends=0
+            session.fixture={ op,_ in
+                switch op {
+                case 17: return ["token":"synthetic"]
+                case 18: return ["tokenAttrs":["LOGIN":["token":"fixture"]]]
+                case 19: return ["profile":["contact":["id":11]],"contacts":[Fields](),
+                    "chats":[["id":7,"type":"DIALOG","participants":["11":1,"33":2]] as Fields]]
+                case 64:
+                    sends += 1
+                    if !cancelBefore { withUnsafeCurrentTask { $0?.cancel() } }
+                    return ["message":["id":9,"sender":11,"time":10,"text":"plain","status":"SENT"] as Fields]
+                default: XCTFail("Unexpected request");throw WireError.malformed
+                }
+            }
+            await session.authenticate("00000000000")
+            await session.authenticate("code")
+            let room=try XCTUnwrap(session.openDraft(7))
+            session.editDraft("plain",in:room)
+            let draft=try XCTUnwrap(session.claimDraft(room))
+            if cancelBefore {
+                session.beforeSendFixture = { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+            let outcome=await Task { await session.sendDraft(draft) }.value
+            if cancelBefore {
+                XCTAssertEqual(outcome,.ignored)
+                XCTAssertEqual(sends,0)
+                XCTAssertTrue(session.messages[7]?.isEmpty ?? true)
+                XCTAssertEqual(session.draftLedger.text(in:room),"plain")
+                XCTAssertEqual(session.fixtureDrafts["draft.11.7"],"plain")
+            } else {
+                // It really reached the synthetic server and was confirmed.
+                // Do not retry or discard that delivered row, but no op66.
+                XCTAssertEqual(outcome,.cleared)
+                XCTAssertEqual(sends,1)
+                let row=try XCTUnwrap(session.messages[7]?.first)
+                let target=try XCTUnwrap(Target(row,chat:7,room:room))
+                XCTAssertFalse(session.canDeleteForEveryone(target))
+            }
+        }
+    }
+
 }

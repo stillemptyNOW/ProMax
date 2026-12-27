@@ -17,6 +17,20 @@ final class NativeOwnDeletionTests: XCTestCase {
             XCTAssertFalse(NativeOwnDeletion.confirms(ack,chat:-7,id:9))
         }
         XCTAssertFalse(NativeOwnDeletion.confirms([:],chat:-7,id:9))
+        let exact:Fields=["id":-7,"chatId":-7,"itemType":"REGULAR","error":NSNull()]
+        XCTAssertTrue(NativeOwnDeletion.confirms(["messageIds":["9"],"chat":exact],chat:-7,id:9))
+        for nested:Fields in [["id":-7,"forMe":true],["id":-7,"status":"FAILED"],
+                              ["id":-7,"messageIds":[8]],["id":-7,"sender":8],["id":-7,"chat":["id":-7]]] {
+            XCTAssertFalse(NativeOwnDeletion.confirms(["messageIds":[9],"chat":nested],chat:-7,id:9))
+        }
+    }
+
+    func testMutationReplyRequiresActualDispatchAdmission() {
+        for op in [64,66] {
+            XCTAssertFalse(NativeOwnDeletion.replyAdmitted(opcode:op,transmissionAdmitted:false))
+            XCTAssertTrue(NativeOwnDeletion.replyAdmitted(opcode:op,transmissionAdmitted:true))
+        }
+        XCTAssertTrue(NativeOwnDeletion.replyAdmitted(opcode:32,transmissionAdmitted:false))
     }
 
     func testDuplicateKeysCannotOverwriteError() throws {
