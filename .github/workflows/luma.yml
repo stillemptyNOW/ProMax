@@ -119,11 +119,17 @@ jobs:
           xcrun simctl launch "$PHONE" io.github.stillemptynow.promax --promax-preview login --promax-preview-theme oled
           sleep 5
           xcrun simctl io "$PHONE" screenshot Login.png
+          xcrun simctl terminate "$PHONE" io.github.stillemptynow.promax
+          xcrun simctl launch "$PHONE" io.github.stillemptynow.promax --promax-preview loading --promax-preview-theme oled
+          sleep 5
+          xcrun simctl io "$PHONE" screenshot Loading.png
       - uses: actions/upload-artifact@v4
         if: ${{ success() && steps.unit_test.outcome == 'success' && hashFiles('Login.png') != '' }}
         with:
           name: Native-iOS-Preview
-          path: Login.png
+          path: |
+            Login.png
+            Loading.png
       - name: Prepare fresh result directory for this capture
         id: capture_context
         if: ${{ !cancelled() && steps.release_compile.outcome == 'success' && (steps.unit_test.outcome == 'success' || (github.ref == 'refs/heads/dot/cloud-integration-20261227' && steps.unit_test.outcome == 'failure')) }}

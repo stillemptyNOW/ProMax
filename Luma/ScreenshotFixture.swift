@@ -40,6 +40,7 @@ enum ScreenshotFixture {
         if let scenario {
             session.fixture = response
             session.handshakeFixture = { ["reg-country-code":["RU","BY","KZ"]] }
+            if scenario == .loading { session.stage = .syncing; session.busy = true }
             if scenario == .offline { session.stage = .offline }
         }
         #endif
@@ -75,7 +76,7 @@ enum ScreenshotFixture {
 
     #if DEBUG && targetEnvironment(simulator)
     private enum Scenario: String {
-        case login, chats, incomingCall, offline
+        case login, loading, chats, incomingCall, offline
         case nativeCallIncoming, nativeCallOutgoing, nativeCallActive
     }
     private static let scenario: Scenario? = {

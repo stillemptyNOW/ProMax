@@ -98,15 +98,21 @@ struct Access: View {
     }
 
     var body: some View {
+        Group {
+            if session.busy { LoadingFox(syncing: session.stage == .syncing) }
+            else { form }
+        }
+        .onChange(of:session.stage) { _,_ in input = "" }
+    }
+
+    private var form: some View {
         ScrollView {
             VStack(spacing:18) {
                 VStack(spacing:16) {
                     ProMaxBrandCapsule(large:true)
                     Text(headline).font(.headline).foregroundStyle(.secondary)
                 }.padding(.top,40).padding(.bottom,8)
-                if session.busy {
-                    ProgressView(session.stage == .syncing ? "Загрузка чатов…" : "Подключение…")
-                } else if let failure = session.removalFailure {
+                if let failure = session.removalFailure {
                     Text(failure.message).multilineTextAlignment(.center)
                     if failure == .unavailable {
                         Button("Повторить проверку") { Task { await session.authenticate() } }
@@ -137,7 +143,7 @@ struct Access: View {
                     Text("MAX видит IP и идентификатор установки. Точная версия iOS и местный часовой пояс не отправляются. Сессия WEB хранится в Связке ключей.")
                         .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
-                if !phone && !session.busy {
+                if !phone {
                     Button("Начать заново") { confirmReset = true }
                         .confirmLocalSessionRemoval($confirmReset) { input = ""; session.clear() }
                 }
@@ -147,7 +153,6 @@ struct Access: View {
             if appearance == .oled { ProMaxOLEDPalette.canvas.ignoresSafeArea() }
             else { RadialGradient(colors:[.indigo.opacity(0.19),Color(uiColor:.systemBackground)],center:.top,startRadius:5,endRadius:470).ignoresSafeArea() }
         }
-        .onChange(of:session.stage) { _,_ in input = "" }
         .sheet(isPresented:$choosingCountry) {
             LoginCountriesView(list:session.loginCountries,selected:country) { next in
                 if country != next { digits = ""; country = next }

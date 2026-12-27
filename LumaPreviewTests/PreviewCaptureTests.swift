@@ -544,8 +544,11 @@ final class PreviewCaptureTests: XCTestCase {
         wait(attachments)
         XCTAssertTrue(input.isHittable && input.isEnabled)
         input.tap()
-        input.typeText("Уже почти на месте")
-        XCTAssertTrue((input.value as? String)?.contains("Уже почти на месте") == true)
+        wait(app.keyboards.firstMatch)
+        let draft = "Уже почти на месте"
+        input.typeText(draft)
+        let typed = XCTNSPredicateExpectation(predicate: NSPredicate(format:"value == %@", draft), object: input)
+        XCTAssertEqual(XCTWaiter.wait(for:[typed],timeout:8), .completed, "Composer value: \(String(describing: input.value))")
         let send = element("composer-send",on:app)
         wait(send)
         let keyboard = app.keyboards.firstMatch
