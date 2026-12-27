@@ -233,6 +233,20 @@ struct NativeNewMessageSheet:View {
     }
 }
 
+// Keep the OLED tab background styling stable as the navigation route
+// changes; a hidden destination should not inherit an explicitly visible
+// background, and changing routes must not branch/rebuild the list itself.
+private struct NativeListTabBarBackground:ViewModifier {
+    @Environment(\.proMaxAppearance) private var appearance
+    let hidden:Bool
+    @ViewBuilder func body(content:Content)->some View {
+        if appearance == .oled {
+            content.toolbarBackground(ProMaxOLEDPalette.canvas,for:.tabBar)
+                .toolbarBackground(hidden ? .automatic:.visible,for:.tabBar)
+        } else { content }
+    }
+}
+
 // Native list content, for an existing NavigationStack. Host owns navigation
 // and real lock policy. Server folders are read-only; only the per-account
 // local archive can be changed here.
@@ -248,6 +262,7 @@ struct NativeChatListContent<ExtraMenu:View>:View {
     let rows:[NativeListChatRow]
     let people:[NativeListPerson]
     var stories:[NativeListStory] = []
+    let navigationPushed:Bool
     let openChat:(Int)->Void
     var openNotes:(()->Void)?
     var openDeviceContacts:(()->Void)?
@@ -257,13 +272,13 @@ struct NativeChatListContent<ExtraMenu:View>:View {
 
     init(store:NativeChatListStore,query:Binding<String>,scope:NativeChatListStore.Scope,
          rows:[NativeListChatRow],people:[NativeListPerson],stories:[NativeListStory] = [],
-         openChat:@escaping (Int)->Void,openNotes:(()->Void)? = nil,
+         navigationPushed:Bool = false,openChat:@escaping (Int)->Void,openNotes:(()->Void)? = nil,
          openDeviceContacts:(()->Void)? = nil,searchID:((Int)->Void)? = nil,
          refreshChats:(() async -> Void)? = nil,
          @ViewBuilder extraMenu:@escaping ()->ExtraMenu) {
         self.store=store; self._query=query; self.scope=scope
         self.rows=rows; self.people=people; self.stories=stories
-        self.openChat=openChat; self.openNotes=openNotes; self.openDeviceContacts=openDeviceContacts
+        self.navigationPushed=navigationPushed; self.openChat=openChat; self.openNotes=openNotes; self.openDeviceContacts=openDeviceContacts
         self.searchID=searchID
         self.refreshChats=refreshChats; self.extraMenu=extraMenu
     }
@@ -285,6 +300,7 @@ struct NativeChatListContent<ExtraMenu:View>:View {
     private var folderUnavailable:Bool { !archivedOnly && selectedFolder != nil && folder == nil }
     private var collapse:CGFloat { NativeListStoryMotion.collapse(offset:scrollOffset,reduceMotion:reduceMotion) }
     private var current:Bool { store.scope == scope }
+    private var hidesTabBar:Bool { navigationPushed || editing || archivedOnly }
     private var known:Set<Int> { current ? Set(rows.filter { !$0.protected }.map(\.id)) : [] }
     private func match(_ row:NativeListChatRow,folder:NativeServerFolder?) -> NativeFolderMatch {
         if archivedOnly { return store.archived.contains(row.id) ? .included:.excluded }
@@ -319,10 +335,14 @@ struct NativeChatListContent<ExtraMenu:View>:View {
             if let refreshChats { await refreshChats() }
             if current { await store.refresh(scope:scope) }
         }
-        .proMaxCanvas().proMaxBars(tabBar:!editing && !archivedOnly)
+        .proMaxCanvas().proMaxBars()
+        .modifier(NativeListTabBarBackground(hidden:hidesTabBar))
         .toolbarBackground(appearance == .oled ? .hidden : .automatic,for:.navigationBar)
         .navigationTitle(archivedOnly ? "Архив чатов":"Чаты").navigationBarTitleDisplayMode(.inline)
-        .toolbar(editing || archivedOnly ? .hidden:.visible,for:.tabBar)
+        // Never force a visible tab bar from the retained list root while
+        // NavigationStack is pushing a conversation. On pop, .automatic
+        // gives normal TabView ownership back; archive/edit still hide it.
+        .toolbar(hidesTabBar ? .hidden:.automatic,for:.tabBar)
         .toolbar { listToolbar }
         .safeAreaInset(edge:.bottom) {
             if editing { bulkActions }

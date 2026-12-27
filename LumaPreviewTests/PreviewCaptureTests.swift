@@ -20,8 +20,8 @@ final class PreviewCaptureTests: XCTestCase {
         XCTAssertEqual(header.label,name)
     }
 
-    @MainActor private func capture(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+    @MainActor private func capture(_ name: String,screenshot:XCUIScreenshot?=nil) {
+        let attachment = XCTAttachment(screenshot:screenshot ?? XCUIScreen.main.screenshot())
         attachment.name = "Preview-" + name
         attachment.lifetime = .keepAlways
         add(attachment)
@@ -90,6 +90,15 @@ final class PreviewCaptureTests: XCTestCase {
                abs(visual.midX-hit.midX) <= 1 && abs(visual.minY-hit.minY) <= 1
     }
 
+    @MainActor private func popNativeNavigation(on app:XCUIApplication) {
+        let nav=app.navigationBars.firstMatch
+        wait(nav)
+        guard let back=nav.buttons.allElementsBoundByIndex.first(where:{
+            $0.isHittable && $0.frame.midX < app.frame.minX+app.frame.width*0.23
+        }) else { return XCTFail("Native leading back button is unavailable") }
+        back.tap()
+    }
+
     @MainActor private func assertAvatarGeometry(_ contact:XCUIElement,header:XCUIElement) {
         let measurement = XCTNSPredicateExpectation(predicate:NSPredicate { object,_ in
             guard let element=object as? XCUIElement,let value=element.value as? String else { return false }
@@ -118,63 +127,77 @@ final class PreviewCaptureTests: XCTestCase {
         XCTAssertTrue(contact.isHittable)
     }
 
-    @MainActor private func revealCard(_ title:String,messageID:Int,cardID:String,on app:XCUIApplication) -> Bool {
+    @MainActor private func revealCard(_ title:String,messageID:Int,cardID:String,on app:XCUIApplication) -> XCUIScreenshot? {
         let bubble = element("message-\(messageID)",on:app)
         let card = element(cardID,on:app)
         let scroll = app.scrollViews.matching(identifier:"conversation-scroll").firstMatch
-        guard scroll.waitForExistence(timeout:10) else { XCTFail("Conversation scroll missing for \(title)"); return false }
-        var previousMid:CGFloat?
+        guard scroll.waitForExistence(timeout:10) else { XCTFail("Conversation scroll missing for \(title)"); return nil }
+        var candidate:(image:XCUIScreenshot,distance:CGFloat)?
+        var recentFrame=CGRect.zero
+        var recentViewport=CGRect.zero
         for attempt in 0..<8 {
             let viewport = scrollViewport(scroll,on:app,composer:true)
+            recentViewport=viewport
             if bubble.exists && !bubble.frame.isEmpty && viewport.height > 100 {
                 let frame = bubble.frame
+                recentFrame=frame
                 let visible = viewport.contains(frame)
                 if frame.height > viewport.height || frame.width > viewport.width {
                     XCTFail("Bubble cannot fit whole in viewport: \(title), \(frame), \(viewport)")
-                    return false
+                    return nil
                 }
                 if visible {
                     // A real, separately identifiable card must be inside the
                     // actual bubble, entirely visible and semantically correct.
                     guard card.waitForExistence(timeout:3) else {
                         XCTFail("Visible bubble has no media element \(cardID): \(title)")
-                        return false
+                        return nil
                     }
                     guard card.label.contains(title), fullFrame(card,in:viewport),
                           frame.insetBy(dx:-1,dy:-1).contains(card.frame),
                           bubble.isHittable || card.isHittable else {
                         XCTFail("Card label/geometry/hit check failed: \(title), \(card.label), \(card.frame), \(viewport)")
-                        return false
+                        return nil
                     }
                     if messageID == 208 {
                         let accept = app.buttons["Принять"].firstMatch
                         let decline = app.buttons["Отклонить"].firstMatch
                         guard accept.exists,decline.exists,!accept.isEnabled,!decline.isEnabled else {
                             XCTFail("Synthetic E2EE consent must remain visibly disabled")
-                            return false
+                            return nil
                         }
                     }
-                    // Distinct framing where possible; at a fully visible
-                    // scroll edge an unchanged midpoint is acceptable.
-                    if abs(viewport.midY-frame.midY) < 34 || previousMid.map({ abs($0-frame.midY) < 2 }) == true || attempt == 7 {
-                        return true
+                    // Capture the real validated frame BEFORE optionally
+                    // centering it. A native fling can overshoot; never lose
+                    // a previously whole image or keep oscillating.
+                    let distance=abs(viewport.midY-frame.midY)
+                    let screenshot=XCUIScreen.main.screenshot()
+                    if let prior=candidate {
+                        return distance < prior.distance ? screenshot:prior.image
                     }
+                    if distance < 34 || attempt == 7 { return screenshot }
+                    candidate=(image:screenshot,distance:distance)
+                } else if let candidate {
+                    // Exactly one optional framing move, not a second
+                    // visibility search. The saved frame passed every guard.
+                    return candidate.image
                 }
                 let delta = viewport.midY-frame.midY
                 let step = max(-viewport.height*0.36,min(viewport.height*0.36,delta))
-                if visible && abs(step) < 12 { return true }
-                previousMid = frame.midY
                 let start = app.coordinate(withNormalizedOffset:.zero).withOffset(
                     CGVector(dx:viewport.midX-app.frame.minX,dy:viewport.midY-app.frame.minY))
                 start.press(forDuration:0.08,thenDragTo:start.withOffset(CGVector(dx:0,dy:step)))
             } else {
+                if let candidate { return candidate.image }
                 // Older messages are above the initial bottom anchor.
                 // For the newest card, first approach the bottom instead.
                 if messageID == 208 { scroll.swipeUp() } else { scroll.swipeDown() }
             }
         }
-        XCTFail("Whole card not visible: \(title), bubble exists: \(bubble.exists), card exists: \(card.exists)")
-        return false
+        // No validated screenshot exists; report the real last geometry
+        // instead of letting the exporter silently substitute another frame.
+        XCTFail("Whole card not visible: \(title), bubble exists: \(bubble.exists), card exists: \(card.exists), last bubble \(recentFrame), viewport \(recentViewport)")
+        return nil
     }
 
     @MainActor func testRichMediaConversation() {
@@ -184,18 +207,20 @@ final class PreviewCaptureTests: XCTestCase {
         rich.tap()
         waitForConversation("Саша",on:app)
         wait(element("composer-attachments",on:app))
+        let tab=app.tabBars.firstMatch
+        if tab.exists { XCTAssertFalse(tab.isHittable,"Rich conversation must not overlap the native tab bar") }
         // Preserve meaningful independent captures when another card fails;
         // every failed card still fails this XCTest and never gets a PNG.
         continueAfterFailure = true
         defer { continueAfterFailure = false }
-        if revealCard("Запрос E2EE",messageID:208,cardID:"rich-card-consent",on:app) { capture("10-RichChat-Consent") }
-        if revealCard("Пропущенный звонок",messageID:207,cardID:"rich-card-missedCall",on:app) { capture("11-RichChat-MissedCall") }
-        if revealCard("example.invalid",messageID:206,cardID:"message-link-206",on:app) { capture("12-RichChat-Link") }
-        if revealCard("Планы_на_неделю.pdf",messageID:205,cardID:"rich-card-file",on:app) { capture("13-RichChat-File") }
-        if revealCard("Видеокружок",messageID:204,cardID:"rich-card-video",on:app) { capture("14-RichChat-Video") }
-        if revealCard("Стикер лисы",messageID:203,cardID:"rich-card-sticker",on:app) { capture("15-RichChat-Sticker") }
-        if revealCard("Голосовое сообщение",messageID:202,cardID:"rich-card-voice",on:app) { capture("16-RichChat-Voice") }
-        if revealCard("Иллюстрация гор и озера",messageID:201,cardID:"rich-card-photo",on:app) { capture("17-RichChat-Photo") }
+        if let screenshot=revealCard("Запрос E2EE",messageID:208,cardID:"rich-card-consent",on:app) { capture("10-RichChat-Consent",screenshot:screenshot) }
+        if let screenshot=revealCard("Пропущенный звонок",messageID:207,cardID:"rich-card-missedCall",on:app) { capture("11-RichChat-MissedCall",screenshot:screenshot) }
+        if let screenshot=revealCard("example.invalid",messageID:206,cardID:"message-link-206",on:app) { capture("12-RichChat-Link",screenshot:screenshot) }
+        if let screenshot=revealCard("Планы_на_неделю.pdf",messageID:205,cardID:"rich-card-file",on:app) { capture("13-RichChat-File",screenshot:screenshot) }
+        if let screenshot=revealCard("Видеокружок",messageID:204,cardID:"rich-card-video",on:app) { capture("14-RichChat-Video",screenshot:screenshot) }
+        if let screenshot=revealCard("Стикер лисы",messageID:203,cardID:"rich-card-sticker",on:app) { capture("15-RichChat-Sticker",screenshot:screenshot) }
+        if let screenshot=revealCard("Голосовое сообщение",messageID:202,cardID:"rich-card-voice",on:app) { capture("16-RichChat-Voice",screenshot:screenshot) }
+        if let screenshot=revealCard("Иллюстрация гор и озера",messageID:201,cardID:"rich-card-photo",on:app) { capture("17-RichChat-Photo",screenshot:screenshot) }
     }
 
     @MainActor private func registration(on app:XCUIApplication,id:Int,scroll:XCUIElement) -> XCUIElement {
@@ -450,6 +475,16 @@ final class PreviewCaptureTests: XCTestCase {
         let scroll = app.scrollViews.matching(identifier:"profile-scroll").firstMatch
         wait(scroll)
         _ = registration(on:app,id:2,scroll:scroll)
+        popNativeNavigation(on:app)
+        waitForConversation("Алиса",on:app)
+        if chatTab.exists { XCTAssertFalse(chatTab.isHittable,"Nested profile pop must not revive conversation tabs") }
+        popNativeNavigation(on:app)
+        wait(all)
+        wait(alice)
+        let restoredTab=app.tabBars.firstMatch
+        wait(restoredTab)
+        XCTAssertTrue(restoredTab.isHittable,"Native tab bar must restore when popping back to the chat list")
+        XCTAssertFalse(element("native-chat-row-47",on:app).exists)
     }
 
     @MainActor func testComposerKeyboardKeepsControlsVisible() {

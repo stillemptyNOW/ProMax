@@ -101,11 +101,16 @@ struct NativeMaxHome: View {
         NavigationStack {
             homeContent
             .navigationDestination(item:$route) { route in
-                if isCurrent(route.lease),listStore.archiveReady,let chat=session.chats[route.chatID] {
-                    MaxConversation(chat:chat)
-                } else {
-                    ContentUnavailableView("Подключение изменилось",systemImage:"lock")
+                Group {
+                    if isCurrent(route.lease),listStore.archiveReady,let chat=session.chats[route.chatID] {
+                        MaxConversation(chat:chat)
+                    } else {
+                        ContentUnavailableView("Подключение изменилось",systemImage:"lock")
+                    }
                 }
+                // The retained list root and destination agree while pushed,
+                // including a stale-route placeholder and nested profile.
+                .toolbar(.hidden,for:.tabBar)
             }
             .confirmLocalSessionRemoval($signOut) {
                 guard let lease=pendingSignOut,isCurrent(lease) else { pendingSignOut=nil;return }
@@ -186,7 +191,7 @@ struct NativeMaxHome: View {
             present(.deviceContacts,lease:lease)
         }
         return NativeChatListContent(store:listStore,query:$search,scope:lease.store,rows:rows,people:people,
-            stories:storyTiles,
+            stories:storyTiles,navigationPushed:route != nil,
             openChat:{ id in openChat(id,lease:lease) },
             openNotes:{ present(.notes,lease:lease) },
             openDeviceContacts:localContacts,
