@@ -104,6 +104,27 @@ private struct OutlineBubbleShape: Shape {
     }
 }
 
+private struct EditorTap: ViewModifier {
+    @AppStorage(MessageTapPreferences.storageKey) private var encoded = MessageTapPreferences().encoded
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.scenePhase) private var phase
+    let enabled: Bool
+    let open: (MessageTapPreferences) -> Void
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if enabled && !voiceOver && phase == .active && MessageTapPreferences(restoring:encoded).doubleTap == .edit {
+            // The three-tap recognizer has priority. Only its failure can
+            // complete the two-tap branch. Never dispatch a deletion.
+            content.simultaneousGesture(
+                TapGesture(count:3).exclusively(before:TapGesture(count:2)).onEnded { result in
+                    guard case .second = result, phase == .active, !voiceOver else { return }
+                    open(MessageTapPreferences(restoring:encoded))
+                }
+            )
+        } else { content }
+    }
+}
+
 struct ConversationBubble: View {
     @EnvironmentObject var session: MaxSession
     @Environment(\.proMaxAppearance) private var appearance
@@ -197,7 +218,10 @@ struct ConversationBubble: View {
                         else { outlineBubble }
                     }.frame(maxWidth:maxBubbleWidth,alignment:own ? .trailing : .leading)
                 } else { standardBubble }
-            }.contextMenu { if let target, allows(target) { actions(target) } }
+            }
+            .modifier(EditorTap(enabled:own && item.editable && link == nil && overrideText == nil && !ScreenshotFixture.active,
+                                open:openTappedEditor))
+            .contextMenu { if let target, allows(target) { actions(target) } }
                 // Identify the actual bubble bounds, not its spacer row.
                 // Keep child receipt and media accessibility elements.
                 .accessibilityElement(children:.contain)
@@ -399,6 +423,13 @@ struct ConversationBubble: View {
         if overrideText != nil {
             Button("Вернуть оригинал",systemImage:"arrow.uturn.backward") { saveLocal(nil,for:captured) }
         }
+    }
+
+    private func openTappedEditor(_ settings: MessageTapPreferences) {
+        guard let target, allows(target),
+              session.permitsEditorTap(.double,preferences:settings,captured:target,
+                localOverride:overrideText != nil,occupied:editing || update || failure) else { return }
+        beginEdit(target,deviceOnly:false)
     }
 
     private func beginEdit(_ captured: MaxSession.MessageAction, deviceOnly: Bool) {

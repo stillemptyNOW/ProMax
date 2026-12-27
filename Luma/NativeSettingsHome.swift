@@ -50,7 +50,7 @@ private enum SettingsItem: CaseIterable, Hashable {
         case .deviceProfile: "редактировать поменять фотографию локальный профиль имя цвет iPhone"
         case .confirmations: "защита чаты и звонки безопасность"
         case .notifications: "звук фон доставка уведомлений"
-        case .chats: "приветствие сообщения"
+        case .chats: "приветствие сообщения жесты двойное касание редактирование"
         case .appearance: "светлая тёмная темная системная клавиатура иконка приложения"
         case .archive: "альбом фото истории"
         case .studio: "голос аудио звук"
@@ -663,12 +663,26 @@ private struct NativeConfirmationSettings: View {
 }
 
 private struct NativeChatSettings: View {
+    @AppStorage(MessageTapPreferences.storageKey) private var taps = MessageTapPreferences().encoded
+    private var doubleEdit: Binding<Bool> {
+        Binding(get: { MessageTapPreferences(restoring:taps).doubleTap == .edit }, set: { enabled in
+            var preferences = MessageTapPreferences(restoring:taps)
+            preferences.enableDoubleEdit(enabled)
+            taps = preferences.encoded
+        })
+    }
     @AppStorage("showGreeting") private var greeting = false
     var body: some View {
         Form {
             Section {
                 Toggle("Приветственный стикер",isOn:$greeting).proMaxRow()
             } footer: { Text("Приветствие добавляется в черновик. Оно не отправляется автоматически.") }
+            Section {
+                Toggle("Редактировать двойным касанием",isOn:doubleEdit).proMaxRow()
+                    .accessibilityHint("Открывает редактор своего текста в MAX. Сохранение вручную.")
+            } header: { Text("Жесты в MAX") } footer: {
+                Text("Дважды коснитесь своего текстового сообщения. Для отправки правки нажмите «Сохранить». Удаление у всех тройным касанием пока недоступно.")
+            }
         }.proMaxList().proMaxBars().navigationTitle("Чаты")
     }
 }
