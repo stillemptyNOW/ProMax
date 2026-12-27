@@ -105,20 +105,32 @@ private struct OutlineBubbleShape: Shape {
 }
 
 private struct EditorTap: ViewModifier {
-    @AppStorage(MessageTapPreferences.storageKey) private var encoded = MessageTapPreferences().encoded
+    @EnvironmentObject private var session: MaxSession
+    @AppStorage private var encoded:String
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.scenePhase) private var phase
+    let scope:NativeChatListConnectionScope?
     let enabled: Bool
     let open: (MessageTapPreferences) -> Void
 
+    init(scope:NativeChatListConnectionScope?,enabled:Bool,open:@escaping (MessageTapPreferences)->Void) {
+        self.scope=scope;self.enabled=enabled;self.open=open
+        _encoded=AppStorage(wrappedValue:MessageTapPreferences().encoded,
+            MessageTapPreferences.storageKey(owner:scope?.owner ?? 0) ?? MessageTapPreferences.unavailableStorageKey)
+    }
+
     @ViewBuilder func body(content: Content) -> some View {
-        if enabled && !voiceOver && phase == .active && MessageTapPreferences(restoring:encoded).doubleTap == .edit {
+        if let scope, session.chatListConnectionScope == scope,
+           enabled && !voiceOver && phase == .active && MessageTapPreferences(restoring:encoded).doubleTap == .edit {
             // The three-tap recognizer has priority. Only its failure can
             // complete the two-tap branch. Never dispatch a deletion.
             content.simultaneousGesture(
                 TapGesture(count:3).exclusively(before:TapGesture(count:2)).onEnded { result in
-                    guard case .second = result, phase == .active, !voiceOver else { return }
-                    open(MessageTapPreferences(restoring:encoded))
+                    guard case .second = result, phase == .active, !voiceOver,
+                          session.chatListConnectionScope == scope else { return }
+                    // AppStorage drives recognition availability; the
+                    // callback must reread the verified owner's preference.
+                    open(session.editorTapPreferences(for:scope))
                 }
             )
         } else { content }
@@ -219,7 +231,8 @@ struct ConversationBubble: View {
                     }.frame(maxWidth:maxBubbleWidth,alignment:own ? .trailing : .leading)
                 } else { standardBubble }
             }
-            .modifier(EditorTap(enabled:own && item.editable && link == nil && overrideText == nil && !ScreenshotFixture.active,
+            .modifier(EditorTap(scope:room.map { NativeChatListConnectionScope(owner:$0.account,generation:$0.generation) },
+                                enabled:own && item.editable && link == nil && overrideText == nil && !ScreenshotFixture.active,
                                 open:openTappedEditor))
             .contextMenu { if let target, allows(target) { actions(target) } }
                 // Identify the actual bubble bounds, not its spacer row.

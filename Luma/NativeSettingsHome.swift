@@ -221,6 +221,7 @@ struct SettingsOwnProfileGate {
 
 private enum SettingsRoute: Hashable {
     case search, proMax, item(SettingsItem), ownProfile(SettingsOwnProfileLease)
+    case chatSettings(NativeChatListConnectionScope?)
 }
 
 struct NativeSettingsHome: View {
@@ -515,6 +516,8 @@ struct NativeSettingsHome: View {
             } else {
                 unavailableProfile
             }
+        case .chatSettings(let captured):
+            NativeChatSettings(scope:captured)
         case .item(let item):
             switch item {
             // Profile entry points use a captured .ownProfile lease, never
@@ -523,7 +526,7 @@ struct NativeSettingsHome: View {
             case .deviceProfile: LocalProfile()
             case .confirmations: NativeConfirmationSettings()
             case .notifications: NativeNotificationSettings()
-            case .chats: NativeChatSettings()
+            case .chats: NativeChatSettings(scope:nil)
             case .appearance: NativeAppearanceSettings()
             case .archive: StoryArchive()
             case .studio: VoiceStudio()
@@ -594,6 +597,11 @@ struct NativeSettingsHome: View {
                 .buttonStyle(.plain)
                 .disabled(!ownProfileScope.permits(captured,session:session))
                 .accessibilityLabel(Text(item.title))
+        } else if item == .chats {
+            // Capture the exact verified account and connection on this
+            // navigation action, not the account later shown in settings.
+            NavigationLink(value:SettingsRoute.chatSettings(session.chatListConnectionScope)) { row(item,subtitle:subtitle) }
+                .buttonStyle(.plain).accessibilityLabel(Text(item.title))
         } else {
             NavigationLink(value:SettingsRoute.item(item)) { row(item,subtitle:subtitle) }
                 .buttonStyle(.plain).accessibilityLabel(Text(item.title))
@@ -663,12 +671,26 @@ private struct NativeConfirmationSettings: View {
 }
 
 private struct NativeChatSettings: View {
-    @AppStorage(MessageTapPreferences.storageKey) private var taps = MessageTapPreferences().encoded
+    @EnvironmentObject private var session:MaxSession
+    @Environment(\.scenePhase) private var phase
+    @State private var active=false
+    @AppStorage private var taps:String
+    let scope:NativeChatListConnectionScope?
+
+    init(scope:NativeChatListConnectionScope?) {
+        self.scope=scope
+        _taps=AppStorage(wrappedValue:MessageTapPreferences().encoded,
+            MessageTapPreferences.storageKey(owner:scope?.owner ?? 0) ?? MessageTapPreferences.unavailableStorageKey)
+    }
+
+    private var canConfigure:Bool {
+        active && phase == .active && !ScreenshotFixture.active &&
+        scope != nil && session.chatListConnectionScope == scope
+    }
     private var doubleEdit: Binding<Bool> {
-        Binding(get: { MessageTapPreferences(restoring:taps).doubleTap == .edit }, set: { enabled in
-            var preferences = MessageTapPreferences(restoring:taps)
-            preferences.enableDoubleEdit(enabled)
-            taps = preferences.encoded
+        Binding(get: { canConfigure && MessageTapPreferences(restoring:taps).doubleTap == .edit }, set: { enabled in
+            guard canConfigure,let scope else { return }
+            session.setEditorTapEnabled(enabled,for:scope)
         })
     }
     @AppStorage("showGreeting") private var greeting = false
@@ -679,11 +701,15 @@ private struct NativeChatSettings: View {
             } footer: { Text("Приветствие добавляется в черновик. Оно не отправляется автоматически.") }
             Section {
                 Toggle("Редактировать двойным касанием",isOn:doubleEdit).proMaxRow()
+                    .disabled(!canConfigure)
                     .accessibilityHint("Открывает редактор своего текста в MAX. Сохранение вручную.")
             } header: { Text("Жесты в MAX") } footer: {
-                Text("Дважды коснитесь своего текстового сообщения. Для отправки правки нажмите «Сохранить». Удаление у всех тройным касанием пока недоступно.")
+                Text("Настройка действует только для этого аккаунта на iPhone. Дважды коснитесь своего текстового сообщения; для отправки правки нажмите «Сохранить». Удаление у всех тройным касанием пока недоступно.")
+                if !canConfigure { Text("Для изменения подключитесь к аккаунту MAX и заново откройте эту страницу.") }
             }
         }.proMaxList().proMaxBars().navigationTitle("Чаты")
+            .onAppear { active=true }
+            .onDisappear { active=false }
     }
 }
 

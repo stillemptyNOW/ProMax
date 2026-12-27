@@ -68,4 +68,52 @@ import XCTest
         session.receiveFixture(MaxFrame(cmd:0,sequence:0,opcode:142,fields:["chatId":7,"messageIds":[9]]))
         XCTAssertFalse(opens(next))
     }
+    func testPreferenceIsPerVerifiedOwnerAndOldConnectionCannotReadOrWrite() async throws {
+        let session = MaxSession()
+        let legacy = "promax.messageTap.v1"
+        var disk = [legacy:MessageTapPreferences(doubleTap:.edit).encoded]
+        var reads:[String] = [], writes:[String] = []
+        let read:(String)->String? = { key in reads.append(key);return disk[key] }
+        let write:(String,String)->Void = { value,key in writes.append(key);disk[key]=value }
+        _ = try await enter(session)
+        let first = try XCTUnwrap(session.chatListConnectionScope)
+        let firstKey = try XCTUnwrap(MessageTapPreferences.storageKey(owner:first.owner))
+        XCTAssertEqual(session.editorTapPreferences(for:first,read:read).doubleTap,.off)
+        XCTAssertTrue(session.setEditorTapEnabled(true,for:first,read:read,write:write))
+        XCTAssertEqual(session.editorTapPreferences(for:first,read:read).doubleTap,.edit)
+        XCTAssertEqual(writes,[firstKey])
+        XCTAssertFalse(reads.contains(legacy))
+
+        session.disconnectFixture()
+        let count = reads.count
+        XCTAssertEqual(session.editorTapPreferences(for:first,read:read).doubleTap,.off)
+        XCTAssertFalse(session.setEditorTapEnabled(false,for:first,read:read,write:write))
+        XCTAssertEqual(reads.count,count)
+        XCTAssertEqual(writes,[firstKey])
+
+        _ = try await enter(session)
+        let fresh = try XCTUnwrap(session.chatListConnectionScope)
+        XCTAssertEqual(fresh.owner,first.owner)
+        XCTAssertNotEqual(fresh.generation,first.generation)
+        XCTAssertFalse(session.setEditorTapEnabled(false,for:first,read:read,write:write))
+        XCTAssertEqual(session.editorTapPreferences(for:fresh,read:read).doubleTap,.edit)
+        XCTAssertEqual(writes,[firstKey])
+
+        session.disconnectFixture()
+        _ = try await enter(session,owner:22,sender:22)
+        let second = try XCTUnwrap(session.chatListConnectionScope)
+        let secondKey = try XCTUnwrap(MessageTapPreferences.storageKey(owner:second.owner))
+        XCTAssertNotEqual(firstKey,secondKey)
+        XCTAssertEqual(session.editorTapPreferences(for:second,read:read).doubleTap,.off)
+        XCTAssertFalse(session.setEditorTapEnabled(false,for:fresh,read:read,write:write))
+        XCTAssertTrue(session.setEditorTapEnabled(true,for:second,read:read,write:write))
+        XCTAssertTrue(session.setEditorTapEnabled(false,for:second,read:read,write:write))
+        XCTAssertEqual(session.editorTapPreferences(for:second,read:read).doubleTap,.off)
+        XCTAssertEqual(MessageTapPreferences(restoring:disk[firstKey]).doubleTap,.edit)
+        XCTAssertEqual(writes,[firstKey,secondKey,secondKey])
+        XCTAssertEqual(disk[legacy],MessageTapPreferences(doubleTap:.edit).encoded)
+        XCTAssertFalse(reads.contains(legacy))
+        XCTAssertNil(MessageTapPreferences.storageKey(owner:0))
+    }
+
 }
