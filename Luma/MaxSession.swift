@@ -173,6 +173,7 @@ enum SessionKey {
     private var challenge = ""
     @Published private(set) var loginCountries = [LoginCountry]()
     private var countryListSupplied = false
+    private var phoneLoginFailure: LoginCodeFailure?
     #if DEBUG
     var handshakeFixture: (() throws -> Fields)?
     #endif
@@ -427,6 +428,13 @@ enum SessionKey {
 
     private func acceptHandshake(_ fields:Fields) throws {
         guard Self.authReplySucceeded(fields) else { throw WireError.rejected }
+        // A saved session does not require phone authentication.
+        phoneLoginFailure = nil
+        if let flag = fields["phone-auth-enabled"] {
+            if let enabled = flag as? Bool, type(of: flag) == Bool.self {
+                if !enabled { phoneLoginFailure = .unavailable }
+            } else { phoneLoginFailure = .malformed }
+        }
         countryListSupplied = fields["reg-country-code"] != nil
         loginCountries = LoginCountry.allowed(fields["reg-country-code"])
         // Legacy _parseRegistrationCountries: MAX can omit its reported region from the list.
@@ -474,7 +482,9 @@ enum SessionKey {
                         else { self.event(f) }
                     } else if let pending = self.waiting.removeValue(forKey: f.sequence) {
                         pending.timeout.cancel()
-                        if pending.opcode != f.opcode || f.cmd != 1 || f.fields["error"] is String ||
+                        if let failure = Self.codeRefusal(f, pendingOpcode: pending.opcode, admitted: pending.transmissionAdmitted) {
+                            pending.result.resume(throwing: failure)
+                        } else if pending.opcode != f.opcode || f.cmd != 1 || f.fields["error"] is String ||
                             ([6,17,18,19,23,115].contains(pending.opcode) && !pending.transmissionAdmitted) ||
                             !NativeOwnDeletion.replyAdmitted(opcode:pending.opcode,transmissionAdmitted:pending.transmissionAdmitted) {
                             pending.result.resume(throwing: WireError.rejected)
@@ -531,13 +541,20 @@ enum SessionKey {
                 try await connect()
                 guard epoch == logoutEpoch else { return }
                 if let saved { checkingSavedSession = true; try await login(saved); return }
+                if let phoneLoginFailure { throw phoneLoginFailure }
                 if let country {
                     let national = String(value.dropFirst(country.prefix.count))
                     guard country.number(national) == value,
-                          LoginCountry.catalog[country.id] == country,
-                          !countryListSupplied || loginCountries.contains(country) else {
+                          LoginCountry.catalog[country.id] == country else {
                         close()
-                        issue = "Проверьте номер и выберите страну из актуального списка MAX."
+                        issue = "Проверьте формат номера."
+                        return
+                    }
+                    guard !countryListSupplied || loginCountries.contains(country) else {
+                        close()
+                        issue = loginCountries.isEmpty
+                            ? "Не удалось проверить список стран MAX. Запрос кода не отправлен."
+                            : "В списке MAX для этого подключения нет страны «\(country.name)». Запрос кода не отправлен."
                         return
                     }
                 }
@@ -547,7 +564,9 @@ enum SessionKey {
                 let connection = generation
                 let result = try await request(17,["phone":"+" + phone,"type":"START_AUTH","language":"ru"])
                 guard epoch == logoutEpoch else { return }
-                guard connection == generation, Self.authReplySucceeded(result), let token = result["token"] as? String, !token.isEmpty else { throw WireError.malformed }
+                guard connection == generation else { throw WireError.disconnected }
+                guard Self.authReplySucceeded(result) else { throw LoginCodeFailure.refusal(result) }
+                guard let token = result["token"] as? String, !token.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { throw WireError.malformed }
                 challenge = token
                 stage = .code
             case .registration:
@@ -627,8 +646,13 @@ enum SessionKey {
             if initialStage == .initial && !checkingSavedSession && account == 0 {
                 close()
                 stage = .initial
-                issue = requestingCode ? "Не удалось получить подтверждение запроса кода. Проверьте номер и связь." :
-                    "Не удалось открыть сессию MAX. Проверьте сеть и доступ к Связке ключей."
+                if let failure = error as? LoginCodeFailure {
+                    issue = failure.rawValue
+                } else if requestingCode {
+                    issue = "Нет подтверждения от MAX. Код мог быть отправлен. Проверьте сообщения MAX и SMS перед повторной попыткой."
+                } else {
+                    issue = "Не удалось открыть сессию MAX. Проверьте сеть и доступ к Связке ключей."
+                }
                 return
             }
             if stage == .syncing || stage == .ready {
@@ -667,6 +691,13 @@ enum SessionKey {
 
     private static func authReplySucceeded(_ response: Fields) -> Bool {
         response["error"] == nil || response["error"] is NSNull
+    }
+
+    // The receive loop already matched socket and sequence.
+    static func codeRefusal(_ frame: MaxFrame, pendingOpcode: Int, admitted: Bool) -> LoginCodeFailure? {
+        guard admitted, pendingOpcode == 17, frame.opcode == 17,
+              frame.cmd == 3 || (frame.cmd == 1 && !authReplySucceeded(frame.fields)) else { return nil }
+        return .refusal(frame.fields)
     }
 
     private func login(_ token: String) async throws {

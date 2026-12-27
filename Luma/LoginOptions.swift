@@ -347,3 +347,26 @@ struct LoginDevice: Codable, Equatable, Identifiable {
         return model
     }
 }
+
+enum LoginCodeFailure: String, Error {
+    case unavailable = "MAX отключил вход по телефону для этого подключения. Запрос кода не отправлен."
+    case malformed = "Не удалось проверить доступность входа по телефону. Запрос кода не отправлен."
+    case denied = "MAX отклонил запрос кода. Причина не распознана."
+    case limited = "MAX сообщил о слишком частых запросах. Подождите перед следующей попыткой."
+    case invalidPhone = "MAX сообщил, что номер указан неверно. Проверьте страну и номер."
+    case verification = "MAX требует дополнительную проверку. Откройте официальный клиент MAX."
+
+    // Match only recognizable descriptions. Never persist or display arbitrary
+    // server text, which can contain a phone number, challenge or link.
+    static func refusal(_ fields: Fields) -> Self {
+        for key in ["localizedMessage", "title", "message"] {
+            guard let text = fields[key] as? String, text.utf8.count <= 1024 else { continue }
+            let reason = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !reason.hasPrefix("key:") else { continue }
+            if ["слишком много попыток", "слишком много запросов", "слишком часто", "too many requests", "too many attempts"].contains(where: reason.hasPrefix) { return .limited }
+            if ["неверный номер телефона", "некорректный номер телефона", "invalid phone number"].contains(where: reason.hasPrefix) { return .invalidPhone }
+            if ["пройдите проверку", "подтвердите, что вы не робот", "captcha required"].contains(where: reason.hasPrefix) { return .verification }
+        }
+        return .denied
+    }
+}
