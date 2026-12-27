@@ -69,6 +69,9 @@ struct MaxFrame {
             guard count > 0 && count < capacity else { throw WireError.malformed }
             reader = Reader(data: Data(buffer.prefix(count)))
         }
+        // SEND provenance and DELETE confirmation must not depend on
+        // last-key-wins decoding of contradictory evidence.
+        reader.requireUniqueKeys = op == 64 || op == 66
         let value = try reader.read(0)
         guard reader.offset == reader.data.count else { throw WireError.malformed }
         if let fields = value as? Fields { return Self(cmd: cmd, sequence: seq, opcode: op, fields: fields) }
@@ -80,6 +83,7 @@ struct MaxFrame {
         let data: Data
         var offset = 0
         var remaining = 400000
+        var requireUniqueKeys = false
         mutating func int(_ count: Int) throws -> Int {
             guard offset + count <= data.count else { throw WireError.malformed }
             var value = 0
@@ -130,7 +134,9 @@ struct MaxFrame {
                 for _ in 0..<count {
                     let key = try read(depth+1)
                     guard key is Int || key is String else { throw WireError.malformed }
-                    result[String(describing: key)] = try read(depth+1)
+                    let name = String(describing:key)
+                    if requireUniqueKeys && result[name] != nil { throw WireError.malformed }
+                    result[name] = try read(depth+1)
                 }
                 return result
             default: throw WireError.malformed
