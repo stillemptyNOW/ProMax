@@ -49,7 +49,88 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     val history = mutableStateMapOf<Long,List<Line>>()
     val exhausted = mutableStateMapOf<Long,Boolean>()
     val fetching = mutableStateMapOf<Long,Boolean>()
-    var openRoom by mutableStateOf<Long?>(null)
+    private var foreground = false
+    private var offlineWindow by mutableStateOf<DisconnectHistory?>(null)
+    var offlineAvailable by mutableStateOf(false)
+        private set
+    fun foreground(value: Boolean) {
+        foreground = value
+        if (!value) {
+            revokeChatAccess()
+            discardOffline()
+        }
+    }
+
+    fun discardOffline() {
+        offlineWindow?.revoke()
+        offlineWindow = null
+        offlineAvailable = false
+    }
+
+    suspend fun readOffline(): CachedHistorySnapshot? {
+        val window = offlineWindow ?: return null
+        val owner = self
+        val current = generation
+        fun valid() = foreground && stage == Stage.OFFLINE && !busy && self == owner &&
+            current == generation && offlineWindow === window && offlineAvailable
+        if (!valid()) return null
+        val result = withContext(Dispatchers.Default) { runCatching { window.read(owner,current) }.getOrNull() }
+        return result?.takeIf { valid() }
+    }
+
+    private var opened by mutableStateOf<Long?>(null)
+    var chatRoute by mutableStateOf<ChatRoute?>(null)
+        private set
+    var lockedChats by mutableStateOf<Set<Long>?>(null)
+        private set
+    var privacySaving by mutableStateOf(false)
+        private set
+    private var grant by mutableStateOf<ChatRoute?>(null)
+    private var privacyWrite: Job? = null
+    var openRoom: Long?
+        get() = opened
+        set(value) {
+            revokeChatAccess()
+            opened = value
+            chatRoute = value?.let { routeScope(it) }?.let(::ChatRoute)
+        }
+
+    fun revokeChatAccess() { grant = null }
+    fun locked(id: Long) = liveAccounts && lockedChats?.contains(id) != false
+    fun mayEnter(id: Long): Boolean {
+        if (!liveAccounts) return true
+        val route = chatRoute ?: return false
+        return route.scope == routeScope(id) && (!locked(id) || grant === route)
+    }
+    fun admit(route: ChatRoute, gate: ChatUnlockGate) {
+        if (chatRoute === route && routeScope(route.scope.chat) == route.scope &&
+            gate.mayDisplay(route)) grant = route
+    }
+    fun commitProtection(route: ChatRoute, gate: ChatUnlockGate) {
+        val prior = lockedChats ?: return
+        val scope = route.scope
+        if (privacySaving || chatRoute !== route || routeScope(scope.chat) != scope) return
+        val next = gate.takeSettings(route) ?: return
+        if (next != (if (scope.chat in prior) prior - scope.chat else prior + scope.chat)) return
+        privacySaving = true
+        lockedChats = null
+        openRoom = null
+        privacyWrite = viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    ChatPrivacyFile.access(app,scope.owner) { store ->
+                        store.replace(prior,next) { generation == scope.generation }
+                        store.load()
+                    }
+                }
+            }
+            if (generation == scope.generation && self == scope.owner) {
+                privacySaving = false
+                lockedChats = result.getOrNull()
+                if (lockedChats == null) issue = "Не удалось проверить защиту чатов. Повторите синхронизацию."
+            }
+        }
+    }
     var calls by mutableStateOf<List<CallRecord>>(emptyList())
     private var callsLoad by mutableStateOf(CallLoadGate())
     val callsBusy: Boolean get() = callsLoad.busy
@@ -159,9 +240,15 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     }
 
     private fun close() {
+        discardOffline()
         sendGate.disconnect(generation)
         sendRevision++
         generation++
+        grant = null
+        chatRoute = null
+        lockedChats = null
+        privacySaving = false
+        opened = null
         verifiedGeneration = null
         folders?.close()
         folders = null
@@ -205,8 +292,27 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
 
     private fun lost(ws:WebSocket) {
         if (ws !== socket) return
+        val snapshot = openRoom?.takeIf { foreground && !privacySaving }?.let { id ->
+            val scope = currentSendScope(id) ?: return@let null
+            val room = rooms[id] ?: return@let null
+            val foldersState = folders?.state?.value?.takeUnless { it.saving || it.archiveError }
+            disconnectSnapshot(scope,room,visibleMessages(id,history[id].orEmpty()),lockedChats,
+                foldersState?.archived,System.currentTimeMillis())
+        }
         close()
         stage = Stage.OFFLINE
+        history.clear()
+        rooms = emptyMap()
+        if (snapshot != null) {
+            val window = DisconnectHistory(self,generation)
+            offlineWindow = window
+            viewModelScope.launch {
+                val saved = withContext(Dispatchers.Default) { runCatching { window.save(snapshot) }.isSuccess }
+                if (offlineWindow === window && stage == Stage.OFFLINE && foreground && saved)
+                    offlineAvailable = true
+                else window.revoke()
+            }
+        }
         scheduleRetry()
         issue = "Связь с MAX прервалась. Повторите подключение."
     }
@@ -442,6 +548,13 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
             if (next == marker) break
             marker = next
         }
+        privacyWrite?.join()
+        val ids = withContext(Dispatchers.IO) {
+            runCatching { ChatPrivacyFile.access(app,verifiedOwner) { it.load() } }.getOrNull()
+        }
+        check(current == generation && self == verifiedOwner)
+        lockedChats = ids
+        if (ids == null) issue = "Локальная защита недоступна. Содержимое чатов скрыто."
         stage = Stage.READY
         startFolders(verifiedOwner, current)
         if (alerts && !notifications.areNotificationsEnabled()) changeAlerts(false)
@@ -536,6 +649,8 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     fun visibleMessages(chat:Long, rows:List<Line>):List<Line> =
         rows.filter { canShowMessage(chat,it) }.map { row ->
             if (offlineUi != null) row
+            else if (row.quote != null && row.replyReference?.chat?.let { it != chat && locked(it) } == true)
+                row.copy(quote="Сообщение недоступно")
             else AndroidMessageRows.redactQuote(row,chat,rooms::containsKey) { target,id ->
                 deletions.visible(deleteScope(target),id)
             }
@@ -594,7 +709,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     fun canDeleteOwn(chat: Long, row: Line): Boolean {
         @Suppress("UNUSED_VARIABLE") val observedRevision = deletionRevision
         if (offlineUi != null || stage != Stage.READY || busy || verifiedGeneration != generation || self <= 0 ||
-            openRoom != chat || row.sender != self || row.fire != 0L || !row.strictRegularPayload) return false
+            !mayEnter(chat) || openRoom != chat || row.sender != self || row.fire != 0L || !row.strictRegularPayload) return false
         val scope = ReceiptScope(self,generation,chat)
         val id = deletionMessageId(row.id) ?: return false
         return row.deleteProof == scope && row.confirmed == scope && rooms[chat]?.receipt?.scope == scope &&
@@ -605,7 +720,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         @Suppress("UNUSED_VARIABLE") val observedRevision = deletionRevision
         return deleteScope(chat).takeIf {
             offlineUi == null && stage == Stage.READY && !busy && self > 0L &&
-            verifiedGeneration == generation && openRoom == chat && rooms.containsKey(chat)
+            verifiedGeneration == generation && openRoom == chat && mayEnter(chat) && rooms.containsKey(chat)
         }
     }
 
@@ -899,6 +1014,9 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
             scope.generation == generation && verifiedGeneration == generation && rooms.containsKey(scope.chat)
 
     fun currentSendScope(chat:Long):ReceiptScope? =
+        routeScope(chat)?.takeIf { mayEnter(chat) }
+
+    fun routeScope(chat:Long):ReceiptScope? =
         ReceiptScope(self,generation,chat).takeIf { sendConnectionMatches(it) && !busy && openRoom == chat }
 
     fun unconfirmedSend(scope:ReceiptScope):AndroidSendGate.Warning? {
@@ -1026,7 +1144,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
                 val item=line(row,scope,scope.serverRow(row,f)) ?: return
                 if (item.fire > System.currentTimeMillis() || !canShowMessage(id,item)) return
                 if (item.confirmed!=null && item.sender>0L && item.sender != self &&
-                    rooms[id]?.muted != true && history[id]?.none { it.id == item.id } != false)
+                    !locked(id) && rooms[id]?.muted != true && history[id]?.none { it.id == item.id } != false)
                     notifyUser("Новое сообщение MAX",id.hashCode())
                 merge(id,listOf(item))
             }

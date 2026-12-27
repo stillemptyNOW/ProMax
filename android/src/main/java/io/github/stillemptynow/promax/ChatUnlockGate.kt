@@ -77,9 +77,9 @@ internal class ChatUnlockGate(
 
     // The return value describes prompt admission ONLY. No caller may
     // reveal a row without a fresh mayDisplay(expected) at point of use.
-    fun startPrompt(expected: ChatRoute): Boolean {
+    fun startPrompt(expected: ChatRoute, purpose: ChatLockPolicy.Purpose = ChatLockPolicy.Purpose.UNLOCK): Boolean {
         if (!current(expected) || pending != null) return false
-        val ticket = policy.beginAuthentication(expected.chat, ChatLockPolicy.Purpose.UNLOCK) ?: return false
+        val ticket = policy.beginAuthentication(expected.chat, purpose) ?: return false
         pending = ticket
         failure = null
         try {
@@ -108,6 +108,16 @@ internal class ChatUnlockGate(
         if (!current(expected) || policy.requiresSnapshotCover) return false
         policy.approvedRequest?.let { policy.consumeConversationApproval(it) }
         return policy.mayDisplayConversation(expected.chat)
+    }
+
+    // A settings approval is single-use and can never open a conversation.
+    // Discard the policy state until a durable, verified reload.
+    fun takeSettings(expected: ChatRoute): Set<Long>? {
+        if (!current(expected)) return null
+        val ticket = policy.approvedRequest ?: return null
+        val ids = policy.proposedLockSettings(ticket) ?: return null
+        revoke()
+        return ids
     }
 
     fun close(expected: ChatRoute) {

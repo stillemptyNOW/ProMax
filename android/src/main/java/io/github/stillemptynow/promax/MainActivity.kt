@@ -51,6 +51,9 @@ private val pill = RoundedCornerShape(14.dp)
 class MainActivity : ComponentActivity() {
     private val client get() = (application as ProMaxApplication).session
 
+    internal var privacyActive by mutableStateOf(false)
+        private set
+    internal val unlockGate by lazy { createChatUnlockGate { client.chatRoute } }
     private var privacyResumed = false
     private var privacyCover: FrameLayout? = null
     private var privacySecureFlagAdded = false
@@ -91,6 +94,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun coverForBackground() {
+        privacyActive = false
+        client.foreground(false)
+        unlockGate.revoke()
         // Android 13+ has a dedicated recents-snapshot API. On older Android,
         // additionally protect the inactive window with a temporary secure flag.
         // Never set the flag permanently: active screenshots stay available.
@@ -125,6 +131,8 @@ class MainActivity : ComponentActivity() {
         if (!privacyResumed || !hasWindowFocus()) return
         privacyCover?.let { cover -> (cover.parent as? ViewGroup)?.removeView(cover) }
         privacyCover = null
+        privacyActive = true
+        client.foreground(true)
         privacyAccessibilityTarget?.importantForAccessibility = previousAccessibility
         privacyAccessibilityTarget = null
         if (privacySecureFlagAdded) {

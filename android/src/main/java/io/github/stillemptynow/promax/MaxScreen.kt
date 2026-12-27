@@ -74,7 +74,28 @@ import java.util.Date
     }
     val room = client.openRoom?.let { client.rooms[it] }
     if (room != null && client.stage == Stage.READY) {
-        key(client.self,room.id) { Conversation(client,room,protect,greet) { client.openRoom = null } }
+        key(client.self,room.id,client.chatRoute) {
+            val host = receiptActivity(androidx.compose.ui.platform.LocalContext.current)
+            val route = client.chatRoute
+            var change by remember { mutableStateOf(false) }
+            DisposableEffect(route,host) {
+                onDispose { if (route != null) host?.unlockGate?.close(route) }
+            }
+            if (!client.liveAccounts || (host?.privacyActive == true && !change && client.mayEnter(room.id))) {
+                Conversation(client,room,protect,greet,changeLock={ change = true }) { client.openRoom = null }
+            } else {
+                BackHandler { client.openRoom = null }
+                val purpose = when {
+                    !change -> ChatLockPolicy.Purpose.UNLOCK
+                    client.locked(room.id) -> ChatLockPolicy.Purpose.DISABLE
+                    else -> ChatLockPolicy.Purpose.ENABLE
+                }
+                if (host != null && route != null && host.privacyActive && client.lockedChats != null)
+                    ChatAccessPanel(client,host,route,purpose)
+                else Text("Доступ к чату закрыт")
+                TextButton(onClick={ client.openRoom = null }) { Text("К списку чатов") }
+            }
+        }
         return
     }
     if (client.stage == Stage.READY) Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -114,6 +135,20 @@ import java.util.Date
                 Text("Удаление сессии не завершено")
                 Button(onClick={client.clear()}) { Text("Повторить удаление") }
             } else if (client.stage==Stage.OFFLINE) {
+                if (client.offlineAvailable) {
+                    var requested by remember { mutableStateOf(false) }
+                    var copy by remember { mutableStateOf<CachedHistorySnapshot?>(null) }
+                    if (!requested) TextButton(onClick={ requested=true }) {
+                        Text("Мои недавние сообщения из открытого чата")
+                    } else {
+                        LaunchedEffect(Unit) { copy = client.readOffline() }
+                        Text("Только свои подтверждённые сообщения до обрыва связи. Обновления недоступны.")
+                        copy?.rooms?.singleOrNull()?.messages?.forEach { line ->
+                            Text(line.text,Modifier.fillMaxWidth())
+                        }
+                        TextButton(onClick={ client.discardOffline() }) { Text("Очистить офлайн-копию") }
+                    }
+                }
                 Text("Нет подключения",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
                 Text("Проверьте интернет и повторите подключение к MAX.",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Button(onClick={client.authenticate("")},modifier=Modifier.fillMaxWidth()) { Text("Повторить подключение") }
@@ -188,8 +223,10 @@ import java.util.Date
                 client.changeArchive(folders, selected, add)
                 selected = emptySet()
             })
-        val rooms = remember(client.rooms, active, archive, state.archived, lookup) {
-            state.visibleRooms(client.rooms.values, active, archive, lookup, id)
+        val rooms = remember(client.rooms, active, archive, state.archived, lookup, client.lockedChats) {
+            val safe = if (client.liveAccounts) privateListRows(client.rooms.values,client.lockedChats,lookup.isNotBlank())
+                       else client.rooms.values
+            state.visibleRooms(safe, active, archive, lookup, id)
         }
         val showArchive = folders != null && state.archived != null && !archive && active == null && lookup.isBlank()
         val roomDesign = client.designPreview?.takeIf { it.scene == OfflineDesignScene.ROOMS }
@@ -234,7 +271,7 @@ import java.util.Date
                             if (!archive && row.id in archived) Text("В архиве на устройстве",
                                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             val type = when (row.folderType) { "GROUP", "CHAT" -> "Группа"; "CHANNEL" -> "Канал"; else -> null }
-                            val preview = listOfNotNull(type,row.preview.takeIf { it.isNotBlank() }).joinToString(" · ")
+                            val preview = if (client.locked(row.id)) "Чат закрыт" else listOfNotNull(type,row.preview.takeIf { it.isNotBlank() }).joinToString(" · ")
                             if (preview.isNotBlank()) Text(preview,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,fontSize=14.sp,overflow=TextOverflow.Ellipsis)
                         }
                     }
@@ -257,7 +294,7 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
     return context as? MainActivity
 }
 
-@Composable private fun ColumnScope.Conversation(client:MaxClient,room:Room,protect:Boolean,greet:Boolean,exit:()->Unit) {
+@Composable private fun ColumnScope.Conversation(client:MaxClient,room:Room,protect:Boolean,greet:Boolean,changeLock:()->Unit,exit:()->Unit) {
     val scope = rememberCoroutineScope()
     var draft by remember(room.id) { mutableStateOf("") }
     val draftKey = "draft." + client.self + "." + room.id
@@ -647,6 +684,10 @@ private fun receiptActivity(start: android.content.Context): MainActivity? {
                 NativeComposerGlyph(ComposerGlyph.PAPERCLIP,"Вложения и параметры сообщения")
             }
             DropdownMenu(expanded=options,onDismissRequest={options=false}) {
+                if (client.liveAccounts) DropdownMenuItem(
+                    text={ Text(if (client.locked(room.id)) "Снять защиту чата" else "Защитить чат биометрией") },
+                    enabled=!client.privacySaving && !sending && draft.isBlank(),
+                    onClick={ options=false; changeLock() })
                 DropdownMenuItem(text={Text("Вложения пока недоступны")},onClick={},enabled=false)
                 DropdownMenuItem(text={Text(if (quiet) "Включить звук" else "Без звука")},onClick={options=false;quiet=!quiet})
                 DropdownMenuItem(text={Text("Отправить позже")},onClick={
@@ -938,5 +979,54 @@ private fun OledTextAndTime(text:AnnotatedString,stamp:String,delivery:Delivery?
             Text(uri.toString(),maxLines=2,fontSize=12.sp)
         }
         IconButton(onClick={hidden=true}) { Icon(Icons.Default.Close,"Скрыть предпросмотр") }
+    }
+}
+
+@Composable private fun ChatAccessPanel(client:MaxClient,host:MainActivity,route:ChatRoute,purpose:ChatLockPolicy.Purpose) {
+    val gate = host.unlockGate
+    var pending by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    Text(when(purpose) {
+        ChatLockPolicy.Purpose.UNLOCK -> "Чат закрыт"
+        ChatLockPolicy.Purpose.ENABLE -> "Защитить чат на этом устройстве?"
+        ChatLockPolicy.Purpose.DISABLE -> "Снять защиту на этом устройстве?"
+    }, style=MaterialTheme.typography.titleLarge)
+    Text("Подойдёт любая сильная биометрия, зарегистрированная на устройстве. Название чата останется в списке.")
+    message?.let { Text(it) }
+    Button(enabled=!pending,onClick={
+        val ids = client.lockedChats
+        val ticket = gate.select(route)
+        if (ticket != null && gate.loaded(route,ticket,ids)) {
+            message = null
+            gate.startPrompt(route,purpose)
+            pending = true
+        } else message = "Вновь откройте чат и повторите проверку."
+    }) { Text(if (pending) "Проверка…" else "Подтвердить биометрией") }
+    LaunchedEffect(pending) {
+        if (!pending) return@LaunchedEffect
+        repeat(300) {
+            val failure = gate.failure
+            if (failure != null) {
+                message = when(failure) {
+                    PromptResult.NOT_ENROLLED -> "Добавьте биометрию в настройках устройства."
+                    PromptResult.CANCELLED -> "Проверка отменена."
+                    PromptResult.LOCKOUT -> "Система временно заблокировала проверку."
+                    else -> "Сильная биометрия недоступна. Требуется Android 11 или новее."
+                }
+                pending = false
+                return@LaunchedEffect
+            }
+            if (purpose == ChatLockPolicy.Purpose.UNLOCK) {
+                client.admit(route,gate)
+                if (client.mayEnter(route.scope.chat)) return@LaunchedEffect
+            } else {
+                client.commitProtection(route,gate)
+                if (client.chatRoute !== route) return@LaunchedEffect
+            }
+            kotlinx.coroutines.delay(150)
+        }
+        gate.close(route)
+        pending = false
+        message = "Повторите проверку."
     }
 }

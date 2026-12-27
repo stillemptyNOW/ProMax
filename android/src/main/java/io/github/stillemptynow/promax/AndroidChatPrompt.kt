@@ -9,14 +9,14 @@ import android.os.Looper
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 
-// Deliberately not installed by MainActivity. A future host must supply its
+// MainActivity supplies its
 // authoritative live navigation entry, never a captured request as "current".
 internal fun MainActivity.createChatUnlockGate(route: () -> ChatRoute?): ChatUnlockGate {
     check(Looper.myLooper() === Looper.getMainLooper())
     val client = (application as ProMaxApplication).session
     val gate = ChatUnlockGate(
         currentRoute = {
-            route()?.takeIf { client.currentSendScope(it.scope.chat) == it.scope }
+            route()?.takeIf { client.routeScope(it.scope.chat) == it.scope }
         },
         scene = {
             when {
