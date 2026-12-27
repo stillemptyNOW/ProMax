@@ -634,9 +634,25 @@ final class PreviewCaptureTests: XCTestCase {
         wait(send)
         let keyboard = app.keyboards.firstMatch
         wait(keyboard)
-        for control in [send,input,attachments] {
-            XCTAssertTrue(control.isHittable)
-            XCTAssertLessThanOrEqual(control.frame.maxY,keyboard.frame.minY+6)
+        for (identifier,control) in [("composer-send",send),("composer-input",input),("composer-attachments",attachments)] {
+            // Measure once, before a failing assertion aborts this test. Never
+            // use diagnostic attachments as the required passing screenshot.
+            let hittable = control.isHittable
+            let frame = control.frame
+            let keyboardFrame = keyboard.frame
+            let detail = "\(identifier): hittable=\(hittable), control=\(frame), keyboard=\(keyboardFrame)"
+            if !hittable || !(frame.maxY <= keyboardFrame.minY+6) {
+                let screen = XCTAttachment(screenshot:XCUIScreen.main.screenshot())
+                screen.name = "Diagnostic-ComposerKeyboard-Screen"
+                screen.lifetime = .keepAlways
+                add(screen)
+                let hierarchy = XCTAttachment(string:String(app.debugDescription.prefix(16000)))
+                hierarchy.name = "Diagnostic-ComposerKeyboard-AX"
+                hierarchy.lifetime = .keepAlways
+                add(hierarchy)
+            }
+            XCTAssertTrue(hittable,detail)
+            XCTAssertLessThanOrEqual(frame.maxY,keyboardFrame.minY+6,detail)
         }
         capture("23-ComposerKeyboard")
         // Do not send: this is a fixture-only typing and safe-area check.

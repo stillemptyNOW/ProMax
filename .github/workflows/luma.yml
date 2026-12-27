@@ -301,7 +301,24 @@ jobs:
               if not isinstance(name, str) or not isinstance(filename, str):
                   continue
               file = source / filename
-              if file.parent != source or not file.is_file() or file.read_bytes()[:8] != bytes.fromhex("89504e470d0a1a0a"):
+              if file.parent != source or not file.is_file() or file.is_symlink():
+                  continue
+              # Keep failed keyboard evidence separate from required Preview-*.
+              # The diagnostic image can never satisfy a required screen gate.
+              if "Diagnostic-ComposerKeyboard-Screen" in name:
+                  if file.stat().st_size <= 16 * 1024 * 1024 and file.read_bytes()[:8] == bytes.fromhex("89504e470d0a1a0a"):
+                      shutil.copyfile(file, output / "Diagnostic-ComposerKeyboard-Screen.png")
+                  continue
+              if "Diagnostic-ComposerKeyboard-AX" in name:
+                  if file.stat().st_size <= 64 * 1024:
+                      try:
+                          detail = file.read_text(encoding="utf-8")
+                      except (OSError, UnicodeError):
+                          pass
+                      else:
+                          (output / "Diagnostic-ComposerKeyboard-AX.txt").write_text(detail[:16000])
+                  continue
+              if file.read_bytes()[:8] != bytes.fromhex("89504e470d0a1a0a"):
                   continue
               for label in expected:
                   if "Preview-" + label in name and label not in captured:
