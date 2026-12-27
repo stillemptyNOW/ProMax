@@ -46,6 +46,36 @@ final class PortableTransferTests: XCTestCase {
         XCTAssertThrowsError(try NativeSettingsLink.preview(String(repeating:"a",count:NativeSettingsLink.maxLength+1),supportsAppearance:true))
     }
 
+    func testSettingsRequireExactVersionBeforeNumberRounding() throws {
+        for (prefix,format,settings,version) in [
+            ("native1.","ProMaxNativeSettings",#""confirmFirst":false"#,"1"),
+            ("native2.","ProMaxNativeSettings",#""appearance":"oled""#,"2"),
+            ("v1.","ProMax",#""app_theme_mode":"dark""#,"1")
+        ] {
+            func preview(_ raw: String) throws -> NativeSettingsPreview {
+                let json = #"{"format":"\#(format)","settings":{\#(settings)},"version": \#(raw) }"#
+                return try NativeSettingsLink.preview(link(json,prefix:prefix),supportsAppearance:true)
+            }
+            XCTAssertNoThrow(try preview(version))
+            for raw in [version + ".00000000000000001", version + ".0", version + "e0"] {
+                XCTAssertThrowsError(try preview(raw),"\(prefix) accepted \(raw)")
+            }
+        }
+    }
+
+    func testSettingsExportOnlyExplicitPreferences() throws {
+        for theme in NativeAppearance.allCases {
+            let patch = NativeSettingsPatch(showGreeting:true,confirmFirst:false,confirmCalls:true,appearance:theme)
+            let version = theme == .oled ? 2 : 1
+            let json = #"{"format":"ProMaxNativeSettings","settings":{"appearance":"\#(theme.rawValue)","confirmCalls":true,"confirmFirst":false,"showGreeting":true},"version":\#(version)}"#
+            XCTAssertEqual(try NativeSettingsLink.encode(patch),link(json,prefix:"native\(version)."))
+        }
+        for key in ["chatId","accountId","path","token","deleted","messages","wallpaper"] {
+            let json = #"{"format":"ProMaxNativeSettings","version":2,"settings":{"appearance":"oled","\#(key)":"fixture"}}"#
+            XCTAssertThrowsError(try NativeSettingsLink.preview(link(json,prefix:"native2."),supportsAppearance:true))
+        }
+    }
+
     func testOLEDLinkVersionAndPlatformCapabilities() throws {
         XCTAssertEqual(NativeAppearance(storageValue:3),.oled)
         XCTAssertEqual(NativeAppearance.oled.storageValue,3)

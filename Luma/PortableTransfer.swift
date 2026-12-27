@@ -51,11 +51,11 @@ struct NativeSettingsPreview: Equatable {
 }
 
 private enum TransferJSON {
-    static func object(_ data: Data, limit: Int) throws -> [String: Any] {
+    static func object(_ data: Data, limit: Int, exactVersion: String? = nil) throws -> [String: Any] {
         guard !data.isEmpty, data.count <= limit else { throw TransferError.tooLarge }
         // Reject excessive nesting and duplicate/escaped object keys before either
         // platform's JSON parser sees input. Transfer schemas use ASCII keys only.
-        var scanner = Scanner(bytes: Array(data))
+        var scanner = Scanner(bytes: Array(data), exactVersion: exactVersion)
         try scanner.value(0)
         scanner.space()
         guard scanner.i == scanner.bytes.count,
@@ -88,6 +88,7 @@ private enum TransferJSON {
 
     private struct Scanner {
         let bytes: [UInt8]
+        let exactVersion: String?
         var i = 0
         var next: UInt8? { i < bytes.count ? bytes[i] : nil }
         mutating func space() { while let b = next, [9,10,13,32].contains(b) { i += 1 } }
@@ -137,7 +138,12 @@ private enum TransferJSON {
                     let key = try string(key: true)
                     guard !key.isEmpty, key.utf8.count <= 64, keys.count < 64, keys.insert(key).inserted else { throw TransferError.malformed }
                     try expect(58)
+                    space()
+                    let start = i
                     try value(depth + 1)
+                    // Foundation can round a fractional version to 1 or 2.
+                    if depth == 0, key == "version", let exactVersion,
+                       !bytes[start..<i].elementsEqual(exactVersion.utf8) { throw TransferError.malformed }
                 } while take(44)
                 try expect(125)
             case 91:
@@ -196,10 +202,8 @@ enum NativeSettingsLink {
         let payload = String(fragment.dropFirst(nativeVersion != 0 ? 8 : 3))
         guard !payload.isEmpty, payload.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95 }),
               let bytes = Data(base64Encoded: payload.replacingOccurrences(of:"-",with:"+").replacingOccurrences(of:"_",with:"/") + String(repeating:"=",count:(4-payload.count%4)%4)), base64url(bytes) == payload else { throw TransferError.malformed }
-        let document = try TransferJSON.object(bytes, limit:maxLength)
-        let expected = nativeVersion == 2 ? 2 : 1
-        guard TransferJSON.number(document["version"])?.doubleValue == Double(expected),
-              let settings = document["settings"] as? [String: Any], !settings.isEmpty else { throw TransferError.malformed }
+        let document = try TransferJSON.object(bytes, limit:maxLength, exactVersion:nativeVersion == 2 ? "2" : "1")
+        guard let settings = document["settings"] as? [String: Any], !settings.isEmpty else { throw TransferError.malformed }
         if nativeVersion == 0 { return try legacy(document, settings, supportedAppearances:supportedAppearances) }
         guard Set(document.keys) == ["format","version","settings"],
               document["format"] as? String == "ProMaxNativeSettings" else { throw TransferError.malformed }
