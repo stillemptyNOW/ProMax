@@ -11,17 +11,33 @@ import Vision
 // return every completion (including nil on error/cancel) to the capture
 // queue. Source pixels and VN observations are never cached here.
 enum NativeCircleMaskVisionAnalyzer {
+    enum Failure:Error { case incompatibleInput, missingResults }
+
+    // The worker-facing API still fails closed on any Vision error. Tests
+    // use analyze() to distinguish a genuine no-face result from a failed
+    // request; nil due to an unavailable model must not masquerade as PASS.
     static func estimate(_ buffer: CVPixelBuffer,
                          ticket: CircleMaskAnalysisTicket) -> CircleMaskObservation? {
+        try? analyze(buffer,ticket:ticket)
+    }
+
+    static func analyze(_ buffer: CVPixelBuffer,ticket: CircleMaskAnalysisTicket,
+                        cpuOnly:Bool = false) throws -> CircleMaskObservation? {
         let format = ticket.frame.format
         guard CVPixelBufferGetWidth(buffer) == format.width,
               CVPixelBufferGetHeight(buffer) == format.height,
-              let orientation = CGImagePropertyOrientation(rawValue:format.orientation.rawValue) else { return nil }
+              let orientation = CGImagePropertyOrientation(rawValue:format.orientation.rawValue) else {
+            throw Failure.incompatibleInput
+        }
         let request = VNDetectFaceLandmarksRequest()
+        // Explicit CPU scheduling is useful for actual headless simulator
+        // inference; production workers retain Vision's default selection.
+        if cpuOnly { request.usesCPUOnly = true }
         let handler = VNImageRequestHandler(cvPixelBuffer:buffer,orientation:orientation,options:[:])
-        do { try handler.perform([request]) } catch { return nil }
+        try handler.perform([request])
+        guard let faces = request.results else { throw Failure.missingResults }
         // Never pick a bystander's face or infer a pose from ambiguous input.
-        guard let faces = request.results, faces.count == 1, let face = faces.first else { return nil }
+        guard faces.count == 1, let face = faces.first else { return nil }
         let box = face.boundingBox
         // A lightweight mouth-aspect estimate for a stylized expression,
         // not an ARKit blendshape or biometric measurement. Missing points
@@ -56,24 +72,40 @@ enum NativeCircleMaskRenderFailure: Error {
 final class NativeCircleMaskRenderer {
     static let dimension = 480
     private static let assetDimension = 512
-    private let context = CIContext(options:[.useSoftwareRenderer:false])
+    enum Backend { case gpu, cpu }
+    private enum Engine {
+        case coreImage(CIContext,closed:CIImage,open:CIImage)
+        case coreGraphics
+    }
+    private let engine:Engine
     private let colorSpace: CGColorSpace
-    private let closedFox: CIImage
-    private let openFox: CIImage
+    private let closedFox: CGImage
+    private let openFox: CGImage
     // BGRA scanline of a neutral, fully opaque fallback; copied before any
     // GPU work so recycled targets cannot expose an earlier frame if render
     // fails. The destination pool must also be dedicated to mask output.
     private let neutralRow = Array(repeating:[UInt8(28),23,22,255],count:480).flatMap { $0 }
 
-    init() throws {
+    init(backend:Backend = .gpu) throws {
         guard let space = CGColorSpace(name:CGColorSpace.sRGB),
               let closed = Self.foxArtwork(mouthOpen:false,colorSpace:space),
               let open = Self.foxArtwork(mouthOpen:true,colorSpace:space) else {
             throw NativeCircleMaskRenderFailure.unavailable
         }
         colorSpace = space
-        closedFox = CIImage(cgImage:closed)
-        openFox = CIImage(cgImage:open)
+        closedFox = closed
+        openFox = open
+        switch backend {
+        case .gpu:
+            // Same cached Core Image GPU pipeline as the original adapter.
+            engine = .coreImage(CIContext(options:[.useSoftwareRenderer:false]),
+                                closed:CIImage(cgImage:closed),open:CIImage(cgImage:open))
+        case .cpu:
+            // Actual Core Graphics composition into locked BGRA memory, not
+            // a mock, a screenshot substitute or a raw-camera fallback.
+            // No CIContext/Metal device is initialized for this backend.
+            engine = .coreGraphics
+        }
     }
 
     func render(_ plan: CircleMaskPlan, into target: CVPixelBuffer) throws {
@@ -87,26 +119,68 @@ final class NativeCircleMaskRenderer {
         let extent = CGRect(x:0,y:0,width:side,height:side)
         // Always start with an opaque full-frame canvas. Loss or absence of
         // tracking is visually neutral and never exposes a person's face.
-        let image: CIImage
+        switch engine {
+        case .coreImage(let context,let closed,let open):
+            let image:CIImage
+            switch plan.effect {
+            case .cover:
+                image = CIImage(color:CIColor(red:0.085,green:0.09,blue:0.11,alpha:1))
+                    .cropped(to:extent)
+            case .fox(let pose):
+                let canvas = CIImage(color:CIColor(red:0.055,green:0.075,blue:0.10,alpha:1))
+                    .cropped(to:extent)
+                let sprite = pose.mouthOpen ? open : closed
+                let asset = CGFloat(Self.assetDimension)
+                let size = CGFloat(pose.scale)*side/asset
+                let placed = sprite
+                    .transformed(by:CGAffineTransform(translationX:-asset/2,y:-asset/2))
+                    .transformed(by:CGAffineTransform(scaleX:size,y:size))
+                    .transformed(by:CGAffineTransform(rotationAngle:CGFloat(pose.rollRadians)))
+                    .transformed(by:CGAffineTransform(translationX:CGFloat(pose.x)*side,
+                                                        y:CGFloat(pose.y)*side))
+                image = placed.composited(over:canvas).cropped(to:extent)
+            }
+            context.render(image,to:target,bounds:extent,colorSpace:colorSpace)
+        case .coreGraphics:
+            try renderCPU(plan,into:target,extent:extent)
+        }
+    }
+
+    private func renderCPU(_ plan:CircleMaskPlan,into target:CVPixelBuffer,extent:CGRect) throws {
+        // clearDestination already replaced recycled pixels with an opaque
+        // cover. A failed lock/context throws, never exposes stale data.
+        guard CVPixelBufferLockBaseAddress(target,[]) == kCVReturnSuccess else {
+            throw NativeCircleMaskRenderFailure.unavailableDestination
+        }
+        defer { CVPixelBufferUnlockBaseAddress(target,[]) }
+        let stride = CVPixelBufferGetBytesPerRow(target)
+        guard stride >= Self.dimension*4,let base = CVPixelBufferGetBaseAddress(target),
+              let ctx = CGContext(data:base,width:Self.dimension,height:Self.dimension,bitsPerComponent:8,
+                                  bytesPerRow:stride,space:colorSpace,
+                                  bitmapInfo:CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue) else {
+            throw NativeCircleMaskRenderFailure.unavailableDestination
+        }
+        ctx.setBlendMode(.copy)
         switch plan.effect {
         case .cover:
-            image = CIImage(color:CIColor(red:0.085,green:0.09,blue:0.11,alpha:1))
-                .cropped(to:extent)
+            ctx.setFillColor(CGColor(red:0.085,green:0.09,blue:0.11,alpha:1))
+            ctx.fill(extent)
         case .fox(let pose):
-            let canvas = CIImage(color:CIColor(red:0.055,green:0.075,blue:0.10,alpha:1))
-                .cropped(to:extent)
-            let sprite = pose.mouthOpen ? openFox : closedFox
-            let asset = CGFloat(Self.assetDimension)
+            ctx.setFillColor(CGColor(red:0.055,green:0.075,blue:0.10,alpha:1))
+            ctx.fill(extent)
+            ctx.setBlendMode(.normal)
+            ctx.interpolationQuality = .high
+            let side = CGFloat(Self.dimension),asset = CGFloat(Self.assetDimension)
             let size = CGFloat(pose.scale)*side/asset
-            let placed = sprite
-                .transformed(by:CGAffineTransform(translationX:-asset/2,y:-asset/2))
-                .transformed(by:CGAffineTransform(scaleX:size,y:size))
-                .transformed(by:CGAffineTransform(rotationAngle:CGFloat(pose.rollRadians)))
-                .transformed(by:CGAffineTransform(translationX:CGFloat(pose.x)*side,
-                                                    y:CGFloat(pose.y)*side))
-            image = placed.composited(over:canvas).cropped(to:extent)
+            ctx.saveGState()
+            ctx.translateBy(x:CGFloat(pose.x)*side,y:CGFloat(pose.y)*side)
+            ctx.rotate(by:CGFloat(pose.rollRadians))
+            ctx.scaleBy(x:size,y:size)
+            ctx.translateBy(x:-asset/2,y:-asset/2)
+            ctx.draw(pose.mouthOpen ? openFox:closedFox,in:CGRect(x:0,y:0,width:asset,height:asset))
+            ctx.restoreGState()
         }
-        context.render(image,to:target,bounds:extent,colorSpace:colorSpace)
+        ctx.flush()
     }
 
     private func clearDestination(_ target: CVPixelBuffer) throws {

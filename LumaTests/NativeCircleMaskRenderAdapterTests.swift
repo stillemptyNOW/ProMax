@@ -1,5 +1,6 @@
 #if canImport(Vision) && canImport(CoreImage) && canImport(CoreVideo)
 import XCTest
+import Foundation
 import CoreVideo
 @testable import ProMax
 
@@ -10,32 +11,54 @@ final class NativeCircleMaskRenderAdapterTests: XCTestCase {
     private let scope = CircleMaskScope(owner:1,generation:1,chat:2)!
     private let format = CircleMaskFrameFormat(width:480,height:480,orientation:.up)!
 
+    private enum BufferFailure:Error { case creation(CVReturn), lock(CVReturn), layout }
+
+    private func makeRenderer() throws -> NativeCircleMaskRenderer {
+        #if targetEnvironment(simulator)
+        NSLog("Native mask test: constructing actual CPU Core Graphics renderer")
+        return try NativeCircleMaskRenderer(backend:.cpu)
+        #else
+        return try NativeCircleMaskRenderer()
+        #endif
+    }
+
     private func buffer(side: Int = 480) throws -> CVPixelBuffer {
         var value: CVPixelBuffer?
-        let attributes: [String:Any] = [kCVPixelBufferIOSurfacePropertiesKey as String:[:],
+        var attributes: [String:Any] = [kCVPixelBufferCGImageCompatibilityKey as String:true,
             kCVPixelBufferCGBitmapContextCompatibilityKey as String:true]
-        XCTAssertEqual(CVPixelBufferCreate(kCFAllocatorDefault,side,side,kCVPixelFormatType_32BGRA,
-                                           attributes as CFDictionary,&value),kCVReturnSuccess)
+        // The CPU simulator path does not require IOSurface or a Metal
+        // destination. Physical-device execution retains the original
+        // IOSurface buffer and default GPU renderer.
+        #if !targetEnvironment(simulator)
+        attributes[kCVPixelBufferIOSurfacePropertiesKey as String] = [:]
+        #endif
+        let status=CVPixelBufferCreate(kCFAllocatorDefault,side,side,kCVPixelFormatType_32BGRA,
+                                       attributes as CFDictionary,&value)
+        guard status == kCVReturnSuccess else { throw BufferFailure.creation(status) }
         return try XCTUnwrap(value)
     }
 
     private func bytes(_ buffer: CVPixelBuffer) throws -> [UInt8] {
-        XCTAssertEqual(CVPixelBufferLockBaseAddress(buffer,.readOnly),kCVReturnSuccess)
+        let status=CVPixelBufferLockBaseAddress(buffer,.readOnly)
+        guard status == kCVReturnSuccess else { throw BufferFailure.lock(status) }
         defer { CVPixelBufferUnlockBaseAddress(buffer,.readOnly) }
         let address = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
         let stride = CVPixelBufferGetBytesPerRow(buffer)
         let width = CVPixelBufferGetWidth(buffer)*4
         let height = CVPixelBufferGetHeight(buffer)
+        guard stride >= width else { throw BufferFailure.layout }
         return (0..<height).flatMap { row in
             Array(UnsafeRawBufferPointer(start:address.advanced(by:row*stride),count:width))
         }
     }
 
     private func fillSyntheticSentinel(_ buffer: CVPixelBuffer) throws {
-        XCTAssertEqual(CVPixelBufferLockBaseAddress(buffer,[]),kCVReturnSuccess)
+        let status=CVPixelBufferLockBaseAddress(buffer,[])
+        guard status == kCVReturnSuccess else { throw BufferFailure.lock(status) }
         defer { CVPixelBufferUnlockBaseAddress(buffer,[]) }
         let address = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer)).assumingMemoryBound(to:UInt8.self)
         let stride = CVPixelBufferGetBytesPerRow(buffer)
+        guard stride >= CVPixelBufferGetWidth(buffer)*4 else { throw BufferFailure.layout }
         for y in 0..<CVPixelBufferGetHeight(buffer) {
             for x in 0..<CVPixelBufferGetWidth(buffer) {
                 let offset = y*stride+x*4
@@ -50,12 +73,17 @@ final class NativeCircleMaskRenderAdapterTests: XCTestCase {
         let lease = try XCTUnwrap(policy.start(scope:scope,explicitOptIn:true,permission:permission))
         let first = try XCTUnwrap(policy.prepare(.init(format:format,timestampNS:100),
                         lease:lease,nowNS:100,permission:permission))
-        let renderer = try NativeCircleMaskRenderer()
+        let renderer = try makeRenderer()
+        NSLog("Native mask test: allocating synthetic BGRA target")
         let dst = try buffer()
         try fillSyntheticSentinel(dst)
+        NSLog("Native mask test: drawing opaque cover")
         try renderer.render(first.plan,into:dst)
         let cover = try bytes(dst)
         XCTAssertTrue(stride(from:3,to:cover.count,by:4).allSatisfy{cover[$0] == 255})
+        XCTAssertTrue(stride(from:0,to:cover.count,by:4).allSatisfy {
+            cover[$0..<$0+4].elementsEqual(cover.prefix(4))
+        },"Cover must be a uniform real buffer, not residual pixels")
         XCTAssertTrue(policy.consumeOutput(first.plan,lease:lease,nowNS:101,permission:permission))
 
         let face = CircleMaskObservation(x:0.25,y:0.25,width:0.5,height:0.5,
@@ -64,6 +92,7 @@ final class NativeCircleMaskRenderAdapterTests: XCTestCase {
                                               nowNS:102,permission:permission))
         let tracked = try XCTUnwrap(policy.prepare(.init(format:format,timestampNS:40_000_000),
                             lease:lease,nowNS:40_000_000,permission:permission))
+        NSLog("Native mask test: drawing actual tracked fox")
         try renderer.render(tracked.plan,into:dst)
         let avatar = try bytes(dst)
         XCTAssertNotEqual(cover,avatar)
@@ -75,6 +104,7 @@ final class NativeCircleMaskRenderAdapterTests: XCTestCase {
         let lost = try XCTUnwrap(policy.prepare(.init(format:format,timestampNS:80_000_000),
                         lease:lease,nowNS:80_000_000,permission:permission))
         try fillSyntheticSentinel(dst)
+        NSLog("Native mask test: drawing lost-tracking cover")
         try renderer.render(lost.plan,into:dst)
         XCTAssertEqual(try bytes(dst),cover,"Loss must return the same fully opaque neutral cover")
         let incompatible = try buffer(side:256)
@@ -89,8 +119,22 @@ final class NativeCircleMaskRenderAdapterTests: XCTestCase {
         let dst = try buffer()
         // Generate a guaranteed opaque, uniform synthetic image with the
         // actual adapter, rather than passing uninitialized camera-like bytes.
-        try NativeCircleMaskRenderer().render(first.plan,into:dst)
-        let detected = NativeCircleMaskVisionAnalyzer.estimate(dst,ticket:try XCTUnwrap(first.analysis))
+        try makeRenderer().render(first.plan,into:dst)
+        let blank=try bytes(dst)
+        XCTAssertTrue(stride(from:3,to:blank.count,by:4).allSatisfy { blank[$0] == 255 })
+        XCTAssertTrue(stride(from:0,to:blank.count,by:4).allSatisfy {
+            blank[$0..<$0+4].elementsEqual(blank.prefix(4))
+        })
+        NSLog("Native mask test: invoking actual Vision blank-image analysis")
+        #if targetEnvironment(simulator)
+        let cpuOnly=true
+        #else
+        let cpuOnly=false
+        #endif
+        // analyze() throws if Vision cannot execute or return results. A
+        // genuine no-face result is required; a caught error is not PASS.
+        let detected = try NativeCircleMaskVisionAnalyzer.analyze(dst,
+            ticket:try XCTUnwrap(first.analysis),cpuOnly:cpuOnly)
         XCTAssertNil(detected)
         XCTAssertFalse(policy.completeAnalysis(try XCTUnwrap(first.analysis),observation:detected,
                                                nowNS:101,permission:permission))
