@@ -192,15 +192,24 @@ class MainActivity : ComponentActivity() {
         var raw by remember { mutableStateOf<String?>(null) }
         var error by remember { mutableStateOf(false) }
         var busy by remember { mutableStateOf(false) }
+        var loadAttempt by remember { mutableIntStateOf(0) }
         val scope = rememberCoroutineScope()
-        LaunchedEffect(Unit) {
+        LaunchedEffect(loadAttempt) {
             try { raw = withContext(Dispatchers.IO) { JSONObject(vault.read()).toString() } }
             catch (_: Exception) { error = true }
         }
-        if (error) AlertDialog(onDismissRequest = { error = false }, title = { Text("Данные недоступны") },
-            text = { Text("Не удалось открыть или сохранить записи. Проверьте свободное место и перезапустите приложение.") },
-            confirmButton = { TextButton(onClick = { error = false }) { Text("Закрыть") } })
-        val data = raw ?: return
+        val data = raw
+        if (data == null) {
+            Box(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment=Alignment.Center) {
+                if (error) ProMaxState("Данные недоступны","Не удалось открыть локальные записи.",
+                    action="Повторить",onAction={ error=false; loadAttempt++ })
+                else ProMaxState("Открываем ProMax","Читаем локальные настройки.",loading=true)
+            }
+            return
+        }
+        if (error) AlertDialog(onDismissRequest = { error=false },title={ Text("Изменения не сохранены") },
+            text={ Text("Проверьте свободное место и повторите попытку.") },
+            confirmButton={ TextButton(onClick={ error=false }) { Text("Закрыть") } })
         val root = remember(data) { JSONObject(data) }
         val appearance = NativeAppearance.restoreAndroid(root.optString("appearance","dark"))
         ProMaxTheme(appearance) {
@@ -224,8 +233,9 @@ class MainActivity : ComponentActivity() {
         var confirm by remember { mutableStateOf(false) }
         var call by remember { mutableStateOf("") }
         var number by remember { mutableStateOf("") }
-        val tabs = listOf("Чаты","Контакты","Звонки","Настройки")
-        val symbols = listOf(Icons.Default.Email,Icons.Default.Person,Icons.Default.Call,Icons.Default.Settings)
+        val tabs = NativeHomeTabs.labels
+        val order = remember(data) { NativeHomeTabs.restore(root.optString("homeTabOrder")) }
+        var nestedSettings by remember { mutableStateOf(false) }
         val chats = root.optJSONObject("chats") ?: JSONObject()
         val entries = chats.optJSONArray(chat) ?: JSONArray()
         fun leave() { chat = ""; query = ""; draft = ""; confirm = false }
@@ -305,7 +315,10 @@ class MainActivity : ComponentActivity() {
                         appearance = appearance
                     ),
                     busy=busy,
-                    onOpenProfile={ selectedProfile=client.captureProfile(client.self) },
+                    tabOrder=order,
+                    onOrderChange={ next -> save({ it.put("homeTabOrder",NativeHomeTabs.encode(next)) }) },
+                    onNestedChange={ nestedSettings=it },
+                    onOpenProfile={ route -> if (client.profileRouteValid(route)) selectedProfile=route },
                     onOpenWebsite={ open("https://proma-x.xyz/") },
                     onApply={ patch,done ->
                         save({ values ->
@@ -409,25 +422,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            if (client.stage == Stage.READY && chat.isEmpty() && client.openRoom == null) {
-                Column(Modifier.fillMaxWidth()) {
-                    ProMaxDivider()
-                    Row(Modifier.fillMaxWidth().selectableGroup().padding(top=2.dp,bottom=2.dp)) {
-                        tabs.forEachIndexed { index, label ->
-                            val selected = tab == index
-                            Column(Modifier.weight(1f).heightIn(min=56.dp)
-                                .selectable(selected=selected,role=Role.Tab,onClick={ tab=index; local=false; query=""; client.openRoom=null })
-                                .padding(vertical=4.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-                                Box(Modifier.width(20.dp).height(3.dp).background(if (selected) accent else Color.Transparent,RoundedCornerShape(2.dp)))
-                                Spacer(Modifier.height(4.dp))
-                                Icon(symbols[index],null,modifier=Modifier.size(22.dp),tint=if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(label,fontSize=11.sp,fontWeight=if (selected) FontWeight.Medium else FontWeight.Normal,
-                                    color=if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1)
-                            }
-                        }
-                    }
-                }
-
+            if (client.stage == Stage.READY && chat.isEmpty() && client.openRoom == null && (tab != 3 || !nestedSettings)) {
+                HomeTabBar(tab,order) { id -> tab=id; local=false; query=""; client.openRoom=null }
             }
         }
         }

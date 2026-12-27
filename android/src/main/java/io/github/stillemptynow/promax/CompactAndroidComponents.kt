@@ -15,6 +15,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
@@ -92,12 +94,15 @@ internal fun ProMaxState(
     action:String?=null,
     onAction:()->Unit={}
 ) {
-    Column(modifier.fillMaxWidth().padding(horizontal=24.dp,vertical=20.dp),
-        horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)) {
-        if (loading) CircularProgressIndicator(Modifier.size(24.dp),strokeWidth=2.dp)
-        Text(title,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center)
-        Text(message,style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant,textAlign=TextAlign.Center)
-        if (action != null) TextButton(onClick=onAction) { Text(action) }
+    Box(modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
+        Column(Modifier.widthIn(max=340.dp).padding(horizontal=20.dp,vertical=22.dp),
+            horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(6.dp)) {
+            if (loading) CircularProgressIndicator(Modifier.size(24.dp),color=MaterialTheme.colorScheme.onSurfaceVariant,strokeWidth=2.dp)
+            Text(title,Modifier.semantics { heading() },fontSize=19.sp,lineHeight=24.sp,
+                fontWeight=FontWeight.SemiBold,textAlign=TextAlign.Center)
+            Text(message,fontSize=14.sp,lineHeight=19.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,textAlign=TextAlign.Center)
+            if (action != null && !loading) TextButton(onClick=onAction,modifier=Modifier.heightIn(min=48.dp)) { Text(action) }
+        }
     }
 }
 

@@ -4,10 +4,13 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -19,18 +22,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-
-internal fun nativeSettingsSearchMatches(query:String, text:String):Boolean =
-    query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-        .all { text.contains(it,ignoreCase=true) }
 
 private enum class SettingsPage(
     val title:String,
@@ -39,11 +42,11 @@ private enum class SettingsPage(
     val symbol:ImageVector,
     val tint:Color
 ) {
-    Profile("Мой профиль","Аккаунт MAX","ID дата регистрации",Icons.Default.Person,Color(0xff3d4d70)),
-    Confirmations("Подтверждения","Первое сообщение, звонки","защита чаты и звонки безопасность",Icons.Default.Lock,Color(0xff285c96)),
-    Notifications("Уведомления","Фоновое соединение, оповещения","звук фон доставка уведомлений",Icons.Default.Notifications,Color(0xff9d4540)),
-    Chats("Чаты","Приветствие и прочтение","приветствие сообщения отметки прочтение приватность",Icons.Default.Email,Color(0xff286b52)),
-    Appearance("Оформление","Тема, OLED Black","тёмная темная клавиатура",Icons.Default.Settings,Color(0xff564375)),
+    Profile("Мой профиль","Аккаунт MAX","ID дата регистрации",Icons.Default.Person,Color(0xffd3415a)),
+    Confirmations("Подтверждения","Первое сообщение, звонки","защита чаты и звонки безопасность",Icons.Default.Lock,Color(0xff59647b)),
+    Notifications("Уведомления","Фоновое соединение, оповещения","звук фон доставка уведомлений",Icons.Default.Notifications,Color(0xffd94348)),
+    Chats("Чаты","Приветствие и прочтение","приветствие сообщения отметки прочтение приватность",Icons.Default.Email,Color(0xff168572)),
+    Appearance("Оформление","Тема и порядок вкладок","тёмная темная клавиатура OLED Black таббар вкладки",Icons.Default.Settings,Color(0xff605cdc)),
     Transfer("Настройки по ссылке","Экспорт и импорт","перенос данных настройки ссылка",Icons.Default.Share,Color(0xff366384)),
     Website("Сайт ProMax","Информация о проекте","проект",Icons.Default.Info,Color(0xff535765));
 
@@ -59,50 +62,107 @@ internal fun NativeSettingsHome(
     client:MaxClient,
     current:NativeSettingsPatch,
     busy:Boolean,
-    onOpenProfile:()->Unit,
+    onOpenProfile:(ContactProfileRoute)->Unit,
+    onNestedChange:(Boolean)->Unit,
+    tabOrder:List<Int>,
+    onOrderChange:(List<Int>)->Unit,
     onOpenWebsite:()->Unit,
     onApply:(NativeSettingsPatch,()->Unit)->Unit,
     modifier:Modifier=Modifier
 ) {
-    var page by remember(client.self) { mutableStateOf<SettingsPage?>(null) }
+    val history = remember(client.self) { mutableStateListOf<SettingsRoute>() }
+    val route = history.lastOrNull()
+    val page = (route as? SettingsRoute.Page)?.item
     var query by remember(client.self) { mutableStateOf("") }
-    val searching = query.isNotBlank()
-    BackHandler(enabled=page != null && !busy) { page = null }
+    val homeScroll = rememberScrollState()
+    var heroHeight by remember { mutableIntStateOf(0) }
+    val compact by remember { derivedStateOf { heroHeight > 0 && homeScroll.value >= heroHeight } }
+    val owner = client.self
+    val profileEnabled = owner > 0 && client.stage == Stage.READY && !client.busy
+    fun openOwnProfile() {
+        if (owner == client.self && profileEnabled) client.captureProfile(owner)?.let(onOpenProfile)
+    }
+    val knownName = if (profileEnabled) client.names[client.self]?.trim()?.takeIf(String::isNotEmpty) else null
+    val context = LocalContext.current
+    val version = remember(context) { runCatching {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageInfo(context.packageName,0).versionName
+    }.getOrNull().orEmpty() }
+    fun back() {
+        if (history.isNotEmpty() && !busy) {
+            if (history.removeAt(history.lastIndex) === SettingsRoute.Search) query = ""
+        }
+    }
+    fun select(item:SettingsPage) {
+        when (item) {
+            SettingsPage.Profile -> openOwnProfile()
+            SettingsPage.Website -> onOpenWebsite()
+            else -> history.add(SettingsRoute.Page(item))
+        }
+    }
+    val reportNested by rememberUpdatedState(onNestedChange)
+    SideEffect { reportNested(route != null) }
+    BackHandler(enabled=route != null) { back() }
 
-    Column(modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+    Column(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
-            if (page != null) {
-                IconButton(onClick={ page=null },enabled=!busy,modifier=Modifier.size(48.dp)) {
+            if (route != null)
+                IconButton(onClick=::back,enabled=!busy,modifier=Modifier.size(48.dp)) {
                     Icon(Icons.Default.ArrowBack,"Назад",modifier=Modifier.size(22.dp))
                 }
+            else Spacer(Modifier.size(48.dp))
+            Box(Modifier.weight(1f),contentAlignment=Alignment.Center) {
+                if (compact && route == null && profileEnabled) {
+                    Row(Modifier.heightIn(min=48.dp).clip(CircleShape)
+                        .clickable(role=Role.Button,onClick=::openOwnProfile).padding(horizontal=10.dp),
+                        horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+                        IdentityMark(knownName,compact=true)
+                        Text(knownName ?: "Мой профиль",fontSize=15.sp,fontWeight=FontWeight.SemiBold,
+                            maxLines=1,overflow=TextOverflow.Ellipsis)
+                    }
+                } else {
+                    val title = when(route) {
+                        SettingsRoute.Search -> "Поиск в настройках"
+                        SettingsRoute.Brand -> "ProMax"
+                        else -> page?.title ?: "Настройки"
+                    }
+                    Text(title,Modifier.semantics { heading() },fontSize=17.sp,fontWeight=FontWeight.SemiBold,
+                        textAlign=TextAlign.Center,maxLines=2,overflow=TextOverflow.Ellipsis)
+                }
             }
-            ProMaxPageTitle(page?.title ?: "Настройки",Modifier.weight(1f))
+            if (route == null)
+                IconButton(onClick={ history.add(SettingsRoute.Search) },modifier=Modifier.size(48.dp)) {
+                    Box(Modifier.size(40.dp).background(Color(0xff242428),CircleShape)
+                        .border(1.dp,Color(0xff404045),CircleShape),contentAlignment=Alignment.Center) {
+                        Icon(Icons.Default.Search,"Поиск в настройках",modifier=Modifier.size(20.dp))
+                    }
+                }
+            else Spacer(Modifier.size(48.dp))
         }
-        // Keep the title fixed; independent scroll state for each actual route.
-        key(page) {
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
-                verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                when(page) {
+        // Keep the landing position while a real settings route is open.
+        key(route) {
+            val scroll = if (route == null) homeScroll else rememberScrollState()
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal=4.dp,vertical=5.dp),
+                verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                if (route == SettingsRoute.Search) {
+                    ProMaxCompactSearch(query,{query=it},"Найти настройку",Modifier.fillMaxWidth())
+                    val results = SettingsPage.entries.filter { (it != SettingsPage.Profile || profileEnabled) && it.matches(query) }
+                    if (results.isEmpty()) ProMaxState("Ничего не найдено","Попробуйте другое слово.")
+                    else SettingsGroup(results,showDetails=true,onSelect=::select)
+                } else if (route == SettingsRoute.Brand) {
+                    SettingsBrandRow(version,onClick=null)
+                    SettingsGroup(listOf(SettingsPage.Appearance,SettingsPage.Transfer,SettingsPage.Website),onSelect=::select)
+                } else when(page) {
                     null -> {
-                        ProMaxCompactSearch(query,{query=it},"Поиск в настройках",Modifier.fillMaxWidth())
-                        if (SettingsPage.Profile.matches(query) && client.self > 0) {
-                            SettingsProfileHero(client,onOpenProfile)
-                        }
-                        SettingsGroup("Общение",
-                            listOf(SettingsPage.Confirmations,SettingsPage.Notifications,SettingsPage.Chats,SettingsPage.Appearance)
-                                .filter { it.matches(query) },current.appearance) { page=it }
-                        SettingsGroup("Данные и приложение",
-                            listOf(SettingsPage.Transfer,SettingsPage.Website).filter { it.matches(query) }) {
-                                if (it == SettingsPage.Website) onOpenWebsite() else page=it
-                        }
-                        if (!searching) {
-                            Text("ProMax 0.1.0 Beta",Modifier.fillMaxWidth().padding(top=2.dp,bottom=8.dp),
-                                style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign=TextAlign.Center)
-                        }
-                        if (searching && SettingsPage.entries.none { it.matches(query) && (it != SettingsPage.Profile || client.self > 0) }) {
-                            ProMaxState("Ничего не найдено","Попробуйте другое слово.")
-                        }
+                        SettingsProfileHero(knownName,owner,profileEnabled,::openOwnProfile,
+                            Modifier.onSizeChanged { heroHeight=it.height })
+                        if (profileEnabled)
+                            SettingsGroup(listOf(SettingsPage.Profile),onSelect=::select)
+                        SettingsBrandRow(version) { history.add(SettingsRoute.Brand) }
+                        SettingsGroup(listOf(SettingsPage.Notifications,SettingsPage.Confirmations,SettingsPage.Chats,SettingsPage.Appearance),
+                            onSelect=::select)
+                        SettingsGroup(listOf(SettingsPage.Transfer),onSelect=::select)
+                        Spacer(Modifier.height(8.dp))
                     }
                     SettingsPage.Confirmations -> {
                         ProMaxSectionTitle("Локальная защита")
@@ -130,8 +190,7 @@ internal fun NativeSettingsHome(
                             }
                             SettingsFootnote("Действует для этого аккаунта в ProMax. Не меняет настройки других клиентов MAX.")
                             ProMaxDivider()
-                            ProMaxSettingToggle("Сохранять удалённые собеседником",false,false) {}
-                            SettingsFootnote("Пока недоступно: нужна проверка защищённых чатов, сроков хранения и шифротекста. Удалённые записи не сохраняются в чате.")
+                            SettingsFootnote("Удалённые собеседником сообщения не сохраняются на этом устройстве.")
                             SettingsFootnote("Удаление в MAX сейчас доступно только для обычных собственных текстов, подтверждённых в этом сеансе ProMax.")
                             if (receiptSettingError) SettingsFootnote("Настройку не удалось сохранить. Отметки пока отключены; после перезапуска проверьте настройку.")
                         }
@@ -148,6 +207,8 @@ internal fun NativeSettingsHome(
                         }
                         if (current.appearance == NativeAppearance.oled)
                             SettingsFootnote("OLED Black использует чёрный фон. Цвет клавиатуры задаётся выбранной клавиатурой и настройками Android.")
+                        ProMaxSectionTitle("Порядок вкладок")
+                        TabOrderControls(tabOrder,!busy,onOrderChange)
                     }
                     SettingsPage.Notifications -> SettingsNotifications(client)
                     SettingsPage.Transfer -> NativeSettingsTransfer(
@@ -160,44 +221,98 @@ internal fun NativeSettingsHome(
     }
 }
 
+private sealed interface SettingsRoute {
+    data object Search: SettingsRoute
+    data object Brand: SettingsRoute
+    data class Page(val item:SettingsPage): SettingsRoute
+}
+
+private val rowShape = RoundedCornerShape(17.dp)
+private val groupColor = Color(0xff19191b)
+
 @Composable
-private fun SettingsProfileHero(client:MaxClient,onOpenProfile:()->Unit) {
-    val name=client.names[client.self]?.trim()?.takeIf { it.isNotEmpty() }
-    val title=name ?: "Мой профиль"
-    Column(Modifier.fillMaxWidth().heightIn(min=48.dp)
-        .clickable(role=Role.Button,onClick=onOpenProfile)
-        .semantics { contentDescription = "Мой профиль MAX · ID ${client.self}" }
-        .padding(horizontal=12.dp,vertical=8.dp),
-        horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)) {
-        ProMaxAvatar(client.self,title,76.dp)
-        Text(title,style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold,textAlign=TextAlign.Center)
-        Text("Мой профиль MAX · ID ${client.self}",style=MaterialTheme.typography.bodySmall,
+private fun IdentityMark(name:String?,compact:Boolean=false) {
+    val size=if (compact) 24.dp else 64.dp
+    Box(Modifier.size(size).background(Color(0xff30343b),CircleShape)
+        .border(1.dp,Color(0xff52565f),CircleShape),contentAlignment=Alignment.Center) {
+        if (name == null) Icon(Icons.Default.Person,null,tint=Color.White,modifier=Modifier.size(if (compact) 14.dp else 28.dp))
+        else Text(settingsInitials(name),color=Color.White,fontWeight=FontWeight.SemiBold,
+            fontSize=if (compact) 11.sp else 24.sp,maxLines=1)
+    }
+}
+
+@Composable
+private fun SettingsProfileHero(name:String?,self:Long,enabled:Boolean,onOpenProfile:()->Unit,modifier:Modifier=Modifier) {
+    Column(modifier.fillMaxWidth().heightIn(min=48.dp)
+        .clickable(enabled=enabled,role=Role.Button,onClick=onOpenProfile)
+        .semantics { contentDescription=if (enabled) "Мой профиль MAX · ID $self" else "Аккаунт MAX недоступен" }
+        .padding(horizontal=12.dp,vertical=4.dp),
+        horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(3.dp)) {
+        IdentityMark(name)
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
+            Text(name ?: "Мой профиль",fontSize=20.sp,fontWeight=FontWeight.SemiBold,
+                textAlign=TextAlign.Center,maxLines=2,overflow=TextOverflow.Ellipsis)
+            if (enabled) Icon(Icons.Default.KeyboardArrowRight,null,modifier=Modifier.size(14.dp))
+        }
+        Text(if (enabled) "MAX · ID $self" else "Аккаунт MAX недоступен",fontSize=14.sp,
             color=MaterialTheme.colorScheme.onSurfaceVariant,textAlign=TextAlign.Center)
     }
 }
 
 @Composable
-private fun SettingsGroup(title:String,rows:List<SettingsPage>,appearance:NativeAppearance?=null,onSelect:(SettingsPage)->Unit) {
-    if (rows.isEmpty()) return
-    ProMaxSectionTitle(title)
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(17.dp))
-        .background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+private fun SettingsBrandRow(version:String,onClick:(()->Unit)?) {
+    Row(Modifier.fillMaxWidth().clip(rowShape).background(groupColor)
+        .then(if (onClick!=null) Modifier.clickable(role=Role.Button,onClick=onClick) else Modifier)
+        .heightIn(min=48.dp).padding(horizontal=12.dp,vertical=5.dp),
+        horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
+        Image(painterResource(R.drawable.fox),null,modifier=Modifier.size(28.dp).clip(RoundedCornerShape(7.dp)))
+        Text("ProMax",Modifier.weight(1f),fontSize=17.sp,fontWeight=FontWeight.Medium)
+        if (version.isNotEmpty()) Text(version,fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        if (onClick!=null) SettingsChevron()
+    }
+}
+
+@Composable
+private fun SettingsChevron() = Icon(Icons.Default.KeyboardArrowRight,null,
+    modifier=Modifier.size(16.dp),tint=Color(0xff88888f))
+
+@Composable
+private fun SettingsGroup(rows:List<SettingsPage>,showDetails:Boolean=false,onSelect:(SettingsPage)->Unit) {
+    Column(Modifier.fillMaxWidth().clip(rowShape).background(groupColor)) {
         rows.forEachIndexed { index,item ->
-            if (index>0) ProMaxDivider(Modifier.padding(start=56.dp,end=12.dp))
-            Row(Modifier.fillMaxWidth().heightIn(min=56.dp)
-                .clickable(role=Role.Button) { onSelect(item) }.padding(horizontal=12.dp,vertical=6.dp),
+            if (index>0) ProMaxDivider(Modifier.padding(start=52.dp))
+            Row(Modifier.fillMaxWidth().clickable(role=Role.Button) { onSelect(item) }
+                .heightIn(min=48.dp).padding(horizontal=12.dp,vertical=5.dp),
                 horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
-                Box(Modifier.size(32.dp).background(item.tint,RoundedCornerShape(8.dp)),contentAlignment=Alignment.Center) {
-                    Icon(item.symbol,null,tint=Color.White,modifier=Modifier.size(18.dp))
+                Box(Modifier.size(28.dp).background(item.tint,RoundedCornerShape(7.dp)),contentAlignment=Alignment.Center) {
+                    Icon(item.symbol,null,tint=Color.White,modifier=Modifier.size(16.dp))
                 }
-                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
-                    Text(item.title,fontSize=16.sp,lineHeight=20.sp,fontWeight=FontWeight.Medium)
-                    val detail = if (item == SettingsPage.Appearance && appearance != null)
-                        "Тема: " + (if (appearance == NativeAppearance.oled) "OLED Black" else "Тёмное")
-                    else item.detail
-                    Text(detail,fontSize=12.sp,lineHeight=16.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(Modifier.weight(1f)) {
+                    Text(item.title,fontSize=17.sp,lineHeight=22.sp)
+                    if (showDetails || item == SettingsPage.Profile)
+                        Text(item.detail,fontSize=13.sp,lineHeight=17.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Icon(Icons.Default.KeyboardArrowRight,null,modifier=Modifier.size(20.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant)
+                SettingsChevron()
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabOrderControls(order:List<Int>,enabled:Boolean,onChange:(List<Int>)->Unit) {
+    Column(Modifier.fillMaxWidth().clip(rowShape).background(groupColor)) {
+        order.forEachIndexed { index,id ->
+            if (index>0) ProMaxDivider(Modifier.padding(start=12.dp))
+            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(start=12.dp,end=2.dp),
+                verticalAlignment=Alignment.CenterVertically) {
+                val label=NativeHomeTabs.labels[id]
+                Text(label,Modifier.weight(1f),fontSize=16.sp)
+                IconButton(enabled=enabled && index>0,onClick={ onChange(NativeHomeTabs.move(order,index,-1)) }) {
+                    Icon(Icons.Default.KeyboardArrowUp,"Выше: $label",modifier=Modifier.size(20.dp))
+                }
+                IconButton(enabled=enabled && index<order.lastIndex,onClick={ onChange(NativeHomeTabs.move(order,index,1)) }) {
+                    Icon(Icons.Default.KeyboardArrowDown,"Ниже: $label",modifier=Modifier.size(20.dp))
+                }
             }
         }
     }

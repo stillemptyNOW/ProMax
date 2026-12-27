@@ -21,7 +21,7 @@ SCENES = [
     ("conversation", "Спасибо, уже открываю", None),
     ("contacts", "Контакты MAX", "Контакты"),
     ("calls", "Звонки MAX", "Звонки"),
-    ("settings", "Тема: OLED Black", "Настройки"),
+    ("settings", "Настройки по ссылке", "Настройки"),
     ("profile", "Дата регистрации:", "Контакты"),
     ("self-profile", "Дата регистрации:", "Настройки"),
     ("incoming", "Входящий звонок. Для ответа откройте приложение MAX.", None),
@@ -285,7 +285,13 @@ def capture():
             node("Прочитано собеседником", allow_merged=True)
             node("Отправлено, подтверждено MAX", allow_merged=True)
         elif scene == "settings":
-            node("Тема: OLED Black", allow_merged=True)
+            tap("Оформление", allow_merged=True)
+            node("OLED Black использует чёрный фон.", allow_merged=True)
+            node("Порядок вкладок", allow_merged=True)
+            adb("shell", "input", "keyevent", "KEYCODE_BACK")
+            tap("Поиск в настройках")
+            node("Найти настройку", allow_merged=True)
+            adb("shell", "input", "keyevent", "KEYCODE_BACK")
             node("Настройки по ссылке", allow_merged=True)
             node("Мой профиль MAX · ID 901", allow_merged=True)
         elif scene == "demo-media":
@@ -331,7 +337,7 @@ def capture():
                     package=PKG, data="synthetic / no network permission",
                     launcher_anr_recoveries=launcher_recoveries,
                     folder_fixture="Synthetic GET272 via actual FolderWire; account-scoped in-memory archive; restore/rearchive and filter interactions asserted",
-                    appearance="oled", theme_source="screenshots-only persisted OLED Black preference; actual settings appearance label",
+                    appearance="oled", theme_source="screenshots-only persisted OLED Black preference; OLED-only explanatory text on actual appearance page",
                     system_night_mode=night_mode,
                     api=adb("shell","getprop","ro.build.version.sdk"),
                     model=adb("shell","getprop","ro.product.model"), images=records)
