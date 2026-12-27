@@ -98,7 +98,11 @@ private final class PrivacySnapshotAnchorView: UIView {
             let shield = window.subviews.compactMap { $0 as? PrivacySnapshotCoverView }.first
                 ?? PrivacySnapshotCoverView(frame: window.bounds)
             shield.frame = window.bounds
-            if shield.superview !== window { window.addSubview(shield) }
+            if shield.superview !== window {
+                window.addSubview(shield)
+                // Resign only once, after concealing the app. iOS owns the keyboard.
+                window.endEditing(true)
+            }
             window.bringSubviewToFront(shield)
             shield.setNeedsLayout()
             shield.layoutIfNeeded()
@@ -114,7 +118,7 @@ private final class PrivacySnapshotAnchorView: UIView {
     }
 }
 
-private final class PrivacySnapshotCoverView: UIView {
+final class PrivacySnapshotCoverView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         configure()
@@ -128,29 +132,29 @@ private final class PrivacySnapshotCoverView: UIView {
     private func configure() {
         // Use an opaque color, never a blur (which can still reveal content).
         isOpaque = true
-        backgroundColor = .systemBackground
+        backgroundColor = .black
         autoresizingMask = [.flexibleWidth, .flexibleHeight]
         isUserInteractionEnabled = true
         isAccessibilityElement = true
         accessibilityLabel = "Содержимое ProMax скрыто"
         accessibilityViewIsModal = true
 
-        let title = UILabel()
-        title.text = "ProMax"
-        title.font = .preferredFont(forTextStyle: .title1)
-        title.adjustsFontForContentSizeCategory = true
-        title.textColor = .label
-        title.textAlignment = .center
+        let fox = UIImageView(image:UIImage(named:"PrivacyFox"))
+        fox.contentMode = .scaleAspectFit
+        fox.isAccessibilityElement = false
+        fox.translatesAutoresizingMaskIntoConstraints = false
+        fox.widthAnchor.constraint(equalToConstant:116).isActive = true
+        fox.heightAnchor.constraint(equalToConstant:116).isActive = true
 
         let message = UILabel()
         message.text = "Содержимое скрыто"
         message.font = .preferredFont(forTextStyle: .body)
         message.adjustsFontForContentSizeCategory = true
-        message.textColor = .secondaryLabel
+        message.textColor = .lightGray
         message.textAlignment = .center
         message.numberOfLines = 0
 
-        let stack = UIStackView(arrangedSubviews: [title, message])
+        let stack = UIStackView(arrangedSubviews: [fox, message])
         stack.axis = .vertical
         stack.alignment = .center
         stack.spacing = 8
@@ -203,12 +207,12 @@ struct ProMaxApp: App {
             }
             .overlay {
                 if phase != .active {
-                    Color(uiColor: .systemBackground)
+                    Color.black
                         .ignoresSafeArea()
                         .overlay {
                             VStack(spacing: 8) {
-                                Text("ProMax").font(.title)
-                                Text("Содержимое скрыто").foregroundStyle(.secondary)
+                                Image("PrivacyFox").resizable().scaledToFit().frame(width:116,height:116)
+                                Text("Содержимое скрыто").foregroundStyle(Color(uiColor:.lightGray))
                             }
                         }
                         .accessibilityElement(children: .ignore)
