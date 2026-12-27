@@ -181,9 +181,14 @@ struct Access: View {
             Button("Создать аккаунт MAX") { send(register:true) }
             Button("Отмена",role:.cancel) {}
         }
-        .confirmationDialog("Без 2FA другие сеансы MAX могут завершиться. Запросить код?",isPresented:$confirm,titleVisibility:.visible) {
+        // A compact confirmationDialog may omit the cancel button in iOS 26.
+        // This is a consequential request, so provide an explicit, accessible
+        // cancellation action in the real modal alert.
+        .alert("Запросить код MAX?",isPresented:$confirm) {
             Button("Запросить код") { send() }
             Button("Отмена",role:.cancel) {}
+        } message: {
+            Text("Без 2FA другие сеансы MAX могут завершиться.")
         }
     }
 }

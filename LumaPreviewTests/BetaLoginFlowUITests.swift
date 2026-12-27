@@ -47,7 +47,14 @@ final class BetaLoginFlowUITests: XCTestCase {
         // Cancel before any request: the first actual request must still be refused.
         tapFormButton(send)
         XCTAssertTrue(confirmation.waitForExistence(timeout:10))
-        app.buttons["Отмена"].tap()
+        let modal = app.alerts["Запросить код MAX?"]
+        XCTAssertTrue(modal.waitForExistence(timeout:10))
+        let cancel = modal.buttons["Отмена"]
+        XCTAssertTrue(cancel.waitForExistence(timeout:10) && cancel.isHittable)
+        cancel.tap()
+        let dismissed=XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),
+                                                object:confirmation)
+        XCTAssertEqual(XCTWaiter.wait(for:[dismissed],timeout:8),.completed)
         XCTAssertTrue(send.waitForExistence(timeout:10))
         XCTAssertFalse(code.exists)
 
