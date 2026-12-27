@@ -132,12 +132,13 @@ internal fun ProfileValueRow(label:String,value:String,onClick:(()->Unit)?=null)
         .semantics(mergeDescendants=true) { contentDescription="$label: $value" }
         .padding(horizontal=12.dp,vertical=8.dp)) {
         val ink=if (onClick!=null) colors.primary else colors.onSurface
-        if (maxWidth < 265.dp || LocalDensity.current.fontScale>1.3f) {
+        val availableWidth=maxWidth
+        if (availableWidth < 265.dp || LocalDensity.current.fontScale>1.3f) {
             Column { Text(label,color=ink,fontSize=15.sp); Text(value,color=colors.onSurfaceVariant,fontSize=15.sp) }
         } else Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
             horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             Text(label,Modifier.weight(1f),color=ink,fontSize=15.sp)
-            Text(value,Modifier.widthIn(max=maxWidth*0.52f),color=if(onClick!=null) ink else colors.onSurfaceVariant,
+            Text(value,Modifier.widthIn(max=availableWidth*0.52f),color=if(onClick!=null) ink else colors.onSurfaceVariant,
                 fontSize=15.sp,textAlign=TextAlign.End)
             if (onClick!=null) Icon(painterResource(R.drawable.list_copy),null,Modifier.size(17.dp),tint=ink)
         }
