@@ -87,7 +87,13 @@ final class NativeTabEditorNavigationTests:XCTestCase {
             let toggle=app.switches["native-tab-visible-\(id)"]
             waitUsable(toggle)
             XCTAssertEqual(toggle.value as? String,"1")
-            toggle.tap()
+            // iOS 26 exposes a full-width accessibility row containing
+            // the actual UISwitch. Its center is outside the thumb.
+            let control = toggle.descendants(matching:.switch).firstMatch
+            let target = control.exists ? control : toggle
+            waitUsable(target)
+            XCTAssertTrue(toggle.frame.contains(CGPoint(x:target.frame.midX,y:target.frame.midY)))
+            target.tap()
             let off=XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@","0"),object:toggle)
             XCTAssertEqual(XCTWaiter.wait(for:[off],timeout:6),.completed,app.debugDescription)
             XCTAssertTrue(app.navigationBars["Панель вкладок"].exists && toggle.isHittable,
@@ -99,7 +105,7 @@ final class NativeTabEditorNavigationTests:XCTestCase {
         waitUsable(up)
         up.tap()
         let first=XCTNSPredicateExpectation(predicate:NSPredicate(format:"enabled == false"),object:up)
-        XCTAssertEqual(XCTWaiter.wait(for:[first],timeout:6),.completed)
+        XCTAssertEqual(XCTWaiter.wait(for:[first],timeout:6),.completed,app.debugDescription)
         XCTAssertTrue(up.exists)
         XCTAssertFalse(up.isEnabled,"Settings is now first, so it cannot be moved further")
         hiddenTabs(app)
