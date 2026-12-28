@@ -223,6 +223,12 @@ struct ConversationRowIdentity: Hashable {
     let message: String
 }
 
+private struct ConversationTranscriptRow: Identifiable {
+    let id: ConversationRowIdentity
+    let item: RemoteMessage
+    let index: Int
+}
+
 struct MaxConversation: View {
     @EnvironmentObject var session: MaxSession
     @Environment(\.proMaxAppearance) private var appearance
@@ -240,6 +246,7 @@ struct MaxConversation: View {
     @State private var retryConfirmation: NativeDraftSendLedger.Attempt?
     @State private var releasingWarning = false
     @State private var visible = false
+    @State private var transcriptJump: NativeTranscriptJump?
     @State private var quickRepliesRoute: NativeQuickReplyRoute?
     @State private var previewQuickReplies: [String: String] = [:]
 
@@ -338,6 +345,11 @@ struct MaxConversation: View {
     }
 
     private var showingBookmark: Bool { bookmarkMode && bookmarkJump != nil }
+    private var transcriptSnapshot: NativeTranscriptSnapshot {
+        let staleRoom = draftRoom.map { session.draftLedger.room(chat:chat.id) != $0 } ?? false
+        return .init(scope:.init(chat:chat.id,owner:session.account,room:draftRoom),latest:latestRowAnchor,
+                     suspended:showingBookmark || !search.isEmpty || results != nil || staleRoom)
+    }
     private var bookmarkAnchor: ConversationRowIdentity? {
         guard showingBookmark,let jump=bookmarkJump,let room=draftRoom,room.chat == chat.id,
               session.draftLedger.room(chat:chat.id) == room else { return nil }
@@ -369,10 +381,14 @@ struct MaxConversation: View {
             transcriptStatus
             let visible = filtered
             let group = appearance == .oled && search.isEmpty && results == nil
-            ForEach(Array(visible.enumerated()),id:\.element.id) { row in
-                transcriptRow(row.element,index:row.offset,visible:visible,group:group)
+            let entries = visible.enumerated().map { row in
+                ConversationTranscriptRow(id:.init(room:draftRoom,message:row.element.id),item:row.element,index:row.offset)
             }
-        }.padding(.horizontal,10).padding(.vertical,5)
+            ForEach(entries) { row in
+                transcriptRow(row.item,index:row.index,visible:visible,group:group)
+            }
+        }.nativeTranscriptTargets(snapshot:transcriptSnapshot)
+         .padding(.horizontal,10).padding(.vertical,5)
     }
 
     private func transcriptRow(_ item:RemoteMessage,index:Int,visible:[RemoteMessage],group:Bool) -> some View {
@@ -416,16 +432,12 @@ struct MaxConversation: View {
             // verified RC. The native toolbar owns its own tap targets.
             .accessibilityIdentifier("conversation-scroll")
             .background { NativeConversationWallpaper(chat:chat.id,room:draftRoom) }
-            .proMaxCanvas().defaultScrollAnchor(.bottom)
+            .proMaxCanvas()
+            .modifier(NativeTranscriptScroll(snapshot:transcriptSnapshot,request:transcriptJump,proxy:proxy))
             .overlay {
                 if greeting && rows.isEmpty && session.exhausted.contains(chat.id) && text.isEmpty {
                     Button("👋") { text = "👋" }.font(.system(size:72))
                 }
-            }
-            // The same unique ID is used by the row and ScrollViewReader;
-            // re-anchor if initial history or its authenticated scope changes.
-            .onChange(of:latestRowAnchor,initial:true) { _,last in
-                if !showingBookmark, let last { proxy.scrollTo(last,anchor:.bottom) }
             }
             .onChange(of:bookmarkAnchor,initial:true) { _,target in
                 if let target { proxy.scrollTo(target,anchor:.center) }
@@ -878,6 +890,11 @@ struct MaxConversation: View {
         // a Task. The session, not this view, settles and persists the result.
         Task {
             let result = await session.sendDraft(submission)
+            if result != .ignored, !submission.scheduled, visible, scenePhase == .active,
+               session.draftLedger.room(chat:chat.id) == draftRoom,
+               self.draftRoom == draftRoom, !transcriptSnapshot.suspended {
+                transcriptJump = .init(scope:transcriptSnapshot.scope)
+            }
             if result == .cleared, submission.scheduled, visible,
                session.draftLedger.status(in:draftRoom) != nil, session.issue == nil {
                 delayedList = true
