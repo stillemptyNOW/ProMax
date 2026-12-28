@@ -29,6 +29,7 @@ private struct NativeHomeStoryRoute:Identifiable {
 @MainActor
 struct NativeMaxHome: View {
     @EnvironmentObject private var session:MaxSession
+    @EnvironmentObject private var protection:NativeAppProtection
     @Environment(\.scenePhase) private var phase
     @StateObject private var listStore=NativeChatListStore()
     @State private var activeConnection:NativeChatListConnectionScope?
@@ -61,7 +62,12 @@ struct NativeMaxHome: View {
     }
 
     private func admitsChatNote(_ captured:NativeChatListRoute) -> Bool {
-        phase == .active && route == captured && presentation == nil &&
+        // A queued editor callback must also respect the live root lock,
+        // not just a home view whose disappearance may still be pending.
+        let scope = NativeAppProtectionPolicy.Scope(owner:captured.lease.connection.owner,
+                                                     generation:captured.lease.connection.generation)
+        return protection.permits(scope,active:phase == .active) &&
+            phase == .active && route == captured && presentation == nil &&
             isCurrent(captured.lease) && listStore.archiveReady && session.chats[captured.chatID] != nil
     }
     @AppStorage("max.alerts") private var alerts=false
