@@ -238,6 +238,10 @@ struct MaxConversation: View {
     @State private var transcriptViewportWidth: CGFloat?
     let chat: RemoteChat
     var bookmarkJump: BookmarkJump? = nil
+    // Only the ordinary, currently admitted chat-list route supplies these.
+    // Other navigation paths cannot acquire a note by guessing a chat ID.
+    var chatNoteAdmission: (() -> Bool)? = nil
+    var chatNoteStore: NativeChatNoteStore? = nil
     @State private var bookmarkMode = true
     @State private var checkedBookmarkPage = false
     @State private var previewAvatarMeasurement = ConversationAvatarMeasurement()
@@ -251,6 +255,23 @@ struct MaxConversation: View {
     @State private var visible = false
     @State private var transcriptJump: NativeTranscriptJump?
     @State private var quickRepliesRoute: NativeQuickReplyRoute?
+    @State private var chatNoteRoute: NativeChatNoteRoute?
+
+    private var currentChatNoteRoom: NativeDraftSendLedger.Room? {
+        guard visible,scenePhase == .active,chatNoteAdmission?() == true,chatNoteStore != nil,
+              session.stage == .ready,session.callInbox.current == nil,!recording.busy,
+              let room=draftRoom,room.account>0,room.chat == chat.id,
+              session.account == room.account,session.chats[room.chat] != nil,
+              session.chatListConnectionScope == NativeChatListConnectionScope(owner:room.account,generation:room.generation),
+              session.draftLedger.room(chat:room.chat) == room,
+              session.draftLedger.status(in:room) == .editing else { return nil }
+        return room
+    }
+
+    private func allowsChatNote(_ route:NativeChatNoteRoute) -> Bool {
+        chatNoteRoute == route && currentChatNoteRoom == route.room
+    }
+
     @State private var previewQuickReplies: [String: String] = [:]
 
     private var currentQuickReplyRoom: NativeDraftSendLedger.Room? {
@@ -611,14 +632,26 @@ struct MaxConversation: View {
             }
     }
 
-    private var draftLifecycle: some View {
+    private var notePresentedTranscript: some View {
         presentedTranscript
+            .sheet(item:$chatNoteRoute) { route in
+                if let store=chatNoteStore,allowsChatNote(route) {
+                    NativeChatNoteView(route:route,store:store,allowed:{ allowsChatNote(route) })
+                } else { ContentUnavailableView("Чат недоступен",systemImage:"lock") }
+            }
+            .onChange(of:currentChatNoteRoom) { _,room in
+                if let route=chatNoteRoute,route.room != room { chatNoteRoute=nil }
+            }
+    }
+
+    private var draftLifecycle: some View {
+        notePresentedTranscript
             .onAppear { visible = true; refreshDraft() }
             .onChange(of:text) { _,value in
                 if let review = toolboxReview, review.source != value { toolboxReview = nil }
                 if !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { recording.cancel() }
             }
-            .onDisappear { visible = false; quickRepliesRoute = nil; recording.cancel(); cancelRemoteSearch() }
+            .onDisappear { visible = false; quickRepliesRoute = nil; chatNoteRoute = nil; recording.cancel(); cancelRemoteSearch() }
             .onChange(of:scenePhase) { _, phase in if phase != .active { recording.cancel(); cancelRemoteSearch() } }
     }
 
@@ -697,6 +730,13 @@ struct MaxConversation: View {
             }
             .disabled(currentQuickReplyRoom == nil)
             .accessibilityIdentifier("composer-quick-replies")
+            if chatNoteAdmission != nil,chatNoteStore != nil {
+                Button("Личная заметка",systemImage:"note.text") {
+                    if let room=currentChatNoteRoom { chatNoteRoute=NativeChatNoteRoute(room:room) }
+                }
+                .disabled(currentChatNoteRoom == nil)
+                .accessibilityIdentifier("chat-note-open")
+            }
             Button("Фото, файл или вставка", systemImage:"paperclip") {
                 if let draftRoom,
                    session.attachmentReviewAllowed(account:draftRoom.account,generation:draftRoom.generation,chat:draftRoom.chat) {

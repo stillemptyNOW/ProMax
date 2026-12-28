@@ -47,6 +47,23 @@ struct NativeMaxHome: View {
     @State private var openedStory:NativeHomeStoryRoute?
     @State private var storyIssue=false
     @State private var alertRequest:UUID?
+    // Synthetic UI tests never touch the device Keychain. Production only
+    // uses this store through the current, verified root chat route.
+    @State private var previewChatNotes:[String:String] = [:]
+    private var chatNoteStore:NativeChatNoteStore {
+        NativeChatNoteStore(read:{ key in
+            if ScreenshotFixture.active { return previewChatNotes[key] }
+            return try SessionKey.get(key)
+        },write:{ key,value in
+            if ScreenshotFixture.active { previewChatNotes[key]=value; return }
+            try SessionKey.set(value,key)
+        })
+    }
+
+    private func admitsChatNote(_ captured:NativeChatListRoute) -> Bool {
+        phase == .active && route == captured && presentation == nil &&
+            isCurrent(captured.lease) && listStore.archiveReady && session.chats[captured.chatID] != nil
+    }
     @AppStorage("max.alerts") private var alerts=false
 
     private var validLease:NativeHomeLease? {
@@ -125,7 +142,8 @@ struct NativeMaxHome: View {
                 .navigationDestination(item:$route) { route in
                     Group {
                         if isCurrent(route.lease),listStore.archiveReady,let chat=session.chats[route.chatID] {
-                            MaxConversation(chat:chat,bookmarkJump:route.bookmark)
+                            MaxConversation(chat:chat,bookmarkJump:route.bookmark,
+                                chatNoteAdmission:{ admitsChatNote(route) },chatNoteStore:chatNoteStore)
                                 .id(route.chatID)
                                 .environment(\.reviewMaxLink, { link in
                                     guard phase == .active,self.route == route,presentation == nil else { return }
