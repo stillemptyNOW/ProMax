@@ -25,13 +25,18 @@ enum ProMaxBadgeContract {
     static let audience = "promax.badge.local-v1"
     /// Exact ASCII transcript of the separately reviewed challenge protocol.
     static func transcript(purpose:Purpose, identity id:String?, publicKey:String, challenge:String,
-                           audience value:String, ttl:Int) -> Data? {
-        guard value == audience, ttl == 120,
+                           audience value:String, ttl:Int, expectedAudience:String = ProMaxBadgeContract.audience) -> Data? {
+        guard value == expectedAudience, validAudience(expectedAudience), ttl == 120,
               let key = decode(publicKey,count:65), key.first == 4,
               decode(challenge,count:32) != nil else { return nil }
         if purpose == .register { guard id == nil else { return nil } }
         else { guard let id, identity(id) else { return nil } }
-        return Data(["ProMax-Auth-v1",audience,purpose.rawValue,id ?? "-",publicKey,challenge].joined(separator:"\n").utf8)
+        return Data(["ProMax-Auth-v1",expectedAudience,purpose.rawValue,id ?? "-",publicKey,challenge].joined(separator:"\n").utf8)
+    }
+    static func validAudience(_ value:String) -> Bool {
+        !value.isEmpty && value.utf8.count <= 120 && value.utf8.allSatisfy {
+            (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || [45,46,95].contains($0)
+        }
     }
     /// Exact schema, no unknown fields, wrong variants or numeric/boolean confusion.
     static func supportedLease(_ json: Data) -> Bool {
@@ -128,12 +133,12 @@ struct ProMaxAuthChallengeGate {
         return attempt
     }
     mutating func consume(_ attempt:Attempt,currentScope:UUID,challenge:String,audience:String,
-                          ttl:Int,now:TimeInterval) -> Proof? {
+                          ttl:Int,now:TimeInterval,expectedAudience:String = ProMaxBadgeContract.audience) -> Proof? {
         guard active == attempt else { return nil }
         invalidate()
         guard currentScope == attempt.scope,now.isFinite,now>=attempt.started,now-attempt.started<120,
               let data=ProMaxBadgeContract.transcript(purpose:attempt.purpose,identity:attempt.identity,
-                     publicKey:attempt.publicKey,challenge:challenge,audience:audience,ttl:ttl) else { return nil }
+                     publicKey:attempt.publicKey,challenge:challenge,audience:audience,ttl:ttl,expectedAudience:expectedAudience) else { return nil }
         return Proof(publicKey:attempt.publicKey,transcript:data)
     }
     mutating func invalidate() { active=nil }

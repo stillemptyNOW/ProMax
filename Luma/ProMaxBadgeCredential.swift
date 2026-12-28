@@ -44,3 +44,5 @@ struct ProMaxBadgeCredential {
         return ProMaxBadgeContract.encode(try signingKey.signature(for:proof.transcript).derRepresentation)
     }
 }
+
+extension ProMaxBadgeCredential: ProMaxBadgeSigner {}
