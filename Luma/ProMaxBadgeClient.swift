@@ -111,7 +111,10 @@ enum ProMaxBadgeWire {
         pending = nil; session = nil; gate.invalidate(); policy.reset()
         relationships.removeAll(); enrolledIdentity = nil
     }
-    func connectionLost() { reset() }
+    func connectionLost(current: UUID) {
+        guard scope == current else { return }
+        reset()
+    }
     private func begin(_ current: UUID) throws -> UUID {
         guard !Task.isCancelled, scope == current, pending == nil else { throw ProMaxBadgeClientError.stale }
         let id = UUID(); pending = id; return id
@@ -132,10 +135,15 @@ enum ProMaxBadgeWire {
         guard data.count <= limit, bearer.map(ProMaxBadgeWire.bearer) ?? true else { throw ProMaxBadgeClientError.malformed }
         let reply: ProMaxBadgeWireResponse
         do { reply = try await transport.post(route,body:data,bearer:bearer) }
-        catch { if scope == current && pending == id { connectionLost() }; throw ProMaxBadgeClientError.uncertain }
+        catch { if scope == current && pending == id { connectionLost(current:current) }; throw ProMaxBadgeClientError.uncertain }
+        // A cancelled request may already have mutated the service. Invalidate
+        // only its own still-current session, never a later enrollment.
+        if Task.isCancelled, scope == current, pending == id {
+            connectionLost(current:current); throw ProMaxBadgeClientError.uncertain
+        }
         try check(id,current)
         guard reply.status == status, reply.body.count <= limit, status != 204 || reply.body.isEmpty else {
-            if scope == current && pending == id { connectionLost() }
+            if scope == current && pending == id { connectionLost(current:current) }
             throw ProMaxBadgeClientError.denied
         }
         return reply.body
@@ -145,7 +153,7 @@ enum ProMaxBadgeWire {
     func authenticateExplicitly(_ purpose: ProMaxBadgeContract.Purpose, identity: String?,
                                 signer: any ProMaxBadgeSigner, current: UUID) async throws -> String? {
         if scope == current && purpose != .delete && session != nil && (try? liveSession(current)) == nil {
-            connectionLost()
+            connectionLost(current:current)
         }
         let id = try begin(current); defer { finish(id) }
         let started = now()
@@ -183,7 +191,7 @@ enum ProMaxBadgeWire {
         // mutation. In that case do not race a second remote mutation: require
         // fresh login and an explicit retry of the remote consent change.
         guard scope == current else { throw ProMaxBadgeClientError.stale }
-        if !value && pending != nil { connectionLost(); throw ProMaxBadgeClientError.uncertain }
+        if !value && pending != nil { connectionLost(current:current); throw ProMaxBadgeClientError.uncertain }
         let id = try begin(current); defer { finish(id) }
         let s = try liveSession(current), binding = ProMaxBadgePolicy.Scope(viewer:s.identity,epoch:current)
         if !value { policy.confirmedConsent(false,scope:binding); relationships.removeAll() }
@@ -216,7 +224,8 @@ enum ProMaxBadgeWire {
         guard policy.visible(owner:owner,scope:binding,online:true,now:now()) else { throw ProMaxBadgeClientError.malformed }
     }
     func visibleForRedeemedIdentity(_ owner:String,current:UUID,online:Bool) -> Bool {
-        guard online else { connectionLost(); return false }
+        guard scope == current else { return false }
+        guard online else { connectionLost(current:current); return false }
         guard let s = try? liveSession(current),relationships.contains(owner) else { return false }
         return policy.visible(owner:owner,scope:.init(viewer:s.identity,epoch:current),online:true,now:now())
     }
@@ -232,7 +241,7 @@ enum ProMaxBadgeWire {
     }
     func logoutExplicitly(current:UUID) async throws {
         guard scope == current else { throw ProMaxBadgeClientError.stale }
-        if pending != nil { connectionLost(); throw ProMaxBadgeClientError.uncertain }
+        if pending != nil { connectionLost(current:current); throw ProMaxBadgeClientError.uncertain }
         let id=try begin(current);defer { finish(id) };let s=try liveSession(current)
         policy.reset();relationships.removeAll();session=nil;enrolledIdentity=nil
         _ = try await send(.logout,[:],bearer:s.bearer,id:id,current:current,status:204)

@@ -13,7 +13,9 @@ final class ProMaxBadgeClientTests: XCTestCase {
         let audience = ProMaxBadgeContract.audience
         var routes: [ProMaxBadgeRoute] = []
         var beforeReply: (() -> Void)?
+        var beforeMutationReply: (() -> Void)?
         var wrongAudience = false
+        var wrongTTL = false
         var lookupInvalid = false
         func post(_ route: ProMaxBadgeRoute, body: Data, bearer: String?) async throws -> ProMaxBadgeWireResponse {
             routes.append(route)
@@ -23,7 +25,7 @@ final class ProMaxBadgeClientTests: XCTestCase {
                 XCTAssertEqual(Set(fields.keys),["purpose","identity","public_key"])
                 XCTAssertNil(bearer)
                 beforeReply?()
-                return .init(status:200,body:try ProMaxBadgeWire.body(["challenge":ProMaxBadgeClientTests.challenge,"audience":wrongAudience ? "foreign" : audience,"ttl":120]))
+                return .init(status:200,body:try ProMaxBadgeWire.body(["challenge":ProMaxBadgeClientTests.challenge,"audience":wrongAudience ? "foreign" : audience,"ttl":wrongTTL ? (true as Any) : (120 as Any)]))
             case .prove:
                 XCTAssertEqual(Set(fields.keys),["purpose","identity","public_key","challenge","signature"])
                 let keyText = try XCTUnwrap(fields["public_key"] as? String)
@@ -36,7 +38,7 @@ final class ProMaxBadgeClientTests: XCTestCase {
                 XCTAssertTrue(key.isValidSignature(sig,for:transcript))
                 return .init(status:200,body:try ProMaxBadgeWire.body(["identity":ProMaxBadgeClientTests.viewer,"session":ProMaxBadgeClientTests.token,"scope":"promax.badge.v1","ttl":900]))
             case .consent,.leave,.logout,.revoke:
-                XCTAssertEqual(bearer,ProMaxBadgeClientTests.token); return .init(status:204,body:Data())
+                XCTAssertEqual(bearer,ProMaxBadgeClientTests.token); beforeMutationReply?(); return .init(status:204,body:Data())
             case .invite:
                 XCTAssertEqual(bearer,ProMaxBadgeClientTests.token); return .init(status:200,body:try ProMaxBadgeWire.body(["token":ProMaxBadgeClientTests.invite]))
             case .redeem:
@@ -51,9 +53,12 @@ final class ProMaxBadgeClientTests: XCTestCase {
     func testStrictResponseAndHTTPSOrigin() throws {
         let good = Data("{\"challenge\":\"abc\",\"ttl\":120}".utf8)
         XCTAssertNotNil(ProMaxBadgeWire.object(good,keys:["challenge","ttl"]))
-        for malformed in ["{\"challenge\":\"abc\",\"ttl\":120,\"ttl\":120}","{\"challenge\":\"abc\",\"ttl\":120.0}", "{\"challenge\":\"a b c\",\"ttl\":120}","{\"challenge\":\"abc\",\"ttl\":1 20}","{\"challenge\":\"abc\",\"ttl\":true}"] {
+        for malformed in ["{\"challenge\":\"abc\",\"ttl\":120,\"ttl\":120}","{\"challenge\":\"abc\",\"ttl\":120.0}", "{\"challenge\":\"a b c\",\"ttl\":120}","{\"challenge\":\"abc\",\"ttl\":1 20}"] {
             XCTAssertNil(ProMaxBadgeWire.object(Data(malformed.utf8),keys:["challenge","ttl"]))
         }
+        let typed = ProMaxBadgeWire.object(Data("{\"challenge\":\"abc\",\"ttl\":true}".utf8),keys:["challenge","ttl"])
+        XCTAssertEqual(typed?["ttl"],.boolean(true))
+        XCTAssertNotEqual(typed?["ttl"],.integer(120))
         let origin = try XCTUnwrap(ProMaxBadgeHTTPSOrigin(host:"example.com"))
         XCTAssertTrue(origin.matches(origin.url(.prove)))
         XCTAssertFalse(origin.matches(URL(string:"http://example.com/v1/auth/prove")))
@@ -89,6 +94,38 @@ final class ProMaxBadgeClientTests: XCTestCase {
             do { _ = try await c.authenticateExplicitly(.register,identity:nil,signer:signer,current:scope);XCTFail("must refuse") } catch {}
             XCTAssertEqual(t.routes,[.challenge]);XCTAssertNil(c.enrolledIdentity)
         }
+    }
+    @MainActor func testBooleanTTLNeverSubmitsProof() async throws {
+        let t=Fake(), scope=UUID(), c=ProMaxBadgeClient(transport:t,now:{10})
+        c.bindIndependentScope(scope); t.wrongTTL=true
+        do { _ = try await c.authenticateExplicitly(.register,identity:nil,signer:ProMaxBadgeCredential(signingKey:P256.Signing.PrivateKey()),current:scope);XCTFail("boolean TTL must reject") } catch {}
+        XCTAssertEqual(t.routes,[.challenge]);XCTAssertNil(c.enrolledIdentity)
+    }
+    @MainActor func testStaleOfflineAndDisconnectCannotEraseNewScope() async throws {
+        let t=Fake(), old=UUID(), fresh=UUID(), c=ProMaxBadgeClient(transport:t,now:{10})
+        c.bindIndependentScope(old); c.bindIndependentScope(fresh)
+        _ = try await c.authenticateExplicitly(.register,identity:nil,signer:ProMaxBadgeCredential(signingKey:P256.Signing.PrivateKey()),current:fresh)
+        try await c.confirmConsent(true,current:fresh)
+        _ = try await c.redeemExplicitly(Self.invite,current:fresh)
+        try await c.lookupRedeemed(Self.owner,current:fresh)
+        XCTAssertFalse(c.visibleForRedeemedIdentity(Self.owner,current:old,online:false))
+        c.connectionLost(current:old)
+        XCTAssertEqual(c.enrolledIdentity,Self.viewer)
+        XCTAssertTrue(c.visibleForRedeemedIdentity(Self.owner,current:fresh,online:true))
+        c.connectionLost(current:fresh)
+        XCTAssertNil(c.enrolledIdentity)
+        XCTAssertFalse(c.visibleForRedeemedIdentity(Self.owner,current:fresh,online:true))
+    }
+    @MainActor func testCancelledMutationReplyInvalidatesOnlyCurrentSession() async throws {
+        let t=Fake(), scope=UUID(), c=ProMaxBadgeClient(transport:t,now:{10})
+        c.bindIndependentScope(scope)
+        _ = try await c.authenticateExplicitly(.register,identity:nil,signer:ProMaxBadgeCredential(signingKey:P256.Signing.PrivateKey()),current:scope)
+        t.beforeMutationReply = { withUnsafeCurrentTask { $0?.cancel() } }
+        let mutation = Task { @MainActor in try await c.confirmConsent(true,current:scope) }
+        do { try await mutation.value; XCTFail("cancelled mutation is uncertain") }
+        catch ProMaxBadgeClientError.uncertain {} catch { XCTFail("expected uncertain") }
+        XCTAssertNil(c.enrolledIdentity);XCTAssertFalse(c.consent)
+        XCTAssertEqual(t.routes,[.challenge,.prove,.consent])
     }
     @MainActor func testMappingClaimAndOfflineNeverVisible() async throws {
         let t=Fake(), scope=UUID(), c=ProMaxBadgeClient(transport:t,now:{10})

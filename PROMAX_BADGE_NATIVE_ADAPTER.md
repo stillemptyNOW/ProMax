@@ -13,13 +13,16 @@ The actual HTTPS adapter uses an externally supplied independently approved
 origin-to-audience table, exact HTTPS scheme/host/port/path, default OS TLS
 validation, no redirects/cookies/cache, bounded request/streamed response,
 strict schemas and canonical proof transcript. It refuses the local synthetic
-audience for real network transport. No configured origin exists. A deployed
+audience for real network transport. No configured origin exists. HTTP authentication challenges other than ordinary
+OS server-trust validation are explicitly cancelled. A deployed
 server with reviewed origin-specific audience, TLS/ingress policy, operator and
 consent approval, actual enrollment/recovery UI and independent relationship
 management is mandatory. The existing hidden production badge toggle stays
 hidden; DEBUG previews continue as before.
 
-Session, scope, request and challenge nonces are separate. A stale or cancelled
+Session, scope, request and challenge nonces are separate. Connectivity callbacks
+require the exact bound scope, and a cancelled mutation response invalidates only
+its own current session. A stale or cancelled
 response cannot grant a session or lease. Confirmed server consent is required;
 local opt-out immediately hides. Remote mutation failures are uncertain, not
 success, and are never automatically repeated. If opt-out/logout races an
@@ -34,7 +37,7 @@ Verified offline against exact user-owned synthetic server package
 7d1f09e357b7c8880fbe770b4e80fc7e06633fa87a9e201e1573dd63b1e55d44:
 61/61 server tests and independently assembled in-process wire round-trip with
 real synthetic ECDSA, replay, consent, invite/redeem, mapping=false, logout.
-Four new Swift XCTest cases use injected transport and real ephemeral CryptoKit
+Seven Swift XCTest cases use injected transport and real ephemeral CryptoKit
 key, not actual URLSession/Keychain; they were not run because no Swift or Apple
 SDK is available. Syntax parser and Git checks only on native code. Real iOS
 compile, Keychain and transport interoperability, deploy audit and all client
