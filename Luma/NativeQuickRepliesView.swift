@@ -20,57 +20,12 @@ import SwiftUI
     }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if allowed() {
-                    Form {
-                        if let problem {
-                            Section {
-                                Label(problem, systemImage: "exclamationmark.triangle")
-                                    .foregroundStyle(.secondary)
-                                Button("Обновить список", action: reload)
-                            }
-                        }
-                        if let snapshot {
-                            if editor == nil {
-                                Section {
-                                    if snapshot.items.isEmpty {
-                                        Text("Создайте первый шаблон для сообщений, которые вы часто отправляете.")
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    ForEach(snapshot.items) { item in
-                                        row(item)
-                                    }
-                                    Button("Новый шаблон", systemImage: "plus") {
-                                        guard allowed() else { return }
-                                        editor = Editor(id: UUID(), isNew: true, title: "", text: "")
-                                    }
-                                    .disabled(snapshot.items.count >= NativeQuickReplyStore.maxItems)
-                                    .accessibilityIdentifier("quick-reply-add")
-                                } footer: {
-                                    Text("Шаблоны доступны в чатах этого аккаунта на этом устройстве. Нажатие добавляет текст в черновик с новой строки и не отправляет сообщение.")
-                                }
-                            } else {
-                                Section("Шаблон") {
-                                    TextField("Название", text: binding(\.title))
-                                        .accessibilityIdentifier("quick-reply-title")
-                                    TextField("Текст сообщения", text: binding(\.text), axis: .vertical)
-                                        .lineLimit(3...8)
-                                        .accessibilityIdentifier("quick-reply-text")
-                                    Button("Сохранить шаблон", action: save)
-                                        .disabled(!canSave)
-                                        .accessibilityIdentifier("quick-reply-save")
-                                    Button("Отмена", role: .cancel) { editor = nil; problem = nil }
-                                } footer: {
-                                    Text("Название — до 120 байт, текст — до 2048 байт.")
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    ContentUnavailableView("Чат недоступен", systemImage: "lock")
-                }
-            }
+        NavigationStack { navigationContent }
+            .proMaxPresentation()
+    }
+
+    private var navigationContent: some View {
+        authorizedContent
             .navigationTitle("Быстрые ответы")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } } }
@@ -85,8 +40,71 @@ import SwiftUI
                 Button("Удалить", role: .destructive) { change(.remove(item.id)); pendingDelete = nil }
                 Button("Отмена", role: .cancel) { pendingDelete = nil }
             } message: { item in Text(item.title) }
+    }
+
+    private var authorizedContent: some View {
+        Group {
+            if allowed() { quickReplyForm }
+            else { ContentUnavailableView("Чат недоступен", systemImage: "lock") }
         }
-        .proMaxPresentation()
+    }
+
+    private var quickReplyForm: some View {
+        Form {
+            problemSection
+            if let snapshot {
+                if editor == nil { templatesSection(snapshot) }
+                else { editorSection }
+            }
+        }
+    }
+
+    @ViewBuilder private var problemSection: some View {
+        if let problem {
+            Section {
+                Label(problem, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.secondary)
+                Button("Обновить список", action: reload)
+            }
+        }
+    }
+
+    private func templatesSection(_ snapshot:NativeQuickReplySnapshot) -> some View {
+        Section {
+            if snapshot.items.isEmpty {
+                Text("Создайте первый шаблон для сообщений, которые вы часто отправляете.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(snapshot.items) { item in
+                row(item)
+            }
+            Button("Новый шаблон", systemImage: "plus") {
+                guard allowed() else { return }
+                editor = Editor(id: UUID(), isNew: true, title: "", text: "")
+            }
+            .disabled(snapshot.items.count >= NativeQuickReplyStore.maxItems)
+            .accessibilityIdentifier("quick-reply-add")
+        } footer: {
+            Text("Шаблоны доступны в чатах этого аккаунта на этом устройстве. Нажатие добавляет текст в черновик с новой строки и не отправляет сообщение.")
+        }
+    }
+
+    private var editorSection: some View {
+        Section {
+            TextField("Название", text: binding(\.title))
+                .accessibilityIdentifier("quick-reply-title")
+            TextField("Текст сообщения", text: binding(\.text), axis: .vertical)
+                .lineLimit(3...8)
+                .accessibilityIdentifier("quick-reply-text")
+            Button("Сохранить шаблон", action: save)
+                .disabled(!canSave)
+                .accessibilityIdentifier("quick-reply-save")
+            Button("Отмена", role: .cancel) { editor = nil; problem = nil }
+        } header: {
+            Text("Шаблон")
+        } footer: {
+            Text("Название — до 120 байт, текст — до 2048 байт.")
+        }
     }
 
     private func row(_ item: NativeQuickReply) -> some View {

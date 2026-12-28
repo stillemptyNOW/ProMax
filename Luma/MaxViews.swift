@@ -347,30 +347,69 @@ struct MaxConversation: View {
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing:appearance == .oled ? 3 : 7) {
-                    if searching { ProgressView() }
-                    else if searchError { Text("Поиск MAX недоступен. Показаны загруженные сообщения.").font(.caption) }
-                    else if results != nil { Text("Результаты MAX · \(filtered.count) (до 50)").font(.caption) }
-                    else if session.loading.contains(chat.id) { ProgressView() }
-                    else if !session.exhausted.contains(chat.id) {
-                        Button("Загрузить ещё") { Task { await session.history(chat.id,older:true) } }
-                    }
-                    let visible = filtered
-                    let group = appearance == .oled && search.isEmpty && results == nil
-                    ForEach(Array(visible.enumerated()),id:\.element.id) { row in
-                        let index = row.offset
-                        let item = row.element
-                        let previous = group && index > 0 && OutlineBubbleGrouping.canJoin(visible[index-1],item)
-                        let next = group && index+1 < visible.count && OutlineBubbleGrouping.canJoin(item,visible[index+1])
-                        ConversationBubble(item:item,chat:chat.id,room:draftRoom,reply:replyBinding,
-                                           joinsPrevious:previous,joinsNext:next,directPeer:chat.peer,
-                                           maxBubbleWidth:bubbleWidth)
-                            .id(ConversationRowIdentity(room:draftRoom,message:item.id))
-                    }
-                }.padding(.horizontal,10).padding(.vertical,5)
+        connectionLifecycle
+            .alert(releasingWarning ? "Разрешить следующие отправки?" : "Отправить в «\(chat.title)»?",isPresented:$confirm) {
+                Button(releasingWarning ? "Разрешить" : retryConfirmation != nil ? "Всё равно отправить" : "Отправить") {
+                    let attempt = retryConfirmation, release = releasingWarning
+                    resetConfirmation()
+                    if release {
+                        if let attempt, let draftRoom { session.releaseUnconfirmedDraft(attempt,in:draftRoom) }
+                    } else { submit(retrying:attempt) }
+                }
+                Button("Отмена",role:.cancel) { resetConfirmation() }
+            } message: {
+                Text(confirmationMessage)
             }
+    }
+
+    private var transcriptRows: some View {
+        LazyVStack(spacing:appearance == .oled ? 3 : 7) {
+            transcriptStatus
+            let visible = filtered
+            let group = appearance == .oled && search.isEmpty && results == nil
+            ForEach(Array(visible.enumerated()),id:\.element.id) { row in
+                transcriptRow(row.element,index:row.offset,visible:visible,group:group)
+            }
+        }.padding(.horizontal,10).padding(.vertical,5)
+    }
+
+    private func transcriptRow(_ item:RemoteMessage,index:Int,visible:[RemoteMessage],group:Bool) -> some View {
+        let previous = group && index > 0 && OutlineBubbleGrouping.canJoin(visible[index-1],item)
+        let next = group && index+1 < visible.count && OutlineBubbleGrouping.canJoin(item,visible[index+1])
+        return ConversationBubble(item:item,chat:chat.id,room:draftRoom,reply:replyBinding,
+                                  joinsPrevious:previous,joinsNext:next,directPeer:chat.peer,
+                                  maxBubbleWidth:bubbleWidth)
+            .id(ConversationRowIdentity(room:draftRoom,message:item.id))
+    }
+
+    @ViewBuilder private var transcriptStatus: some View {
+        if searching { ProgressView() }
+        else if searchError { Text("Поиск MAX недоступен. Показаны загруженные сообщения.").font(.caption) }
+        else if results != nil { Text("Результаты MAX · \(filtered.count) (до 50)").font(.caption) }
+        else if session.loading.contains(chat.id) { ProgressView() }
+        else if !session.exhausted.contains(chat.id) {
+            Button("Загрузить ещё") { Task { await session.history(chat.id,older:true) } }
+        }
+    }
+
+    @ViewBuilder private var bookmarkBanner: some View {
+        if showingBookmark {
+            HStack {
+                if bookmarkAnchor != nil {
+                    Label("Сообщение из закладки",systemImage:"bookmark.fill")
+                } else if checkedBookmarkPage {
+                    Label("Сообщение недоступно в загруженной истории",systemImage:"bookmark.slash")
+                } else { ProgressView("Проверяем историю…") }
+                Spacer()
+                Button("В чат") { bookmarkMode=false }
+            }.font(.footnote).padding(10).background(.regularMaterial)
+             .accessibilityIdentifier("bookmark-position")
+        }
+    }
+
+    private var transcript: some View {
+        ScrollViewReader { proxy in
+            ScrollView { transcriptRows }
             // Keep the transcript behind the material header, as in the
             // verified RC. The native toolbar owns its own tap targets.
             .accessibilityIdentifier("conversation-scroll")
@@ -389,180 +428,185 @@ struct MaxConversation: View {
             .onChange(of:bookmarkAnchor,initial:true) { _,target in
                 if let target { proxy.scrollTo(target,anchor:.center) }
             }
-            .safeAreaInset(edge:.top) {
-                if showingBookmark {
-                    HStack {
-                        if bookmarkAnchor != nil {
-                            Label("Сообщение из закладки",systemImage:"bookmark.fill")
-                        } else if checkedBookmarkPage {
-                            Label("Сообщение недоступно в загруженной истории",systemImage:"bookmark.slash")
-                        } else { ProgressView("Проверяем историю…") }
-                        Spacer()
-                        Button("В чат") { bookmarkMode=false }
-                    }.font(.footnote).padding(10).background(.regularMaterial)
-                     .accessibilityIdentifier("bookmark-position")
-                }
-            }
+            .safeAreaInset(edge:.top) { bookmarkBanner }
         }
-        .safeAreaInset(edge:.bottom) {
-            VStack(spacing:4) {
-                if let reply {
-                    HStack(spacing:8) {
-                        Capsule().fill(Color.accentColor).frame(width:2,height:34)
-                        VStack(alignment:.leading,spacing:2) {
-                            if reply.sender == session.account { Text("Вы").font(.caption.bold()).foregroundStyle(Color.accentColor) }
-                            else if let author = session.names[reply.sender] { Text(author).font(.caption.bold()).foregroundStyle(Color.accentColor) }
-                            Text(reply.text).font(.subheadline).lineLimit(1)
-                        }
-                        Spacer(minLength:4)
-                        Button { self.reply = nil } label: {
-                            Image(systemName:"xmark").frame(width:44,height:44)
-                        }.disabled(!canCompose).accessibilityLabel("Отменить ответ")
-                    }.padding(.horizontal,12).padding(.vertical,3).padding(.horizontal,12)
-                }
-                if let url = MessageFormat.link(text) { LinkCard(url:url).id(url).padding(.horizontal,12) }
-                if formatted {
-                    let content = MessageFormat(text,enabled:true)
-                    Text(MessageFormat.render(content.text,content.spans)).lineLimit(3).padding(.horizontal)
-                }
-                if quiet { Label("Без звука",systemImage:"bell.slash").font(.caption) }
-                if planning {
-                    DatePicker("Отправить",selection:optionBinding(\.when,fallback:when),in:Date()...,displayedComponents:[.date,.hourAndMinute]).padding(.horizontal)
-                }
-                recordingPanel
-                if sendUnconfirmed {
-                    VStack(spacing:4) {
-                        Label("MAX не подтвердил отправку. Проверьте историю.",systemImage:"exclamationmark.circle")
-                            .font(.caption2).foregroundStyle(.orange)
-                        Button("Проверил историю") {
-                            retryConfirmation = draftRoom.flatMap { session.draftLedger.unresolved($0) }
-                            releasingWarning = true
-                            confirm = retryConfirmation != nil
-                        }.font(.caption)
-                    }.padding(.horizontal,12)
-                }
-                composer
-            // The layout container must not displace its interactive child IDs.
-            }.proMaxCanvas()
-        }
-        .onChange(of:search) { _,_ in
-            cancelRemoteSearch()
-            results = nil
-            resultsScope = nil
-            searchError = false
-        }
-        .onChange(of:session.remoteDeletionRevision) { _,_ in
-            if let resultsScope, let results { self.results = session.visibleRemoteMessages(results,in:resultsScope) }
-        }
-        .onSubmit(of:.search) {
-            guard !search.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
-                  !searching, let scope = session.remoteMessageScope(chat.id) else { return }
-            searchPermission = scope
-            askSearch = true
-        }
-        .alert("Искать на сервере MAX?",isPresented:$askSearch) {
-            Button("Отправить запрос") {
-                if let scope = searchPermission { searchServer(scope) }
-                searchPermission = nil
-            }
-            Button("Искать только на устройстве",role:.cancel) { searchPermission = nil }
-        } message: {
-            Text("Поиск по загруженным сообщениям уже работает на устройстве. Для поиска по всей истории MAX получит текст запроса и ID чата.")
-        }
-        .navigationTitle(chat.title).navigationBarTitleDisplayMode(.inline)
-        // The default navigation toolbar centers principal content; the
-        // editor role previously shifted the capsule to the leading edge.
-        // Keep the system back button and interactive pop gesture.
-        .toolbar {
-            if #available(iOS 26.0,*),appearance == .oled {
-                ToolbarItem(placement:.principal) {
-                    ConversationHeaderTitle(name:chat.title)
-                }.sharedBackgroundVisibility(.hidden)
-                ToolbarItem(placement:.topBarTrailing) {
-                    conversationProfileControl
-                }.sharedBackgroundVisibility(.hidden)
-            } else {
-                ToolbarItem(placement:.principal) {
-                    ConversationHeaderTitle(name:chat.title)
-                }
-                ToolbarItem(placement:.topBarTrailing) {
-                    conversationProfileControl
-                }
-            }
-        }
-        .searchable(text:$search,prompt:"Поиск на устройстве · Enter для MAX")
-        .navigationDestination(item:$profileDestination) { route in
-            if authorizedProfileDestination == route, let currentChat = session.chats[route.room.chat] {
-                MaxContactProfile(id:route.peer,knownName:session.names[route.peer] ?? currentChat.title,showChat:false)
-            }
-        }
-        .toolbar(.hidden,for:.tabBar)
-        // The scroll surface can underlap the real material header. Do not
-        // paint an opaque OLED navigation-bar slab behind its three controls.
-        .toolbarBackground(appearance == .oled ? .hidden : .automatic,for:.navigationBar)
-        .sheet(item:$toolboxReview) { item in
-            if item.isCurrent(room:draftRoom,ledger:session.draftLedger,enabled:toolboxEnabled,active:toolboxActive) {
-                NativeProMaxToolsPreview(output:item.output) {
-                    if case .text(let value) = item.output,
-                       toolboxReview?.id == item.id, item.isCurrent(room:draftRoom,ledger:session.draftLedger,enabled:toolboxEnabled,active:toolboxActive) {
-                        session.editDraft(value,in:item.room)
+    }
+
+    private var composerInset: some View {
+        VStack(spacing:4) {
+            if let reply {
+                HStack(spacing:8) {
+                    Capsule().fill(Color.accentColor).frame(width:2,height:34)
+                    VStack(alignment:.leading,spacing:2) {
+                        if reply.sender == session.account { Text("Вы").font(.caption.bold()).foregroundStyle(Color.accentColor) }
+                        else if let author = session.names[reply.sender] { Text(author).font(.caption.bold()).foregroundStyle(Color.accentColor) }
+                        Text(reply.text).font(.subheadline).lineLimit(1)
                     }
-                    toolboxReview = nil
+                    Spacer(minLength:4)
+                    Button { self.reply = nil } label: {
+                        Image(systemName:"xmark").frame(width:44,height:44)
+                    }.disabled(!canCompose).accessibilityLabel("Отменить ответ")
+                }.padding(.horizontal,12).padding(.vertical,3).padding(.horizontal,12)
+            }
+            if let url = MessageFormat.link(text) { LinkCard(url:url).id(url).padding(.horizontal,12) }
+            if formatted {
+                let content = MessageFormat(text,enabled:true)
+                Text(MessageFormat.render(content.text,content.spans)).lineLimit(3).padding(.horizontal)
+            }
+            if quiet { Label("Без звука",systemImage:"bell.slash").font(.caption) }
+            if planning {
+                DatePicker("Отправить",selection:optionBinding(\.when,fallback:when),in:Date()...,displayedComponents:[.date,.hourAndMinute]).padding(.horizontal)
+            }
+            recordingPanel
+            if sendUnconfirmed {
+                VStack(spacing:4) {
+                    Label("MAX не подтвердил отправку. Проверьте историю.",systemImage:"exclamationmark.circle")
+                        .font(.caption2).foregroundStyle(.orange)
+                    Button("Проверил историю") {
+                        retryConfirmation = draftRoom.flatMap { session.draftLedger.unresolved($0) }
+                        releasingWarning = true
+                        confirm = retryConfirmation != nil
+                    }.font(.caption)
+                }.padding(.horizontal,12)
+            }
+            composer
+        // The layout container must not displace its interactive child IDs.
+        }.proMaxCanvas()
+    }
+
+    private var searchableTranscript: some View {
+        transcript
+            .safeAreaInset(edge:.bottom) { composerInset }
+            .onChange(of:search) { _,_ in
+                cancelRemoteSearch()
+                results = nil
+                resultsScope = nil
+                searchError = false
+            }
+            .onChange(of:session.remoteDeletionRevision) { _,_ in
+                if let resultsScope, let results { self.results = session.visibleRemoteMessages(results,in:resultsScope) }
+            }
+            .onSubmit(of:.search) {
+                guard !search.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                      !searching, let scope = session.remoteMessageScope(chat.id) else { return }
+                searchPermission = scope
+                askSearch = true
+            }
+            .alert("Искать на сервере MAX?",isPresented:$askSearch) {
+                Button("Отправить запрос") {
+                    if let scope = searchPermission { searchServer(scope) }
+                    searchPermission = nil
                 }
-            } else {
-                ContentUnavailableView("Черновик недоступен",systemImage:"lock")
+                Button("Искать только на устройстве",role:.cancel) { searchPermission = nil }
+            } message: {
+                Text("Поиск по загруженным сообщениям уже работает на устройстве. Для поиска по всей истории MAX получит текст запроса и ID чата.")
+            }
+    }
+
+    @ToolbarContentBuilder private var conversationToolbar: some ToolbarContent {
+        if #available(iOS 26.0,*),appearance == .oled {
+            ToolbarItem(placement:.principal) {
+                ConversationHeaderTitle(name:chat.title)
+            }.sharedBackgroundVisibility(.hidden)
+            ToolbarItem(placement:.topBarTrailing) {
+                conversationProfileControl
+            }.sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement:.principal) {
+                ConversationHeaderTitle(name:chat.title)
+            }
+            ToolbarItem(placement:.topBarTrailing) {
+                conversationProfileControl
             }
         }
-        .onChange(of:toolboxActive) { _,active in if !active { toolboxReview = nil } }
-        .onChange(of:toolboxEnabled) { _,enabled in if !enabled { toolboxReview = nil } }
-        .sheet(isPresented:$delayedList) { DelayedList(chat:chat.id).proMaxPresentation() }
-        .sheet(item:$quickRepliesRoute) { route in
-            NativeQuickRepliesView(route: route, store: quickReplyStore,
-                allowed: { allowsQuickReplies(route) },
-                insert: { insertQuickReply($0, route: route) })
+    }
+
+    private var navigableTranscript: some View {
+        searchableTranscript
+            .navigationTitle(chat.title).navigationBarTitleDisplayMode(.inline)
+            // The default navigation toolbar centers principal content; the
+            // editor role previously shifted the capsule to the leading edge.
+            // Keep the system back button and interactive pop gesture.
+            .toolbar { conversationToolbar }
+            .searchable(text:$search,prompt:"Поиск на устройстве · Enter для MAX")
+            .navigationDestination(item:$profileDestination) { route in
+                if authorizedProfileDestination == route, let currentChat = session.chats[route.room.chat] {
+                    MaxContactProfile(id:route.peer,knownName:session.names[route.peer] ?? currentChat.title,showChat:false)
+                }
+            }
+            .toolbar(.hidden,for:.tabBar)
+            // The scroll surface can underlap the real material header. Do not
+            // paint an opaque OLED navigation-bar slab behind its three controls.
+            .toolbarBackground(appearance == .oled ? .hidden : .automatic,for:.navigationBar)
+    }
+
+    @ViewBuilder private func toolboxSheet(_ item:NativeProMaxTools.Review) -> some View {
+        if item.isCurrent(room:draftRoom,ledger:session.draftLedger,enabled:toolboxEnabled,active:toolboxActive) {
+            NativeProMaxToolsPreview(output:item.output) {
+                if case .text(let value) = item.output,
+                   toolboxReview?.id == item.id, item.isCurrent(room:draftRoom,ledger:session.draftLedger,enabled:toolboxEnabled,active:toolboxActive) {
+                    session.editDraft(value,in:item.room)
+                }
+                toolboxReview = nil
+            }
+        } else {
+            ContentUnavailableView("Черновик недоступен",systemImage:"lock")
         }
-        .onChange(of:currentQuickReplyRoom) { _, room in
-            if let route = quickRepliesRoute, route.room != room { quickRepliesRoute = nil }
-        }
-        .onAppear { visible = true; refreshDraft() }
-        .onChange(of:text) { _,value in
-            if let review = toolboxReview, review.source != value { toolboxReview = nil }
-            if !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { recording.cancel() }
-        }
-        .onDisappear { visible = false; quickRepliesRoute = nil; recording.cancel(); cancelRemoteSearch() }
-        .onChange(of:scenePhase) { _, phase in if phase != .active { recording.cancel(); cancelRemoteSearch() } }
-        .onChange(of:session.account) { _,_ in
-            profileDestination = nil
-            recording.cancel()
-            resetConfirmation()
-        }
-        .onChange(of:session.stage) { _, stage in
-            if stage != .ready {
+    }
+
+    private var presentedTranscript: some View {
+        navigableTranscript
+            .sheet(item:$toolboxReview) { item in toolboxSheet(item) }
+            .onChange(of:toolboxActive) { _,active in if !active { toolboxReview = nil } }
+            .onChange(of:toolboxEnabled) { _,enabled in if !enabled { toolboxReview = nil } }
+            .sheet(isPresented:$delayedList) { DelayedList(chat:chat.id).proMaxPresentation() }
+            .sheet(item:$quickRepliesRoute) { route in
+                NativeQuickRepliesView(route: route, store: quickReplyStore,
+                    allowed: { allowsQuickReplies(route) },
+                    insert: { insertQuickReply($0, route: route) })
+            }
+            .onChange(of:currentQuickReplyRoom) { _, room in
+                if let route = quickRepliesRoute, route.room != room { quickRepliesRoute = nil }
+            }
+    }
+
+    private var draftLifecycle: some View {
+        presentedTranscript
+            .onAppear { visible = true; refreshDraft() }
+            .onChange(of:text) { _,value in
+                if let review = toolboxReview, review.source != value { toolboxReview = nil }
+                if !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { recording.cancel() }
+            }
+            .onDisappear { visible = false; quickRepliesRoute = nil; recording.cancel(); cancelRemoteSearch() }
+            .onChange(of:scenePhase) { _, phase in if phase != .active { recording.cancel(); cancelRemoteSearch() } }
+    }
+
+    private var connectionLifecycle: some View {
+        draftLifecycle
+            .onChange(of:session.account) { _,_ in
                 profileDestination = nil
                 recording.cancel()
                 resetConfirmation()
-            } else { refreshDraft() }
-        }
-        .onChange(of:authorizedProfileDestination) { _, current in
-            if let destination = profileDestination, current != destination { profileDestination = nil }
-        }
-        .onChange(of:session.callInbox.current?.id) { _, id in if id != nil { recording.cancel() } }
-        .task { await session.history(chat.id); if !Task.isCancelled { checkedBookmarkPage=true } }
-        .alert(releasingWarning ? "Разрешить следующие отправки?" : "Отправить в «\(chat.title)»?",isPresented:$confirm) {
-            Button(releasingWarning ? "Разрешить" : retryConfirmation != nil ? "Всё равно отправить" : "Отправить") {
-                let attempt = retryConfirmation, release = releasingWarning
-                resetConfirmation()
-                if release {
-                    if let attempt, let draftRoom { session.releaseUnconfirmedDraft(attempt,in:draftRoom) }
-                } else { submit(retrying:attempt) }
             }
-            Button("Отмена",role:.cancel) { resetConfirmation() }
-        } message: {
-            Text(releasingWarning
-                 ? "Предыдущее сообщение могло быть доставлено. Черновик останется; повторная отправка может создать дубль."
-                 : (retryConfirmation != nil ? "Предыдущее сообщение могло быть доставлено. Проверьте историю: при повторе возможен дубль.\n\n" : "") +
-                   (planning ? when.formatted() + " · " : "") + String(text.prefix(160)))
-        }
+            .onChange(of:session.stage) { _, stage in
+                if stage != .ready {
+                    profileDestination = nil
+                    recording.cancel()
+                    resetConfirmation()
+                } else { refreshDraft() }
+            }
+            .onChange(of:authorizedProfileDestination) { _, current in
+                if let destination = profileDestination, current != destination { profileDestination = nil }
+            }
+            .onChange(of:session.callInbox.current?.id) { _, id in if id != nil { recording.cancel() } }
+            .task { await session.history(chat.id); if !Task.isCancelled { checkedBookmarkPage=true } }
+    }
+
+    private var confirmationMessage: String {
+        releasingWarning
+            ? "Предыдущее сообщение могло быть доставлено. Черновик останется; повторная отправка может создать дубль."
+            : (retryConfirmation != nil ? "Предыдущее сообщение могло быть доставлено. Проверьте историю: при повторе возможен дубль.\n\n" : "") +
+              (planning ? when.formatted() + " · " : "") + String(text.prefix(160))
     }
 
     private func cancelRemoteSearch() {

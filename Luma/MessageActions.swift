@@ -237,6 +237,35 @@ struct ConversationBubble: View {
     }
 
     var body: some View {
+        remoteActionAlerts
+            .alert("Закладки",isPresented:Binding(get:{ bookmarkNotice != nil },set:{ if !$0 { bookmarkNotice=nil } })) {
+                Button("Закрыть") { bookmarkNotice=nil }
+            } message:{ Text(bookmarkNotice ?? "") }
+            .alert("Не удалось применить изменение",isPresented:$failure) { Button("Закрыть") {} }
+            .sheet(isPresented:Binding(get:{ reminding != nil },set:{ if !$0 { reminding = nil } })) {
+                if let captured = reminding {
+                    NewMessageReminderSheet(reminders:session.messageReminders,owner:captured.room.account,
+                        chat:captured.room.chat,message:captured.id,allowed:{ permitsReminder(captured) })
+                }
+            }
+    }
+
+    private var bubbleVisual: some View {
+        Group {
+            if oled {
+                Group {
+                    if standaloneDemo { standaloneMedia }
+                    else { outlineBubble }
+                }.frame(maxWidth:maxBubbleWidth,alignment:own ? .trailing : .leading)
+            } else { standardBubble }
+        }
+        .modifier(EditorTap(scope:room.map { NativeChatListConnectionScope(owner:$0.account,generation:$0.generation) },
+                            enabled:own && item.editable && link == nil && overrideText == nil && !ScreenshotFixture.active,
+                            open:openTappedEditor))
+        .contextMenu { if let target, allows(target) { actions(target) } }
+    }
+
+    private var bubbleRow: some View {
         HStack(spacing:4) {
             if own { Spacer(minLength:oled ? 26 : 38) }
             // Own a concrete layout container for the real bubble. A Group
@@ -245,18 +274,7 @@ struct ConversationBubble: View {
             // Keep the actual visual view, gesture/menu and child semantics
             // inside a stable, single accessibility container in all themes.
             VStack(alignment:own ? .trailing : .leading,spacing:0) {
-                Group {
-                    if oled {
-                        Group {
-                            if standaloneDemo { standaloneMedia }
-                            else { outlineBubble }
-                        }.frame(maxWidth:maxBubbleWidth,alignment:own ? .trailing : .leading)
-                    } else { standardBubble }
-                }
-                .modifier(EditorTap(scope:room.map { NativeChatListConnectionScope(owner:$0.account,generation:$0.generation) },
-                                    enabled:own && item.editable && link == nil && overrideText == nil && !ScreenshotFixture.active,
-                                    open:openTappedEditor))
-                .contextMenu { if let target, allows(target) { actions(target) } }
+                bubbleVisual
             }
             // Identify actual bubble bounds, never the spacer row. Keep
             // the receipt, text and each real media control accessible.
@@ -265,54 +283,55 @@ struct ConversationBubble: View {
             if !own { Spacer(minLength:oled ? 26 : 38) }
         }
         .padding(.top,oled && !joinsPrevious ? 2 : 0)
-        .onAppear {
-            active = true
-            guard let target, allows(target) else { return }
-            overrideText = try? SessionKey.get(target.storage)
-        }
-        .sheet(item:$forwardPicker) { picker in
-            if session.forwardCurrent(picker) {
-                NativeForwardSheet(source:picker.source,recipients:picker.recipients,sendMany:{ choices in
-                    await session.sendForward(picker,destinations:choices.map(\.id),confirmed:true) {
-                        forwardPicker?.id == picker.id && active && overrideText == nil &&
-                            UIApplication.shared.applicationState == .active
-                    }
-                }).proMaxPresentation()
-            }
-        }
-        .onChange(of:forwardPhase) { _,phase in if phase != .active { forwardPicker = nil } }
-        .onChange(of:session.currentForwardScope) { _,_ in forwardPicker = nil }
-        .onChange(of:forwardPicker.map { session.forwardCurrent($0) }) { _,valid in
-            if valid == false { forwardPicker = nil }
-        }
-        .onDisappear { forwardPicker = nil; active = false; deleting = false; deleteTarget = nil; pending?.cancel() }
-        .alert("Удалить сообщение у всех?",isPresented:$deleting,presenting:deleteTarget) { captured in
-            Button("Удалить у всех",role:.destructive) { confirmDeletion(captured) }
-            Button("Отмена",role:.cancel) { deleteTarget = nil }
-        } message: { _ in Text("Отменить удаление в MAX нельзя.") }
-        .alert("MAX не подтвердил удаление",isPresented:$unconfirmedDeletion) {
-            Button("Закрыть") {}
-        } message: { Text("Проверьте историю чата. Повторный запрос не отправлен.") }
-        .alert(local ? "Изменить только на iPhone" : "Изменить в MAX",isPresented:$editing,presenting:editTarget) { captured in
-            TextField("Текст",text:$draft)
-            Button("Сохранить") {
-                let text = draft
-                if local { saveLocal(text,for:captured) }
-                else { perform(captured) { try await session.edit(captured,text:text) } }
-            }.disabled(draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-            Button("Отмена",role:.cancel) {}
-        }
-        .alert("Закладки",isPresented:Binding(get:{ bookmarkNotice != nil },set:{ if !$0 { bookmarkNotice=nil } })) {
-            Button("Закрыть") { bookmarkNotice=nil }
-        } message:{ Text(bookmarkNotice ?? "") }
-        .alert("Не удалось применить изменение",isPresented:$failure) { Button("Закрыть") {} }
-        .sheet(isPresented:Binding(get:{ reminding != nil },set:{ if !$0 { reminding = nil } })) {
-            if let captured = reminding {
-                NewMessageReminderSheet(reminders:session.messageReminders,owner:captured.room.account,
-                    chat:captured.room.chat,message:captured.id,allowed:{ permitsReminder(captured) })
-            }
+    }
+
+    @ViewBuilder private func forwardSheet(_ picker:MaxSession.ForwardPicker) -> some View {
+        if session.forwardCurrent(picker) {
+            NativeForwardSheet(source:picker.source,recipients:picker.recipients,sendMany:{ choices in
+                await session.sendForward(picker,destinations:choices.map(\.id),confirmed:true) {
+                    forwardPicker?.id == picker.id && active && overrideText == nil &&
+                        UIApplication.shared.applicationState == .active
+                }
+            }).proMaxPresentation()
         }
     }
+
+    private var forwardableBubble: some View {
+        bubbleRow
+            .onAppear {
+                active = true
+                guard let target, allows(target) else { return }
+                overrideText = try? SessionKey.get(target.storage)
+            }
+            .sheet(item:$forwardPicker) { picker in forwardSheet(picker) }
+            .onChange(of:forwardPhase) { _,phase in if phase != .active { forwardPicker = nil } }
+            .onChange(of:session.currentForwardScope) { _,_ in forwardPicker = nil }
+            .onChange(of:forwardPicker.map { session.forwardCurrent($0) }) { _,valid in
+                if valid == false { forwardPicker = nil }
+            }
+            .onDisappear { forwardPicker = nil; active = false; deleting = false; deleteTarget = nil; pending?.cancel() }
+    }
+
+    private var remoteActionAlerts: some View {
+        forwardableBubble
+            .alert("Удалить сообщение у всех?",isPresented:$deleting,presenting:deleteTarget) { captured in
+                Button("Удалить у всех",role:.destructive) { confirmDeletion(captured) }
+                Button("Отмена",role:.cancel) { deleteTarget = nil }
+            } message: { _ in Text("Отменить удаление в MAX нельзя.") }
+            .alert("MAX не подтвердил удаление",isPresented:$unconfirmedDeletion) {
+                Button("Закрыть") {}
+            } message: { Text("Проверьте историю чата. Повторный запрос не отправлен.") }
+            .alert(local ? "Изменить только на iPhone" : "Изменить в MAX",isPresented:$editing,presenting:editTarget) { captured in
+                TextField("Текст",text:$draft)
+                Button("Сохранить") {
+                    let text = draft
+                    if local { saveLocal(text,for:captured) }
+                    else { perform(captured) { try await session.edit(captured,text:text) } }
+                }.disabled(draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                Button("Отмена",role:.cancel) {}
+            }
+    }
+
 
     @ViewBuilder private var demoMedia: some View {
         #if DEBUG && targetEnvironment(simulator)
