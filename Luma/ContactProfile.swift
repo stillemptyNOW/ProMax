@@ -245,12 +245,80 @@ enum ContactHeroMotion {
     }
 }
 
+// A profile owns at most one public full-content navigation recognizer.
+// Preserve its prior setting and transfer ownership if SwiftUI overlaps two
+// profile mounts. Never touch the independent leading-edge back recognizer.
+@MainActor
+final class ContactProfileContentPopLease: ObservableObject {
+    @MainActor private final class Entry {
+        weak var recognizer: UIGestureRecognizer?
+        var owner: UUID
+        let originallyEnabled: Bool
+        init(_ recognizer:UIGestureRecognizer,owner:UUID) {
+            self.recognizer=recognizer; self.owner=owner
+            self.originallyEnabled=recognizer.isEnabled
+        }
+    }
+    private static var entries: [ObjectIdentifier:Entry] = [:]
+    private let owner = UUID()
+    private weak var recognizer: UIGestureRecognizer?
+    private(set) var profileActive = false
+
+    func appear() { profileActive=true }
+    func disappear() { profileActive=false; release() }
+
+    var isHeld: Bool {
+        guard let recognizer else { return false }
+        let entry=Self.entries[ObjectIdentifier(recognizer)]
+        return entry?.recognizer === recognizer && entry?.owner == owner && !recognizer.isEnabled
+    }
+
+    func acquire(_ target:UIGestureRecognizer) {
+        if recognizer !== target { release() }
+        Self.entries=Self.entries.filter { $0.value.recognizer != nil }
+        let key=ObjectIdentifier(target)
+        if let entry=Self.entries[key],entry.recognizer === target {
+            entry.owner=owner
+        } else {
+            Self.entries[key]=Entry(target,owner:owner)
+        }
+        recognizer=target
+        if target.isEnabled { target.isEnabled=false }
+    }
+
+    func release() {
+        defer { recognizer=nil }
+        guard let recognizer else { return }
+        let key=ObjectIdentifier(recognizer)
+        guard let entry=Self.entries[key],entry.recognizer === recognizer,entry.owner == owner else { return }
+        Self.entries.removeValue(forKey:key)
+        // Do not undo a change already made by the system or another owner.
+        if !recognizer.isEnabled && entry.originallyEnabled { recognizer.isEnabled=true }
+        profileNavigationTrace("profile lease release original=\(entry.originallyEnabled) current=\(recognizer.isEnabled)")
+    }
+}
+
+// Bounded, synthetic-fixture-only diagnostics; never record identity,
+// coordinates, view names, contacts or live-user data.
+private func profileNavigationTrace(_ message:String) {
+    #if DEBUG && targetEnvironment(simulator)
+    guard ScreenshotFixture.active,
+          let cache=FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask).first else { return }
+    let file=cache.appendingPathComponent("ProMax-ProfileNavigationTrace.txt")
+    var bytes=(try? Data(contentsOf:file)) ?? Data()
+    bytes.append(Data((message+"\n").utf8))
+    try? Data(bytes.suffix(16000)).write(to:file,options:.atomic)
+    #endif
+}
+
 // UIKit recognizes a native scroll pan and this observer concurrently. SwiftUI's
 // exclusive drag/tap composition on ScrollView can lose vertical pans to the
 // native scroll recognizer. Observe the actual scroll surface instead; this
 // marker never intercepts touches or replaces the system scroll delegate.
 private struct ContactProfileTouchObserver: UIViewRepresentable {
     let identity: String
+    let visible: Bool
+    let navigationLease: ContactProfileContentPopLease
     let admit: (CGPoint) -> ContactHeroMotion.DragAdmission
     let panChanged: (ContactHeroMotion.PanProgress) -> Void
     let panEnded: (ContactHeroMotion.PanProgress, CGSize) -> Void
@@ -264,13 +332,15 @@ private struct ContactProfileTouchObserver: UIViewRepresentable {
         override func layoutSubviews() { super.layoutSubviews(); hierarchyChanged?() }
     }
 
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+    @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var observer: ContactProfileTouchObserver
         weak var scroll: UIScrollView?
         private weak var panTouch: UITouch?
         private var panAdmission: ContactHeroMotion.DragAdmission?
         private var progress: ContactHeroMotion.PanProgress?
         private var panIntent: ContactHeroMotion.NativePanIntent = .ignore
+        private var contentPopLease: ContactProfileContentPopLease { observer.navigationLease }
+        private var lastNavigationTrace = ""
         private lazy var pan: UIPanGestureRecognizer = {
             let r = UIPanGestureRecognizer(target:self,action:#selector(handlePan(_:)))
             r.maximumNumberOfTouches = 1
@@ -294,15 +364,17 @@ private struct ContactProfileTouchObserver: UIViewRepresentable {
             var ancestor = marker.superview
             while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
             let candidate = marker.window == nil ? nil : ancestor as? UIScrollView
-            if scroll === candidate { return }
+            if scroll === candidate { reconcileNavigation(); return }
             detach()
             guard let candidate else { return }
             scroll = candidate
             candidate.addGestureRecognizer(pan)
             candidate.addGestureRecognizer(tap)
+            reconcileNavigation()
         }
 
         func detach() {
+            releaseNavigation()
             if let scroll {
                 scroll.removeGestureRecognizer(pan)
                 scroll.removeGestureRecognizer(tap)
@@ -335,26 +407,67 @@ private struct ContactProfileTouchObserver: UIViewRepresentable {
             guard progress == nil else { return false }
             let admission = observer.admit(point)
             guard admission.lane != .ignored else { return false }
+            profileNavigationTrace("pan admission lane=\(admission.lane)")
             panTouch = touch
             panAdmission = admission
             return true
         }
 
-        // Find the owning navigation controller through the public
-        // responder chain. Never replace or disable its delegate/recognizers.
-        private var contentPop: UIGestureRecognizer? {
-            guard #available(iOS 26.0,*) else { return nil }
-            var responder:UIResponder? = scroll
-            while let current = responder {
-                if let nav = current as? UINavigationController {
-                    return nav.interactiveContentPopGestureRecognizer
-                }
-                if let controller = current as? UIViewController,let nav = controller.navigationController {
-                    return nav.interactiveContentPopGestureRecognizer
-                }
-                responder = current.next
+        // A responder lookup alone was insufficient in actual iOS 26.2
+        // capture. Also search public controller containment, but only
+        // accept a navigation stack whose actual top view owns this scroll.
+        // Never mutate an unrelated/covered navigation controller.
+        private func owningNavigation() -> UINavigationController? {
+            guard let scroll,let window=scroll.window else { return nil }
+            func owns(_ nav:UINavigationController) -> Bool {
+                guard let top=nav.topViewController,nav.visibleViewController === top,
+                      let topView=top.viewIfLoaded,let navView=nav.viewIfLoaded else { return false }
+                return topView.window === window && scroll.isDescendant(of:topView)
+                    && scroll.isDescendant(of:navView)
             }
-            return nil
+            var responder:UIResponder?=scroll
+            while let current=responder {
+                if let nav=current as? UINavigationController,owns(nav) { return nav }
+                if let controller=current as? UIViewController,let nav=controller.navigationController,owns(nav) { return nav }
+                responder=current.next
+            }
+            func find(_ controller:UIViewController) -> UINavigationController? {
+                for child in controller.children {
+                    if let found=find(child) { return found }
+                }
+                if let nav=controller as? UINavigationController,owns(nav) { return nav }
+                if let presented=controller.presentedViewController,let found=find(presented) { return found }
+                return nil
+            }
+            return window.rootViewController.flatMap(find)
+        }
+
+        private func navigationTrace(_ summary:String) {
+            if summary != lastNavigationTrace {
+                lastNavigationTrace=summary
+                profileNavigationTrace(summary)
+            }
+        }
+
+        private func releaseNavigation() {
+            if contentPopLease.isHeld { profileNavigationTrace("profile content lease released") }
+            contentPopLease.release()
+        }
+
+        private func reconcileNavigation() {
+            guard #available(iOS 26.0,*),observer.visible,contentPopLease.profileActive,let nav=owningNavigation(),
+                  let content=nav.interactiveContentPopGestureRecognizer,
+                  let edge=nav.interactivePopGestureRecognizer,content !== edge else {
+                releaseNavigation()
+                navigationTrace(observer.visible ? "profile visible; no distinct owning content recognizer" : "profile hidden")
+                return
+            }
+            // Content-wide back is deliberately off in this screen only;
+            // it conflicts with horizontal artwork gestures. Edge back and
+            // the navigation bar remain native, including canceled edge pops.
+            let edgeEnabled=edge.isEnabled
+            contentPopLease.acquire(content)
+            navigationTrace("profile navigation owner found; content disabled=\(!content.isEnabled); edge unchanged=\(edgeEnabled == edge.isEnabled); edge enabled=\(edge.isEnabled)")
         }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer:UIGestureRecognizer) -> Bool {
@@ -365,19 +478,11 @@ private struct ContactProfileTouchObserver: UIViewRepresentable {
             panIntent = ContactHeroMotion.nativePanIntent(lane:admission.lane,
                 translation:CGSize(width:translation.x,height:translation.y),
                 velocity:CGSize(width:velocity.x,height:velocity.y),
-                protectsContentPop:contentPop != nil)
+                protectsContentPop:contentPopLease.isHeld)
+            profileNavigationTrace("pan shouldBegin lane=\(admission.lane) intent=\(panIntent)")
             // Failure in .possible may not deliver a target-action callback.
             if panIntent == .ignore { clearPan(); return false }
             return true
-        }
-
-        func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,
-                               shouldBeRequiredToFailBy other:UIGestureRecognizer) -> Bool {
-            // Dynamic dependency makes ONLY the full-content nav pan wait
-            // for the local observer. The separate screen-edge back gesture
-            // is not included. Non-avatar horizontal pans promptly fail.
-            guard gestureRecognizer === pan,let contentPop else { return false }
-            return other === contentPop
         }
 
         func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,
@@ -388,6 +493,7 @@ private struct ContactProfileTouchObserver: UIViewRepresentable {
 
         @objc private func handlePan(_ sender:UIPanGestureRecognizer) {
             guard let window = scroll?.window else { clearPan(); return }
+            if sender.state != .changed { profileNavigationTrace("pan state=\(sender.state.rawValue)") }
             // The chosen intent is latched at recognition. A sideways
             // avatar drag can bend later but must never become expansion.
             if panIntent == .consumeAvatar {
@@ -579,6 +685,8 @@ struct MaxContactProfile: View {
     @State private var shortHeroPinned = false
     @State private var coverDrag: CGFloat = 0
     @State private var toggleHit = ContactHeroMotion.CoverHit.none
+    @State private var profileVisible = false
+    @StateObject private var profileNavigationLease = ContactProfileContentPopLease()
     private let profileCoordinateSpace = "promax-contact-profile-scroll"
     private let profileTopID = "promax-contact-profile-top"
 
@@ -637,6 +745,8 @@ struct MaxContactProfile: View {
     private func touchObserver(viewport:GeometryProxy,proxy:ScrollViewProxy) -> ContactProfileTouchObserver {
         ContactProfileTouchObserver(
             identity:"\(session.account):\(id)",
+            visible:profileVisible,
+            navigationLease:profileNavigationLease,
             admit: { admission(at:$0,viewportTop:viewport.frame(in:.global).minY) },
             panChanged: { sample in
                 var transaction = Transaction()
@@ -753,6 +863,8 @@ struct MaxContactProfile: View {
         // directory's tab bar. Keep the system back/interactive-pop control.
         .toolbar(.hidden,for:.tabBar)
         .toolbar(.visible,for:.navigationBar)
+        .onAppear { profileNavigationLease.appear(); profileVisible=true }
+        .onDisappear { profileNavigationLease.disappear(); profileVisible=false }
         .toolbarBackground(appearance == .oled ? .hidden : .automatic,for:.navigationBar)
         .toolbar {
             if #available(iOS 26.0,*), appearance == .oled {

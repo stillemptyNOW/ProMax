@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 @testable import ProMax
 
 final class ContactHeroPanTests: XCTestCase {
@@ -57,6 +58,61 @@ final class ContactHeroPanTests: XCTestCase {
         XCTAssertEqual(intent(.avatar,.zero),.ignore)
         XCTAssertEqual(intent(.avatar,CGSize(width:CGFloat.nan,height:0)),.ignore)
         XCTAssertEqual(intent(.avatar,.zero,CGSize(width:0,height:CGFloat.infinity)),.ignore)
+    }
+
+    @MainActor func testContentPopLeasePreservesEdgeAndRestoresOriginalSetting() {
+        let content=UIPanGestureRecognizer()
+        let edge=UIScreenEdgePanGestureRecognizer()
+        edge.edges = .left
+        let lease=ContactProfileContentPopLease()
+        XCTAssertTrue(content.isEnabled)
+        XCTAssertTrue(edge.isEnabled)
+        lease.acquire(content)
+        XCTAssertTrue(lease.isHeld)
+        XCTAssertFalse(content.isEnabled)
+        XCTAssertTrue(edge.isEnabled)
+        lease.acquire(content)
+        lease.release()
+        XCTAssertTrue(content.isEnabled)
+        XCTAssertTrue(edge.isEnabled)
+        XCTAssertFalse(lease.isHeld)
+        content.isEnabled=false
+        lease.acquire(content); lease.release()
+        XCTAssertFalse(content.isEnabled,"A previously disabled recognizer must remain disabled")
+    }
+
+    @MainActor func testContentPopLeaseTransfersWithoutStaleRestoreOrCrossStackMutation() {
+        let content=UIPanGestureRecognizer(),other=UIPanGestureRecognizer()
+        let first=ContactProfileContentPopLease(),next=ContactProfileContentPopLease()
+        first.acquire(content); next.acquire(content)
+        XCTAssertFalse(first.isHeld)
+        XCTAssertTrue(next.isHeld)
+        first.release()
+        XCTAssertFalse(content.isEnabled,"An older disappearing profile must not re-enable a newer lease")
+        XCTAssertTrue(other.isEnabled)
+        next.acquire(other)
+        XCTAssertTrue(content.isEnabled)
+        XCTAssertFalse(other.isEnabled)
+        next.release()
+        XCTAssertTrue(other.isEnabled)
+        XCTAssertTrue(content.isEnabled)
+    }
+
+    @MainActor func testContentPopLeaseReacquiresAfterVisibilityCancellation() {
+        let content=UIPanGestureRecognizer()
+        let lease=ContactProfileContentPopLease()
+        lease.appear(); lease.acquire(content); lease.disappear()
+        XCTAssertFalse(lease.profileActive)
+        XCTAssertTrue(content.isEnabled)
+        lease.appear(); lease.acquire(content)
+        XCTAssertTrue(lease.profileActive)
+        XCTAssertFalse(content.isEnabled)
+        // If the navigation system already re-enabled it, release must not
+        // change its current setting or resurrect an old ownership record.
+        content.isEnabled=true
+        lease.release()
+        XCTAssertTrue(content.isEnabled)
+        XCTAssertFalse(lease.isHeld)
     }
 
     func testNativeRecognizerSamplesUseTouchDownAdmissionAndFreshProgress() {
