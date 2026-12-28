@@ -37,7 +37,7 @@ private enum SettingsItem: CaseIterable, Hashable {
         case .deviceProfile: "Фото, цвет и заметки только на этом устройстве"
         case .confirmations: "Первое сообщение, звонки"
         case .notifications: "Оповещения, Web Push"
-        case .chats: "Приветственный стикер"
+        case .chats: "Приветствие эмодзи"
         case .appearance: "Тема, OLED Black, иконка, панель вкладок"
         case .archive: "Локальные фотоистории"
         case .studio: "ElevenLabs"
@@ -752,7 +752,7 @@ private struct NativeChatSettings: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Приветственный стикер",isOn:$greeting).proMaxRow()
+                Toggle("Приветствие эмодзи",isOn:$greeting).proMaxRow()
             } footer: { Text("Приветствие добавляется в черновик. Оно не отправляется автоматически.") }
             Section {
                 Toggle("Редактировать двойным касанием",isOn:doubleEdit).proMaxRow()
@@ -815,12 +815,12 @@ private struct NativeNotificationSettings: View {
                 Button {
                     if alerts { alerts = false; denied = false }
                     else {
-                        let viewer = session.account
+                        guard !asking, let connection = session.chatListConnectionScope else { return }
                         asking = true
                         Task {
                             let granted = (try? await UNUserNotificationCenter.current()
                                 .requestAuthorization(options:[.alert,.sound])) == true
-                            if session.account == viewer && session.stage == .ready {
+                            if session.chatListConnectionScope == connection && !Task.isCancelled {
                                 alerts = granted; denied = !granted
                             }
                             asking = false
@@ -832,7 +832,7 @@ private struct NativeNotificationSettings: View {
                         Spacer()
                         Text(alerts ? "Вкл." : "Выкл.").foregroundStyle(.secondary)
                     }
-                }.disabled(asking || ScreenshotFixture.active || session.stage != .ready).proMaxRow()
+                }.disabled(asking || ScreenshotFixture.active || session.chatListConnectionScope == nil).proMaxRow()
                 if asking { ProgressView().proMaxRow() }
                 if denied {
                     Text("Разрешите уведомления в настройках iOS.")

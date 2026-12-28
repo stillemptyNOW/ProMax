@@ -45,6 +45,7 @@ struct NativeMaxHome: View {
     @State private var localThumbnails:[UUID:UIImage] = [:]
     @State private var openedStory:NativeHomeStoryRoute?
     @State private var storyIssue=false
+    @State private var alertRequest:UUID?
     @AppStorage("max.alerts") private var alerts=false
 
     private var validLease:NativeHomeLease? {
@@ -322,15 +323,23 @@ struct NativeMaxHome: View {
         Button("Web Push для закрытого приложения") { present(.push,lease:lease) }
             .disabled(!isCurrent(lease) || !listStore.archiveReady || ScreenshotFixture.active)
         Button(alerts ? "Отключить оповещения":"Оповещения при подключении") {
-            guard isCurrent(lease),!ScreenshotFixture.active else { return }
-            if alerts { alerts=false }
-            else {
-                Task {
-                    let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])) == true
-                    if isCurrent(lease) { alerts=granted }
+            guard isCurrent(lease),!ScreenshotFixture.active,alertRequest == nil else { return }
+            if alerts { alerts=false; return }
+            let ticket=UUID()
+            alertRequest=ticket
+            Task { @MainActor in
+                let granted=try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])
+                guard alertRequest == ticket else { return }
+                alertRequest=nil
+                guard isCurrent(lease),!Task.isCancelled else { return }
+                if granted == true { alerts=true }
+                else if session.issue == nil {
+                    session.issue = granted == false
+                        ? "Уведомления запрещены. Разрешите их в настройках iPhone для ProMax и повторите включение."
+                        : "Не удалось запросить разрешение на уведомления. Повторите попытку."
                 }
             }
-        }.disabled(!isCurrent(lease) || ScreenshotFixture.active)
+        }.disabled(!isCurrent(lease) || ScreenshotFixture.active || alertRequest != nil)
         Button("Удалить сессию с устройства",role:.destructive) {
             guard isCurrent(lease),!session.busy else { return }
             pendingSignOut=lease;signOut=true
@@ -385,6 +394,7 @@ struct NativeMaxHome: View {
     }
 
     private func resetPresentation() {
+        alertRequest=nil
         route=nil;brandSuppressedLease=nil;pendingBookmark=nil;search="";signOut=false;pendingSignOut=nil;presentation=nil;pendingArchivedLookup=nil
         showLocalStories=false;openedStory=nil;localStories=[];localThumbnails=[:];storyIssue=false
     }
