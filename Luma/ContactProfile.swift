@@ -806,6 +806,8 @@ struct MaxContactProfile: View {
     @State private var loading = true
     @State private var failed = false
     @State private var openingChat = false
+    @State private var alertConnection: NativeChatListConnectionScope?
+    @Environment(\.scenePhase) private var alertPhase
     @State private var coverExpanded = false
     @State private var scrollOffset: CGFloat = 0
     @State private var heroHeight: CGFloat = 0
@@ -995,7 +997,7 @@ struct MaxContactProfile: View {
         // directory's tab bar. Keep the system back/interactive-pop control.
         .toolbar(.hidden,for:.tabBar)
         .toolbar(.visible,for:.navigationBar)
-        .onAppear { profileNavigationLease.appear(); profileVisible=true }
+        .onAppear { profileNavigationLease.appear(); profileVisible=true; alertConnection=session.chatListConnectionScope }
         .onDisappear { profileNavigationLease.disappear(); profileVisible=false }
         .toolbarBackground(appearance == .oled ? .hidden : .automatic,for:.navigationBar)
         .toolbar {
@@ -1220,10 +1222,10 @@ struct MaxContactProfile: View {
                 Text("Открытие нового чата из профиля пока недоступно.")
                     .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
-            Text("Звонок и изменение звука пока недоступны")
+            Text("Звонок пока недоступен")
                 .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
             if let knownMuted {
-                Text(knownMuted ? "Уведомления чата отключены" : "Уведомления чата включены")
+                Text(knownMuted ? "В MAX уведомления отключены" : "В MAX уведомления включены")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -1267,12 +1269,23 @@ struct MaxContactProfile: View {
         .accessibilityLabel("Звонок пока недоступен")
     }
 
-    private var muteAction: some View {
-        Button {} label: {
-            ContactProfileActionLabel(title:"Звук",icon:knownMuted == true ? "bell.slash.fill" : "bell.fill",enabled:false)
+    @ViewBuilder private var muteAction: some View {
+        if !ScreenshotFixture.active, let action = session.dialogAlertAction(peer:id),
+           action.connection == alertConnection {
+            Menu {
+                Button(action.silenced ? "Снять локальное ограничение" : "Отключить оповещения чата") {
+                    guard profileVisible, alertPhase == .active, action.connection == alertConnection else { return }
+                    session.toggleDialogAlerts(action)
+                }
+                Text("Только сообщения при подключении ProMax до выхода из аккаунта или перезапуска. Настройки MAX и Web Push не меняются.")
+            } label: {
+                ContactProfileActionLabel(title:action.silenced ? "Без звука" : "Звук",
+                    icon:action.silenced ? "bell.slash.fill" : "bell.fill")
+            }
+            .accessibilityLabel("Локальные оповещения чата")
+            .accessibilityValue(action.silenced ? "Отключены" : "По общим настройкам")
+            .accessibilityIdentifier("profile-local-alerts")
         }
-        .disabled(true)
-        .accessibilityLabel("Изменение уведомлений пока недоступно")
     }
 
     private var moreAction: some View {

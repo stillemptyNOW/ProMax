@@ -190,7 +190,10 @@ enum SessionKey {
         return deviceReminderCenter
     }
     private(set) var account = 0 {
-        didSet { if account > 0 { messageReminders.bind(account) } }
+        didSet {
+            if oldValue != account { silencedDialogs.removeAll() }
+            if account > 0 { messageReminders.bind(account) }
+        }
     }
     private var challenge = ""
     // A single user-initiated retry belongs to this in-memory, current connection.
@@ -265,6 +268,34 @@ enum SessionKey {
         guard !busy,let connection=currentCallConnection,connection.account > 0 else { return nil }
         return NativeChatListConnectionScope(owner:connection.account,generation:connection.generation)
     }
+    // Session-only. Never change the MAX mute bit or suppress calls/reminders.
+    @Published private var silencedDialogs: Set<Int> = []
+    struct DialogAlertAction: Equatable {
+        let connection: NativeChatListConnectionScope
+        let chat: Int
+        let peer: Int
+        let silenced: Bool
+    }
+
+    func dialogAlertAction(peer: Int) -> DialogAlertAction? {
+        guard let connection = chatListConnectionScope, peer > 0, peer != connection.owner else { return nil }
+        let matches = chats.values.filter { $0.peer == peer }
+        guard matches.count == 1, let chat = matches.first, chat.id != 0, chat.kind == .dialog,
+              chat.knownMetadata.isSuperset(of: [.kind, .peer]) else { return nil }
+        return DialogAlertAction(connection:connection,chat:chat.id,peer:peer,
+                                 silenced:silencedDialogs.contains(chat.id))
+    }
+
+    func toggleDialogAlerts(_ action: DialogAlertAction) {
+        guard dialogAlertAction(peer:action.peer) == action else { return }
+        if action.silenced { silencedDialogs.remove(action.chat) }
+        else { silencedDialogs.insert(action.chat) }
+    }
+
+    func allowsLocalMessageAlert(chat: Int) -> Bool {
+        chats[chat]?.muted == false && !silencedDialogs.contains(chat)
+    }
+
     @Published private(set) var chatFolderRevision:UInt64 = 0
 
     func requestNativeFolder(_ opcode:Int,payload:Fields,scope:NativeChatListConnectionScope) async throws -> Fields {
@@ -1572,7 +1603,7 @@ enum SessionKey {
                   remoteDeletions.visible(scope,id:NativeRemoteDeletionWire.messageID(row.id)) else { return }
             if let fire = row.fire, fire > Int(Date().timeIntervalSince1970*1000) { return }
             if chats[id] == nil { chats[id] = RemoteChat(id:id,title:"Чат \(id)",preview:"",time:0,unread:0,muted:false) }
-            alert = row.sender != account && chats[id]?.muted == false && messages[id]?.contains(where: { $0.id == row.id }) != true
+            alert = row.sender != account && allowsLocalMessageAlert(chat:id) && messages[id]?.contains(where: { $0.id == row.id }) != true
             merge([row],id)
         }
         #if DEBUG
