@@ -53,10 +53,10 @@ struct NativeMaxHome: View {
     private var chatNoteStore:NativeChatNoteStore {
         NativeChatNoteStore(read:{ key in
             if ScreenshotFixture.active { return previewChatNotes[key] }
-            return try SessionKey.get(key)
+            return try NativeChatNoteKeychain.read(key)
         },write:{ key,value in
             if ScreenshotFixture.active { previewChatNotes[key]=value; return }
-            try SessionKey.set(value,key)
+            try NativeChatNoteKeychain.write(value,key:key)
         })
     }
 

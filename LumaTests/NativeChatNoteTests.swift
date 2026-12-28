@@ -49,6 +49,12 @@ final class NativeChatNoteTests:XCTestCase {
         XCTAssertEqual(try store.load(reopened,allowed:{ true }).text,"Edited")
         XCTAssertNil(try store.delete(expected:updated,route:reopened,confirmed:true,allowed:{ true }).text)
         XCTAssertNil(try store.load(reopened,allowed:{ true }).text)
+        let tombstone=try XCTUnwrap(fake.values["chat-note.v1.account.901.chat.41"])
+        let object=try XCTUnwrap(JSONSerialization.jsonObject(with:Data(tombstone.utf8)) as? [String:Any])
+        XCTAssertEqual(object["version"] as? Int,2)
+        XCTAssertNil(object["text"])
+        XCTAssertFalse(tombstone.contains("Edited"))
+        XCTAssertFalse(tombstone.contains("My note"))
         XCTAssertEqual(Set(fake.writes),["chat-note.v1.account.901.chat.41"])
     }
 
@@ -99,6 +105,64 @@ final class NativeChatNoteTests:XCTestCase {
         XCTAssertThrowsError(try store.delete(expected:first,route:a,confirmed:true,allowed:{ true }))
         XCTAssertEqual(fake.writes.count,count)
         XCTAssertEqual(try store.load(a,allowed:{ true }).text,"A")
+    }
+
+    @MainActor func testAbsentCreateDeleteABACannotResurrectStaleEditor() async throws {
+        let fake=Fake(),store=fake.store
+        let stale=route(),writer=route()
+        let absent=try store.load(stale,allowed:{ true })
+        let created=try store.save("First private text",expected:store.load(writer,allowed:{ true }),route:writer,allowed:{ true })
+        let removed=try store.delete(expected:created,route:writer,confirmed:true,allowed:{ true })
+        XCTAssertNil(removed.text)
+        let count=fake.writes.count
+        XCTAssertThrowsError(try store.save("Stale resurrection",expected:absent,route:stale,allowed:{ true })) {
+            XCTAssertEqual($0 as? NativeChatNoteError,.stale)
+        }
+        XCTAssertEqual(fake.writes.count,count)
+        XCTAssertNil(try store.load(stale,allowed:{ true }).text)
+
+        // Tombstone-to-tombstone ABA also changes revision, with no text
+        // retained in either marker. A genuinely fresh editor remains usable.
+        let staleTombstone=try store.load(stale,allowed:{ true })
+        let next=try store.save("Second private text",expected:removed,route:writer,allowed:{ true })
+        _=try store.delete(expected:next,route:writer,confirmed:true,allowed:{ true })
+        let secondCount=fake.writes.count
+        XCTAssertThrowsError(try store.save("Stale after second delete",expected:staleTombstone,route:stale,allowed:{ true })) {
+            XCTAssertEqual($0 as? NativeChatNoteError,.stale)
+        }
+        XCTAssertEqual(fake.writes.count,secondCount)
+        let fresh=try store.load(stale,allowed:{ true })
+        XCTAssertEqual(try store.save("Fresh explicit note",expected:fresh,route:stale,allowed:{ true }).text,"Fresh explicit note")
+    }
+
+    @MainActor func testStrictUTF8RejectsMalformedAndOverBoundBytes() async throws {
+        let valid=Data("Привет, note".utf8)
+        XCTAssertEqual(try NativeChatNoteStore.strictRawUTF8(valid),"Привет, note")
+        for bytes in [Data([0xC0,0xAF]),Data([0xFF]),Data([0xED,0xA0,0x80]),
+                      Data("{\"text\":\"".utf8)+Data([0xFF])+Data("\"}".utf8),
+                      Data(repeating:0x61,count:NativeChatNoteStore.maxStoredBytes+1)] {
+            XCTAssertThrowsError(try NativeChatNoteStore.strictRawUTF8(bytes)) {
+                XCTAssertEqual($0 as? NativeChatNoteError,.corrupt)
+            }
+        }
+        // A genuine U+FFFD is allowed as UTF-8 bytes; invalid byte 0xFF
+        // must never be silently converted into that same String.
+        XCTAssertEqual(try NativeChatNoteStore.strictRawUTF8(Data("�".utf8)),"�")
+    }
+
+    @MainActor func testTombstoneWithTextAndLiveRecordWithoutTextAreCorrupt() async throws {
+        let fake=Fake(),store=fake.store,a=route(),key="chat-note.v1.account.901.chat.41"
+        let saved=try store.save("Text",expected:store.load(a,allowed:{true}),route:a,allowed:{true})
+        let marker=try store.delete(expected:saved,route:a,confirmed:true,allowed:{true})
+        XCTAssertNil(marker.text)
+        let raw=try XCTUnwrap(fake.values[key])
+        var object=try XCTUnwrap(JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any])
+        object["text"]="Unexpected content"
+        fake.values[key]=String(decoding:try JSONSerialization.data(withJSONObject:object,options:[.sortedKeys,.withoutEscapingSlashes]),as:UTF8.self)
+        XCTAssertThrowsError(try store.load(a,allowed:{true})) { XCTAssertEqual($0 as? NativeChatNoteError,.corrupt) }
+        object.removeValue(forKey:"text");object["version"]=1
+        fake.values[key]=String(decoding:try JSONSerialization.data(withJSONObject:object,options:[.sortedKeys,.withoutEscapingSlashes]),as:UTF8.self)
+        XCTAssertThrowsError(try store.load(a,allowed:{true})) { XCTAssertEqual($0 as? NativeChatNoteError,.corrupt) }
     }
 
     @MainActor func testEmptyOversizeCorruptAndUnconfirmedNeverSilentlyOverwrite() async throws {

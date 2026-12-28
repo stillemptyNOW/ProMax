@@ -42,9 +42,11 @@ struct NativeChatNoteStore {
     static let maxStoredBytes = 128 * 1024
 
     private let read: (String) throws -> String?
-    private let write: (String, String?) throws -> Void
+    // Deletion replaces the record with a content-free, revisioned marker;
+    // this store never writes nil. Absence and a prior deletion differ.
+    private let write: (String, String) throws -> Void
 
-    init(read:@escaping (String)throws -> String?,write:@escaping (String,String?)throws -> Void) {
+    init(read:@escaping (String)throws -> String?,write:@escaping (String,String)throws -> Void) {
         self.read=read; self.write=write
     }
 
@@ -53,7 +55,19 @@ struct NativeChatNoteStore {
         let owner: Int
         let chat: Int
         let revision: UUID
-        let text: String
+        // Version 1 stores a note. Version 2 is a tombstone; text must be
+        // absent. A fresh revision fences an otherwise invisible nil ABA.
+        let text: String?
+    }
+
+    /// Reject malformed byte sequences rather than accepting a replacement
+    /// character from a lossy decode. Check the original bytes, not a JSON
+    /// string normalized by a generic Keychain getter.
+    static func strictRawUTF8(_ bytes:Data) throws -> String {
+        guard bytes.count <= maxStoredBytes,
+              let value=String(data:bytes,encoding:.utf8),
+              Data(value.utf8) == bytes else { throw NativeChatNoteError.corrupt }
+        return value
     }
 
     static func validText(_ text:String) -> Bool {
@@ -85,7 +99,9 @@ struct NativeChatNoteStore {
         guard let raw else { return .init(route:route,raw:nil,text:nil) }
         guard raw.utf8.count <= Self.maxStoredBytes,
               let record=try? JSONDecoder().decode(Record.self,from:Data(raw.utf8)),
-              record.version == 1,record.owner == owner,record.chat == chat,Self.validText(record.text),
+              record.owner == owner,record.chat == chat,
+              (record.version == 1 && record.text.map({ Self.validText($0) }) == true ||
+               record.version == 2 && record.text == nil),
               (try? encode(record)) == raw else { throw NativeChatNoteError.corrupt }
         try require(route,allowed:allowed)
         return .init(route:route,raw:raw,text:record.text)
@@ -121,12 +137,16 @@ struct NativeChatNoteStore {
                 confirmed:Bool,allowed:()->Bool) throws -> NativeChatNoteSnapshot {
         guard confirmed,expected.text != nil else { throw NativeChatNoteError.invalid }
         try checkCurrent(expected,route:route,allowed:allowed)
+        // Preserve only scope/revision, never the note's old text. A stale
+        // empty editor cannot mistake create/delete for untouched absence.
+        let tombstone=Record(version:2,owner:route.room.account,chat:route.room.chat,revision:UUID(),text:nil)
+        let raw=try encode(tombstone)
         try require(route,allowed:allowed)
-        try commit(nil,route:route,allowed:allowed)
-        return .init(route:route,raw:nil,text:nil)
+        try commit(raw,route:route,allowed:allowed)
+        return .init(route:route,raw:raw,text:nil)
     }
 
-    private func commit(_ raw:String?,route:NativeChatNoteRoute,allowed:()->Bool) throws {
+    private func commit(_ raw:String,route:NativeChatNoteRoute,allowed:()->Bool) throws {
         let storageKey=key(route)
         // No suspension between admission and the local Keychain mutation.
         do { try write(storageKey,raw) }
