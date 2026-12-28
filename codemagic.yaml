@@ -1,0 +1,651 @@
+# Local review only. Manual-only, exact unsigned B15. No signing or distribution.
+workflows:
+  promax-b15-backup:
+    name: ProMax B15 exact unsigned backup - full gates
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: '26.2'
+      vars:
+        CM_CLONE_UNSHALLOW: 'true'
+    scripts:
+    - name: Exact B15 compile, unit, native visual export and auxiliary gates
+      script: |
+        #!/bin/bash
+        set -euo pipefail
+        # No automatic trigger, signing, secret or publication. Build the immutable
+        # B15 source from a config-only child, never build the wrapper commit.
+        export B15_SOURCE_SHA=6258293233647ac862bebcf24801ff6cf6a9a28b
+        export B15_SOURCE_TREE=cfdc47e6a3809ef436d3df739c9a2c3fe5a99f33
+        export B15_BUILD_ID="${CM_BUILD_ID:?Codemagic build ID absent}"
+        export B15_CONFIG_COMMIT="${CM_COMMIT:?Codemagic config commit absent}"
+        export B15_ATTEMPT=1
+        export DEVELOPER_DIR=/Applications/Xcode-26.2.app/Contents/Developer
+        export PROMAX_PREVIEW_APPEARANCE=oled
+        [[ "$B15_BUILD_ID" =~ ^([0-9a-f]{24}|[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})$ ]]
+        [[ "$B15_CONFIG_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+        [[ "${CM_TRIGGER_SOURCE:-}" == api ]]
+        cd "${CM_BUILD_DIR:?}"
+        test "$(git rev-parse HEAD)" = "$B15_CONFIG_COMMIT"
+        # No stale artifacts, no unbounded paths. Only this fixed directory is exposed.
+        export B15_ART="$CM_BUILD_DIR/codemagic-artifacts"
+        mkdir "$B15_ART"
+        export B15_WORK="$(mktemp -d "${TMPDIR:-/tmp}/promax-b15-XXXXXXXX")"
+        export B15_SOURCE_DIR="$B15_WORK/source"
+        export B15_ENV_FILE="$B15_WORK/step-env"
+        export B15_OUTPUT_FILE="$B15_WORK/step-output"
+        export B15_SUMMARY_FILE="$B15_ART/summary.txt"
+        mkdir "$B15_WORK/stages"
+        touch "$B15_ENV_FILE" "$B15_OUTPUT_FILE" "$B15_SUMMARY_FILE"
+        export GATE_PREPARE=skipped GATE_COMPILE=skipped GATE_UNIT=skipped
+        export GATE_CONTEXT=skipped GATE_VISUAL_CAPTURE=skipped GATE_VISUAL_EXPORT=skipped GATE_AUXILIARY_UI=skipped
+        export OPTIONAL_LOGIN=skipped
+        # Artifact record is emitted even when a native stage fails; never expose
+        # the intermediate unsigned IPA from the isolated source worktree.
+        finalize() {
+          local result=$?
+          trap - EXIT
+          set +e
+          python3 - "$result" <<'PY'
+        import os,sys,json
+        from pathlib import Path
+        gates={k.lower():os.environ["GATE_"+k] for k in ("PREPARE","COMPILE","UNIT","CONTEXT","VISUAL_CAPTURE","VISUAL_EXPORT","AUXILIARY_UI")}
+        all_ok=int(sys.argv[1])==0 and all(v=="success" for v in gates.values())
+        record={"ci_provider":"Codemagic","commit":os.environ["B15_SOURCE_SHA"],"tree":os.environ["B15_SOURCE_TREE"],"config_commit":os.environ["B15_CONFIG_COMMIT"],"build_id":os.environ["B15_BUILD_ID"],"run_attempt":1,"gates":gates,"all_gates_passed":all_ok,"visual_suite":"ProMaxPreviewTests/PreviewCaptureTests","auxiliary_suite":"ProMaxPreviewTests except PreviewCaptureTests","optional_login":os.environ["OPTIONAL_LOGIN"]}
+        (Path(os.environ["B15_ART"])/"gates.json").write_text(json.dumps(record,indent=2)+"\n")
+        print(json.dumps(record,indent=2))
+        PY
+          local record_result=$?
+          if [ "$record_result" -ne 0 ]; then result=1; fi
+          if [ -d "$B15_SOURCE_DIR" ]; then
+            cd "$B15_SOURCE_DIR" || result=1
+            local p="Native-iOS-Preview-$B15_BUILD_ID-$B15_ATTEMPT"
+            if [ -d "$p" ] && [ ! -L "$p" ]; then
+              zip -qry "$B15_ART/native-screenshots-or-diagnostics.zip" "$p" || result=1
+            fi
+            if [ "$GATE_UNIT" = failure ]; then
+              p="UnitTest-$B15_BUILD_ID-$B15_ATTEMPT"
+              if [ -d "$p" ] && [ ! -L "$p" ]; then zip -qry "$B15_ART/unit-failure.zip" "$p" || result=1; fi
+            fi
+            if [ "$GATE_AUXILIARY_UI" = failure ]; then
+              p="AuxiliaryUI-$B15_BUILD_ID-$B15_ATTEMPT"
+              if [ -d "$p" ] && [ ! -L "$p" ]; then
+                python3 - "$p" "$B15_ART/auxiliary-failure.zip" <<'PY'
+        import sys,zipfile
+        from pathlib import Path
+        root=Path(sys.argv[1])
+        with zipfile.ZipFile(sys.argv[2],"w",compression=zipfile.ZIP_DEFLATED) as z:
+            for f in root.iterdir():
+                if not f.is_symlink() and f.is_file() and (f.name=="context" or f.suffix in (".log",".json")) and f.stat().st_size<=50*1024*1024:
+                    z.write(f,f.name)
+        PY
+                if [ $? -ne 0 ]; then result=1; fi
+              fi
+            fi
+            if [ "$OPTIONAL_LOGIN" = success ]; then
+              zip -qry "$B15_ART/login-loading-preview.zip" Login.png Loading.png || true
+            fi
+            for p in version.txt log; do
+              if [ -f "$p" ] && [ ! -L "$p" ]; then cp "$p" "$B15_ART/compile-$p" || result=1; fi
+            done
+            if [ "$result" -eq 0 ] &&
+               [ "$GATE_PREPARE" = success ] && [ "$GATE_COMPILE" = success ] && [ "$GATE_UNIT" = success ] &&
+               [ "$GATE_CONTEXT" = success ] && [ "$GATE_VISUAL_CAPTURE" = success ] &&
+               [ "$GATE_VISUAL_EXPORT" = success ] && [ "$GATE_AUXILIARY_UI" = success ]; then
+              if python3 - <<'PY'
+        import os,plistlib,zipfile,hashlib,json
+        from pathlib import Path
+        ipa=Path("ProMax-ios-unsigned.ipa")
+        out=Path(os.environ["B15_ART"])
+        # The original exporter must have verified the exact current fixture run,
+        # and the final packaging check recomputes its 29 PNG digests.
+        preview=Path("Native-iOS-Preview-"+os.environ["B15_BUILD_ID"]+"-"+os.environ["B15_ATTEMPT"])
+        proof=json.loads((preview/"provenance.json").read_text())
+        expected={"01-Login","02-ChatList","03-Conversation","04-IncomingCall","05-OfflineError","06-Offline","07-Contacts","08-Settings","09-Profile","10-RichChat-Consent","11-RichChat-MissedCall","12-RichChat-Link","13-RichChat-File","14-RichChat-Video","15-RichChat-Sticker","16-RichChat-Voice","17-RichChat-Photo","18-ArchiveMock","19-ContactProfile","20-CallHistory","21-ContactProfileExpanded","22-ContactProfileCollapsed","23-ComposerKeyboard","24-NativeCallIncoming","25-NativeCallOutgoing","26-NativeCallActive","27-BadgeConsentOff","28-BadgeRelationship","29-BadgeRevoked"}
+        assert proof["commit"]==os.environ["B15_SOURCE_SHA"] and proof["source_tree"]==os.environ["B15_SOURCE_TREE"]
+        assert proof["config_commit"]==os.environ["B15_CONFIG_COMMIT"] and proof["codemagic_build_id"]==os.environ["B15_BUILD_ID"]
+        assert proof["ci_provider"]=="Codemagic" and proof["fixture_data"] is True and proof["diagnostic_only"] is False
+        assert proof["visual_status"]=="verified_complete" and proof["export_state"]=="success" and proof["capture_outcome"]=="success"
+        assert proof["compile_outcome"]=="success" and proof["unit_test_outcome"]=="success"
+        assert proof["device"]["runtime"].endswith(".iOS-26-2") and proof["device"]["name"]=="iPhone 17 Pro Max"
+        assert proof["xcode"].splitlines()==["Xcode 26.2","Build version 17C52"]
+        assert set(proof["captured"])==expected and len(proof["captured"])==29 and not proof["missing"]
+        assert set(proof["image_sha256"])==expected
+        for label in expected:
+            png=preview/(label+".png")
+            assert not png.is_symlink() and png.is_file()
+            payload=png.read_bytes()
+            assert payload[:8]==bytes.fromhex("89504e470d0a1a0a")
+            assert hashlib.sha256(payload).hexdigest()==proof["image_sha256"][label]
+        with zipfile.ZipFile(ipa) as z:
+            assert z.testzip() is None
+            names=set(z.namelist()); info=plistlib.loads(z.read("Payload/ProMax.app/Info.plist"))
+            assert info["CFBundleIdentifier"]=="io.github.stillemptynow.promax"
+            assert str(info["CFBundleVersion"])=="15"
+            assert "Payload/ProMax.app/_CodeSignature/CodeResources" not in names
+            assert "Payload/ProMax.app/embedded.mobileprovision" not in names
+        data=ipa.read_bytes(); digest=hashlib.sha256(data).hexdigest()
+        temp=out/"ipa.partial"
+        temp.write_bytes(data); assert hashlib.sha256(temp.read_bytes()).hexdigest()==digest
+        (out/"ProMax-ios-unsigned.ipa.sha256").write_text(digest+"  ProMax-ios-unsigned.ipa\n")
+        temp.rename(out/"ProMax-ios-unsigned.ipa")
+        PY
+              then :
+              else result=1
+              fi
+            else result=1
+            fi
+          else result=1
+          fi
+          if [ "$result" -ne 0 ]; then
+            rm -f "$B15_ART/ProMax-ios-unsigned.ipa" "$B15_ART/ProMax-ios-unsigned.ipa.sha256" "$B15_ART/ipa.partial"
+            python3 - <<'PY'
+        import os,json
+        from pathlib import Path
+        p=Path(os.environ["B15_ART"])/"gates.json"
+        if p.is_file():
+            v=json.loads(p.read_text());v["ipa_delivered"]=False
+            p.write_text(json.dumps(v,indent=2)+"\n")
+        PY
+          else
+            python3 - <<'PY'
+        import os,json
+        from pathlib import Path
+        p=Path(os.environ["B15_ART"])/"gates.json"
+        v=json.loads(p.read_text());v["ipa_delivered"]=True
+        p.write_text(json.dumps(v,indent=2)+"\n")
+        PY
+            if [ $? -ne 0 ]; then
+              rm -f "$B15_ART/ProMax-ios-unsigned.ipa" "$B15_ART/ProMax-ios-unsigned.ipa.sha256"
+              result=1
+            fi
+          fi
+          exit "$result"
+        }
+        trap finalize EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        parents="$(git cat-file -p "$B15_CONFIG_COMMIT" | sed -n 's/^parent //p')"
+        test "$parents" = "$B15_SOURCE_SHA"
+        if ! git cat-file -e "$B15_SOURCE_SHA^{commit}" 2>/dev/null; then
+          git fetch --no-tags --depth=1 origin "$B15_SOURCE_SHA"
+        fi
+        test "$(git diff --name-status "$B15_SOURCE_SHA" "$B15_CONFIG_COMMIT")" = "$(printf 'A\tcodemagic.yaml')"
+        test "$(git rev-parse "$B15_SOURCE_SHA^{tree}")" = "$B15_SOURCE_TREE"
+        git worktree add --detach "$B15_SOURCE_DIR" "$B15_SOURCE_SHA"
+        cd "$B15_SOURCE_DIR"
+        test "$(git rev-parse HEAD)" = "$B15_SOURCE_SHA"
+        test -z "$(git status --porcelain)"
+        echo '6c6ffbc8d7a93fa91cb419a144065b50e5e77c42dd6fc7cb6fc22b73bab27734  .github/workflows/luma.yml' | shasum -a 256 -c -
+        grep -Eq '^    CURRENT_PROJECT_VERSION: 15$' project.yml
+
+        cat > "$B15_WORK/stages/prepare.sh" <<'STAGE_PREPARE'
+        set -euo pipefail
+        test "$(uname -m)" = arm64
+        test -d "$DEVELOPER_DIR"
+        xcodebuild -version | tee version.txt
+        grep -Fx 'Xcode 26.2' version.txt
+        grep -Fx 'Build version 17C52' version.txt
+        test "$(xcrun --sdk iphoneos --show-sdk-version)" = '26.2'
+        test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = '26.2'
+        curl -fsSL --retry 3 https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o generator.zip
+        echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  generator.zip" | shasum -a 256 -c -
+        unzip -q generator.zip
+        file ./xcodegen/bin/xcodegen | grep -q arm64
+        ./xcodegen/bin/xcodegen generate
+        STAGE_PREPARE
+        cat > "$B15_WORK/stages/compile.sh" <<'STAGE_COMPILE'
+        set -euo pipefail
+        xcodebuild -project ProMax.xcodeproj -scheme ProMax -configuration Release -destination generic/platform=iOS -derivedDataPath build CODE_SIGNING_ALLOWED=NO build | tee log | grep -E 'error:|warning:|BUILD '
+        mkdir Payload
+        cp -R build/Build/Products/Release-iphoneos/ProMax.app Payload/
+        zip -qr ProMax-ios-unsigned.ipa Payload
+        unzip -tq ProMax-ios-unsigned.ipa
+        STAGE_COMPILE
+        cat > "$B15_WORK/stages/unit.sh" <<'STAGE_UNIT'
+        set -euo pipefail
+        [[ "$B15_BUILD_ID" =~ ^([0-9a-f]{24}|[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})$ && "$B15_ATTEMPT" == 1 ]]
+        unit_root="UnitTest-${B15_BUILD_ID}-${B15_ATTEMPT}"
+        mkdir "$unit_root"
+        printf '%s\n' "$B15_SOURCE_SHA" "$B15_BUILD_ID" "$B15_ATTEMPT" > "$unit_root/context"
+        id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys,re; devices=json.load(sys.stdin)["devices"]; matches=[d["udid"] for key,v in devices.items() if key.endswith(".iOS-26-2") for d in v if d["name"]=="iPhone 17 Pro Max" and d.get("isAvailable",True)]; assert len(matches)==1 and re.fullmatch(r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}",matches[0]), "Expected exactly one available iPhone 17 Pro Max on iOS 26.2"; print(matches[0])')
+        echo "PHONE=$id" >> "$B15_ENV_FILE"
+        # The two real Apple adapter tests previously started together and
+        # neither completed. Serialize the simulator unit run to avoid
+        # competing test workers; keep every assertion and the exit code.
+        # Preserve the full report (the old grep hid the failing reason).
+        xcodebuild -project ProMax.xcodeproj -scheme ProMax -destination "platform=iOS Simulator,id=$id" -derivedDataPath build -parallel-testing-enabled NO -only-testing:ProMaxTests -resultBundlePath "$unit_root/Tests.xcresult" test 2>&1 | tee "$unit_root/xcodebuild.log"
+        STAGE_UNIT
+        cat > "$B15_WORK/stages/unit-diagnostics.sh" <<'STAGE_UNIT_DIAGNOSTICS'
+        set -euo pipefail
+        unit_root="UnitTest-${B15_BUILD_ID}-${B15_ATTEMPT}"
+        if [ -f "$unit_root/context" ] && [ -d "$unit_root/Tests.xcresult" ]; then
+          xcrun xcresulttool get test-results summary --path "$unit_root/Tests.xcresult" > "$unit_root/summary.json" 2> "$unit_root/summary-error.log" || true
+          xcrun xcresulttool get test-results tests --path "$unit_root/Tests.xcresult" > "$unit_root/tests.json" 2> "$unit_root/tests-error.log" || true
+        fi
+        # #31 recorded actual SIGSEGV without a symbolized stack in the
+        # xcresult. Collect only this synthetic project's fresh crash
+        # reports, not the runner's unrelated logs, accounts or sysdiagnose.
+        if [ -f "$unit_root/context" ]; then
+          mkdir -p "$unit_root/crashes"
+          python3 - "$unit_root" "${PHONE:-}" <<'PY'
+        import os, re, shutil, sys
+        from pathlib import Path
+        root=Path(sys.argv[1])
+        phone=sys.argv[2]
+        timestamp=(root/"context").stat().st_mtime
+        home=Path.home()
+        folders=[home/"Library/Logs/DiagnosticReports"]
+        if re.fullmatch(r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}",phone):
+            folders.extend([home/"Library/Developer/CoreSimulator/Devices"/phone/"data/Library/Logs/CrashReporter",
+                            home/"Library/Logs/CoreSimulator"/phone])
+        count=0
+        for folder in folders:
+            if not folder.is_dir() or folder.is_symlink():
+                continue
+            for directory,subdirs,files in os.walk(folder,followlinks=False):
+                # Bound traversal and capture only exact ProMax process reports.
+                subdirs[:]=[d for d in subdirs if len(Path(directory).relative_to(folder).parts)<3 and not (Path(directory)/d).is_symlink()]
+                for name in sorted(files):
+                    if count>=8: break
+                    if not re.fullmatch(r"ProMax(?:[-_][A-Za-z0-9._-]+)?\.(?:ips|crash)",name): continue
+                    path=Path(directory)/name
+                    try:
+                        if path.is_symlink() or not path.is_file(): continue
+                        stats=path.stat()
+                        if stats.st_mtime<timestamp or not 0<stats.st_size<=10_000_000: continue
+                        shutil.copyfile(path,root/"crashes"/f"{count+1}-{name}")
+                        count+=1
+                    except OSError: continue
+                if count>=8: break
+            if count>=8: break
+        (root/"crash-report-count.txt").write_text(f"Fresh ProMax crash reports: {count}\n")
+        PY
+        fi
+        STAGE_UNIT_DIAGNOSTICS
+        cat > "$B15_WORK/stages/login-preview.sh" <<'STAGE_LOGIN_PREVIEW'
+        set -euo pipefail
+        xcrun simctl boot "$PHONE" || true
+        xcrun simctl bootstatus "$PHONE" -b
+        xcrun simctl ui "$PHONE" appearance dark
+        xcrun simctl install "$PHONE" build/Build/Products/Debug-iphonesimulator/ProMax.app
+        xcrun simctl terminate "$PHONE" io.github.stillemptynow.promax || true
+        xcrun simctl launch "$PHONE" io.github.stillemptynow.promax --promax-preview login --promax-preview-theme oled
+        sleep 12
+        xcrun simctl io "$PHONE" screenshot Login.png
+        xcrun simctl terminate "$PHONE" io.github.stillemptynow.promax
+        xcrun simctl launch "$PHONE" io.github.stillemptynow.promax --promax-preview loading --promax-preview-theme oled
+        sleep 5
+        xcrun simctl io "$PHONE" screenshot Loading.png
+        STAGE_LOGIN_PREVIEW
+        cat > "$B15_WORK/stages/capture-context.sh" <<'STAGE_CAPTURE_CONTEXT'
+        set -euo pipefail
+        # A new directory is required. A pre-existing path must fail this
+        # separate step before any capture or export uses it.
+        [[ "$B15_BUILD_ID" =~ ^([0-9a-f]{24}|[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})$ && "$B15_ATTEMPT" == 1 ]]
+        capture_root="PreviewCapture-${B15_BUILD_ID}-${B15_ATTEMPT}"
+        mkdir "$capture_root"
+        printf '%s\n' "$B15_SOURCE_SHA" "$B15_BUILD_ID" "$B15_ATTEMPT" > "$capture_root/context"
+        echo "preparing" > "$capture_root/attempt"
+        # A failed unit step may not have selected a simulator. Select a
+        # fresh available iOS 26 target for this preview-only route.
+        id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys,re; devices=json.load(sys.stdin)["devices"]; matches=[d["udid"] for key,v in devices.items() if key.endswith(".iOS-26-2") for d in v if d["name"]=="iPhone 17 Pro Max" and d.get("isAvailable",True)]; assert len(matches)==1 and re.fullmatch(r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}",matches[0]), "Expected exactly one available iPhone 17 Pro Max on iOS 26.2"; print(matches[0])')
+        echo "PHONE=$id" >> "$B15_ENV_FILE"
+        STAGE_CAPTURE_CONTEXT
+        cat > "$B15_WORK/stages/capture.sh" <<'STAGE_CAPTURE'
+        set -euo pipefail
+        # Keep the attempt marker on disk because an interrupted capture
+        # may lose its B15_OUTPUT_FILE even after test attachments exist.
+        capture_root="PreviewCapture-${B15_BUILD_ID}-${B15_ATTEMPT}"
+        echo "PROMAX_PREVIEW_APPEARANCE=oled" >> "$B15_ENV_FILE"
+        echo "attempts=0" >> "$B15_OUTPUT_FILE"
+        echo "ax_retry=false" >> "$B15_OUTPUT_FILE"
+        prepare_simulator() {
+          xcrun simctl boot "$PHONE" || true
+          xcrun simctl bootstatus "$PHONE" -b
+          xcrun simctl ui "$PHONE" appearance dark
+          xcrun simctl status_bar "$PHONE" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
+          # The trace contains only static synthetic-profile diagnostics.
+          # Remove a prior test attempt's copy before this exact run.
+          local container
+          container=$(xcrun simctl get_app_container "$PHONE" io.github.stillemptynow.promax data 2>/dev/null || true)
+          if [[ -n "$container" ]]; then
+            rm -f "$container/Library/Caches/ProMax-ProfileNavigationTrace.txt"
+          fi
+        }
+        capture() {
+          local bundle="$1" log="$2" action="$3"
+          xcodebuild -project ProMax.xcodeproj -scheme ProMax -configuration Debug -destination "platform=iOS Simulator,id=$PHONE" -derivedDataPath build -parallel-testing-enabled NO -only-testing:ProMaxPreviewTests/PreviewCaptureTests -resultBundlePath "$bundle" "$action" 2>&1 | tee "$log"
+        }
+        prepare_simulator
+        echo "first" > "$capture_root/attempt"
+        echo "attempts=1" >> "$B15_OUTPUT_FILE"
+        echo "result_bundle=$capture_root/PreviewResults.xcresult" >> "$B15_OUTPUT_FILE"
+        if capture "$capture_root/PreviewResults.xcresult" "$capture_root/PreviewCapture.log" test; then
+          exit 0
+        else
+          first_status=$?
+        fi
+        # Retry at most once, only for the observed XCUI runner
+        # initialization failure, before any UI test case has started.
+        # An actual failing UI test or compilation error is not retried.
+        if [ "$first_status" -eq 65 ] &&
+           grep -Fq 'XCTDaemonErrorDomain Code=18 "Timed out waiting for AX loaded notification"' "$capture_root/PreviewCapture.log" &&
+           ! grep -Eq 'Test Case .+ (started|passed|failed)|Assertion Failure:' "$capture_root/PreviewCapture.log"; then
+          echo "::warning::XCUI Accessibility initialization timed out; restarting the CI simulator for one retry."
+          echo "ax_retry=true" >> "$B15_OUTPUT_FILE"
+          # Once retry is chosen, never fall back to the first AX-failed
+          # bundle, even if reboot/retry itself is interrupted.
+          echo "retry-pending" > "$capture_root/attempt"
+          xcrun simctl shutdown "$PHONE" || true
+          prepare_simulator
+          echo "retry" > "$capture_root/attempt"
+          echo "attempts=2" >> "$B15_OUTPUT_FILE"
+          echo "result_bundle=$capture_root/PreviewRetryResults.xcresult" >> "$B15_OUTPUT_FILE"
+          if capture "$capture_root/PreviewRetryResults.xcresult" "$capture_root/PreviewRetry.log" test-without-building; then
+            exit 0
+          else
+            retry_status=$?
+            exit "$retry_status"
+          fi
+        fi
+        exit "$first_status"
+        STAGE_CAPTURE
+        cat > "$B15_WORK/stages/export.sh" <<'STAGE_EXPORT'
+        set -euo pipefail
+        # Keep a small diagnostic record even if the simulator produced zero
+        # attachments. Never treat a successful IPA build as a visual pass.
+        [[ "$B15_BUILD_ID" =~ ^([0-9a-f]{24}|[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})$ && "$B15_ATTEMPT" == 1 ]]
+        export PREVIEW_CAPTURE_ROOT="PreviewCapture-${B15_BUILD_ID}-${B15_ATTEMPT}"
+        export PREVIEW_OUTPUT_DIR="Native-iOS-Preview-${B15_BUILD_ID}-${B15_ATTEMPT}"
+        export PREVIEW_EXPORT_DIR="$PREVIEW_CAPTURE_ROOT/export"
+        mkdir "$PREVIEW_OUTPUT_DIR"
+        export PREVIEW_EXPORT_STATE=missing-result-bundle
+        export PREVIEW_SELECTION=unverified-run-context
+        export PREVIEW_RESULT_BUNDLE=""
+        export PREVIEW_CAPTURE_ATTEMPTS=0
+        export PREVIEW_AX_RETRY=false
+        context="$PREVIEW_CAPTURE_ROOT/context"
+        attempt="$PREVIEW_CAPTURE_ROOT/attempt"
+        if [ -d "$PREVIEW_CAPTURE_ROOT" ] && [ ! -L "$PREVIEW_CAPTURE_ROOT" ] &&
+           [ -f "$context" ] && [ ! -L "$context" ] &&
+           [ -f "$attempt" ] && [ ! -L "$attempt" ] &&
+           [ "$(cat "$context")" = "$(printf '%s\n' "$B15_SOURCE_SHA" "$B15_BUILD_ID" "$B15_ATTEMPT")" ]; then
+          export PREVIEW_SELECTION=verified-run-marker
+          case "$(cat "$attempt")" in
+            first)
+              export PREVIEW_CAPTURE_ATTEMPTS=1
+              export PREVIEW_RESULT_BUNDLE="$PREVIEW_CAPTURE_ROOT/PreviewResults.xcresult" ;;
+            retry-pending|retry)
+              export PREVIEW_CAPTURE_ATTEMPTS=1
+              export PREVIEW_AX_RETRY=true
+              if [ "$(cat "$attempt")" = "retry" ]; then
+                export PREVIEW_CAPTURE_ATTEMPTS=2
+                export PREVIEW_RESULT_BUNDLE="$PREVIEW_CAPTURE_ROOT/PreviewRetryResults.xcresult"
+              fi ;;
+          esac
+          if [ -n "$PREVIEW_RESULT_BUNDLE" ] &&
+             [ -d "$PREVIEW_RESULT_BUNDLE" ] && [ ! -L "$PREVIEW_RESULT_BUNDLE" ] &&
+             [ -f "$PREVIEW_RESULT_BUNDLE/Info.plist" ] && [ ! -L "$PREVIEW_RESULT_BUNDLE/Info.plist" ] &&
+             [ "$PREVIEW_RESULT_BUNDLE/Info.plist" -nt "$context" ] &&
+             [ ! -e "$PREVIEW_EXPORT_DIR" ] && [ ! -L "$PREVIEW_EXPORT_DIR" ]; then
+            if xcrun xcresulttool export attachments --path "$PREVIEW_RESULT_BUNDLE" --output-path "$PREVIEW_EXPORT_DIR" 2>&1 | tee "$PREVIEW_CAPTURE_ROOT/PreviewExport.log"; then
+              export PREVIEW_EXPORT_STATE=success
+            else
+              export PREVIEW_EXPORT_STATE=failed
+            fi
+          elif [ -n "$PREVIEW_RESULT_BUNDLE" ]; then
+            export PREVIEW_EXPORT_STATE=missing-or-stale-result-bundle
+          fi
+        fi
+        python3 - <<'PY'
+        import json, os, re, shutil, subprocess, hashlib
+        from pathlib import Path
+        source = Path(os.environ["PREVIEW_EXPORT_DIR"])
+        output = Path(os.environ["PREVIEW_OUTPUT_DIR"])
+        expected = ["01-Login", "02-ChatList", "03-Conversation", "04-IncomingCall",
+                    "05-OfflineError", "06-Offline", "07-Contacts", "08-Settings", "09-Profile",
+                    "10-RichChat-Consent", "11-RichChat-MissedCall", "12-RichChat-Link",
+                    "13-RichChat-File", "14-RichChat-Video", "15-RichChat-Sticker",
+                    "16-RichChat-Voice", "17-RichChat-Photo", "18-ArchiveMock",
+                    "19-ContactProfile", "20-CallHistory", "21-ContactProfileExpanded",
+                    "22-ContactProfileCollapsed", "23-ComposerKeyboard",
+                    "24-NativeCallIncoming", "25-NativeCallOutgoing", "26-NativeCallActive",
+                    "27-BadgeConsentOff", "28-BadgeRelationship", "29-BadgeRevoked"]
+        def entries(value):
+            if isinstance(value, dict):
+                if "exportedFileName" in value and "suggestedHumanReadableName" in value:
+                    yield value
+                for child in value.values():
+                    yield from entries(child)
+            elif isinstance(value, list):
+                for child in value:
+                    yield from entries(child)
+        export_state = os.environ["PREVIEW_EXPORT_STATE"]
+        captured = []
+        diagnostics = []
+        manifest = []
+        # Only attachments exported from the verified current attempt are
+        # eligible, including partial output from a failed capture.
+        if export_state in ("success", "failed"):
+            try:
+                manifest = json.loads((source / "manifest.json").read_text())
+            except (OSError, ValueError):
+                if export_state == "success":
+                    export_state = "invalid-manifest"
+                diagnostics.append("No readable screenshot attachment manifest.")
+        for item in entries(manifest):
+            name = item["suggestedHumanReadableName"]
+            filename = item["exportedFileName"]
+            if not isinstance(name, str) or not isinstance(filename, str):
+                continue
+            file = source / filename
+            if file.parent != source or not file.is_file() or file.is_symlink():
+                continue
+            # Diagnostic attachments never satisfy required Preview-*.
+            diagnostic_stages = ("ComposerKeyboard", "Avatar-Sideways", "Avatar-Upward")
+            screen = next((f"Diagnostic-{stage}-Screen" for stage in diagnostic_stages
+                           if f"Diagnostic-{stage}-Screen" in name), None)
+            if screen:
+                if file.stat().st_size <= 16 * 1024 * 1024 and file.read_bytes()[:8] == bytes.fromhex("89504e470d0a1a0a"):
+                    shutil.copyfile(file, output / (screen + ".png"))
+                continue
+            hierarchy = next((f"Diagnostic-{stage}-AX" for stage in diagnostic_stages
+                              if f"Diagnostic-{stage}-AX" in name), None)
+            if hierarchy:
+                if file.stat().st_size <= 64 * 1024:
+                    try:
+                        detail = file.read_text(encoding="utf-8")
+                    except (OSError, UnicodeError):
+                        pass
+                    else:
+                        (output / (hierarchy + ".txt")).write_text(detail[:16000])
+                continue
+            if file.read_bytes()[:8] != bytes.fromhex("89504e470d0a1a0a"):
+                continue
+            for label in expected:
+                if "Preview-" + label in name and label not in captured:
+                    shutil.copyfile(file, output / (label + ".png"))
+                    captured.append(label)
+        # Only include a bounded, relevant tail of the synthetic test output.
+        for log in ("PreviewCapture.log", "PreviewRetry.log", "PreviewExport.log"):
+            path = Path(os.environ["PREVIEW_CAPTURE_ROOT"]) / log
+            if os.environ["PREVIEW_SELECTION"] == "verified-run-marker" and path.is_file() and not path.is_symlink():
+                diagnostics.append(f"--- {log} ---")
+                with path.open(errors="replace") as stream:
+                    relevant = [line.rstrip()[:500] for line in stream if
+                                re.search(r"XCTDaemonErrorDomain|Timed out waiting for AX|\berror:|Assertion Failure|Test Case .+ failed|\*\* TEST (FAILED|SUCCEEDED) \*\*|no matching attachments", line, re.I)]
+                diagnostics.extend(relevant[-25:])
+        phone = os.environ["PHONE"]
+        device = {"udid": phone}
+        try:
+            devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+            device = next(({"runtime": runtime, "name": d["name"], "udid": phone}
+                           for runtime, group in devices["devices"].items()
+                           for d in group if d["udid"] == phone), device)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            diagnostics.append("Simulator metadata unavailable.")
+        try:
+            xcode = subprocess.check_output(["xcodebuild", "-version"], text=True).strip()
+        except (OSError, subprocess.SubprocessError):
+            xcode = "unverified"
+            diagnostics.append("Xcode metadata unavailable.")
+        compile_outcome = os.environ["PREVIEW_COMPILE_OUTCOME"]
+        unit_outcome = os.environ["PREVIEW_UNIT_OUTCOME"]
+        diagnostic_only = unit_outcome == "failure"
+        if compile_outcome != "success" or unit_outcome not in ("success", "failure"):
+            raise SystemExit("Unverified build/test outcomes; no screenshot artifact.")
+        if diagnostic_only:
+            raise SystemExit("Codemagic backup never captures after a red unit gate.")
+        capture_outcome = os.environ.get("PREVIEW_CAPTURE_OUTCOME", "unknown")
+        # Preserve bounded UIKit lease/admission/restore evidence for this
+        # exact synthetic capture. It never counts as a screenshot.
+        if capture_outcome in ("success", "failure") and os.environ["PREVIEW_SELECTION"] == "verified-run-marker":
+            try:
+                container = Path(subprocess.check_output(
+                    ["xcrun", "simctl", "get_app_container", phone, "io.github.stillemptynow.promax", "data"],
+                    text=True, timeout=15).strip())
+                trace = container / "Library/Caches/ProMax-ProfileNavigationTrace.txt"
+                if trace.is_file() and not trace.is_symlink() and trace.stat().st_size <= 16000:
+                    (output / "Diagnostic-ProfileNavigation-Trace.txt").write_text(trace.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, subprocess.SubprocessError):
+                diagnostics.append("Synthetic profile navigation trace unavailable.")
+        complete = (capture_outcome == "success" and export_state == "success" and
+                    set(captured) == set(expected) and "runtime" in device and xcode != "unverified")
+        visual_status = "verified_complete" if complete else ("incomplete" if captured else "no_screenshots")
+        provenance = {"commit": os.environ["B15_SOURCE_SHA"], "run_id": os.environ["B15_BUILD_ID"],
+                      "run_attempt": os.environ["B15_ATTEMPT"], "ci_provider": "Codemagic",
+                      "codemagic_build_id": os.environ["B15_BUILD_ID"],
+                      "config_commit": os.environ["B15_CONFIG_COMMIT"],
+                      "source_tree": os.environ["B15_SOURCE_TREE"],
+                      "result_selection": os.environ["PREVIEW_SELECTION"],
+                      "fixture_data": True, "device": device,
+                      "capture_suite": "ProMaxPreviewTests/PreviewCaptureTests",
+                      "auxiliary_ui_gate": "independent_after_capture; see Native-iOS-Gate-Results",
+                      "compile_outcome": compile_outcome,
+                      "unit_test_outcome": unit_outcome,
+                      "diagnostic_only": diagnostic_only,
+                      "unit_gate_passed": not diagnostic_only,
+                      "visual_mockups": ["10-RichChat-Consent", "11-RichChat-MissedCall",
+                                         "13-RichChat-File", "14-RichChat-Video", "15-RichChat-Sticker",
+                                         "16-RichChat-Voice", "17-RichChat-Photo", "18-ArchiveMock",
+                                         "19-ContactProfile", "21-ContactProfileExpanded", "22-ContactProfileCollapsed",
+                                         "24-NativeCallIncoming", "25-NativeCallOutgoing", "26-NativeCallActive",
+                                         "27-BadgeConsentOff", "28-BadgeRelationship", "29-BadgeRevoked"],
+                      "appearance_requested": os.environ.get("PROMAX_PREVIEW_APPEARANCE", "oled"),
+                      "appearance": "oled" if "08-Settings" in captured else "unverified",
+                      "appearance_verified": "08-Settings" in captured,
+                      "xcode": xcode,
+                      "capture_outcome": capture_outcome,
+                      "capture_attempts": int(os.environ.get("PREVIEW_CAPTURE_ATTEMPTS") or 0),
+                      "ax_retry": os.environ.get("PREVIEW_AX_RETRY") == "true",
+                      "result_bundle": os.environ.get("PREVIEW_RESULT_BUNDLE") or None,
+                      "export_state": export_state, "visual_status": visual_status,
+                      "captured": sorted(captured), "missing": [x for x in expected if x not in captured]}
+        provenance["image_sha256"] = {label: hashlib.sha256((output / (label + ".png")).read_bytes()).hexdigest() for label in captured}
+        (output / "provenance.json").write_text(json.dumps(provenance, indent=2))
+        (output / "diagnostics.txt").write_text("\n".join(diagnostics)[:16000] + "\n")
+        print(json.dumps(provenance, indent=2))
+        with open(os.environ["B15_OUTPUT_FILE"], "a") as ready:
+            ready.write("artifact_ready=true\n")
+        with open(os.environ["B15_SUMMARY_FILE"], "a") as summary:
+            summary.write(f"### Native iOS interface screenshots\n\n"
+                          f"Release compile: {compile_outcome}; unit test gate: **{unit_outcome}**. " +
+                          ("Diagnostic only (no release IPA uploaded). " if diagnostic_only else "") +
+                          f"Visual status: **{visual_status}** ({len(captured)}/{len(expected)} PNGs). "
+                          f"Capture: {capture_outcome}; export: {export_state}.\n")
+        if not complete:
+            raise SystemExit("iOS screenshot capture is incomplete/unverified; the unit/release gate is independent.")
+        PY
+        STAGE_EXPORT
+        cat > "$B15_WORK/stages/aux.sh" <<'STAGE_AUX'
+        set -euo pipefail
+        [[ "$B15_BUILD_ID" =~ ^([0-9a-f]{24}|[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})$ && "$B15_ATTEMPT" == 1 ]]
+        aux_root="AuxiliaryUI-${B15_BUILD_ID}-${B15_ATTEMPT}"
+        mkdir "$aux_root"
+        printf '%s\n' "$B15_SOURCE_SHA" "$B15_BUILD_ID" "$B15_ATTEMPT" > "$aux_root/context"
+        xcrun simctl boot "$PHONE" || true
+        xcrun simctl bootstatus "$PHONE" -b
+        xcrun simctl ui "$PHONE" appearance dark
+        # The target includes all current and future UI test classes; only
+        # the exact screenshot class already executed above is excluded.
+        xcodebuild -project ProMax.xcodeproj -scheme ProMax -configuration Debug -destination "platform=iOS Simulator,id=$PHONE" -derivedDataPath build -parallel-testing-enabled NO -only-testing:ProMaxPreviewTests -skip-testing:ProMaxPreviewTests/PreviewCaptureTests -resultBundlePath "$aux_root/AuxiliaryUI.xcresult" test 2>&1 | tee "$aux_root/xcodebuild.log"
+        STAGE_AUX
+        cat > "$B15_WORK/stages/aux-diagnostics.sh" <<'STAGE_AUX_DIAGNOSTICS'
+        set -euo pipefail
+        aux_root="AuxiliaryUI-${B15_BUILD_ID}-${B15_ATTEMPT}"
+        if [ -f "$aux_root/context" ] && [ -d "$aux_root/AuxiliaryUI.xcresult" ]; then
+          xcrun xcresulttool get test-results summary --path "$aux_root/AuxiliaryUI.xcresult" > "$aux_root/summary.json" 2> "$aux_root/summary-error.log" || true
+          xcrun xcresulttool get test-results tests --path "$aux_root/AuxiliaryUI.xcresult" > "$aux_root/tests.json" 2> "$aux_root/tests-error.log" || true
+        fi
+        STAGE_AUX_DIAGNOSTICS
+
+        cat > "$B15_WORK/run-bounded.py" <<'PY'
+        import os, signal, subprocess, sys
+        p=subprocess.Popen(["/bin/bash",sys.argv[2]],start_new_session=True)
+        try:
+            rc=p.wait(timeout=int(sys.argv[1]))
+        except subprocess.TimeoutExpired:
+            print("Stage timed out; terminating its process group.",flush=True)
+            try: os.killpg(p.pid,signal.SIGTERM)
+            except ProcessLookupError: pass
+            try: p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                try: os.killpg(p.pid,signal.SIGKILL)
+                except ProcessLookupError: pass
+                p.wait()
+            rc=124
+        raise SystemExit(rc if rc>=0 else 128-rc)
+        PY
+        run_stage() {
+          if python3 "$B15_WORK/run-bounded.py" "$2" "$B15_WORK/stages/$1.sh" 2>&1 | tee "$B15_ART/stage-$1.log"; then
+            STAGE_RESULT=success
+          else
+            STAGE_RESULT=failure
+          fi
+        }
+        load_phone() {
+          local value
+          value="$(sed -n 's/^PHONE=//p' "$B15_ENV_FILE" | tail -1)"
+          [[ "$value" =~ ^[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}$ ]] || return 1
+          export PHONE="$value"
+        }
+        run_stage prepare 420; export GATE_PREPARE="$STAGE_RESULT"
+        if [ "$GATE_PREPARE" = success ]; then
+          run_stage compile 1200; export GATE_COMPILE="$STAGE_RESULT"
+        fi
+        if [ "$GATE_COMPILE" = success ]; then
+          run_stage unit 1320; export GATE_UNIT="$STAGE_RESULT"
+          if [ "$GATE_UNIT" = failure ]; then
+            load_phone || true
+            run_stage unit-diagnostics 90
+          fi
+        fi
+        if [ "$GATE_UNIT" = success ]; then
+          if load_phone; then
+            run_stage login-preview 120; export OPTIONAL_LOGIN="$STAGE_RESULT"
+          fi
+          run_stage capture-context 120; export GATE_CONTEXT="$STAGE_RESULT"
+          if [ "$GATE_CONTEXT" = success ] && ! load_phone; then export GATE_CONTEXT=failure; fi
+        fi
+        if [ "$GATE_CONTEXT" = success ]; then
+          run_stage capture 2100; export GATE_VISUAL_CAPTURE="$STAGE_RESULT"
+          export PREVIEW_COMPILE_OUTCOME="$GATE_COMPILE" PREVIEW_UNIT_OUTCOME="$GATE_UNIT" PREVIEW_CAPTURE_OUTCOME="$GATE_VISUAL_CAPTURE"
+          run_stage export 480; export GATE_VISUAL_EXPORT="$STAGE_RESULT"
+          run_stage aux 1080; export GATE_AUXILIARY_UI="$STAGE_RESULT"
+          if [ "$GATE_AUXILIARY_UI" = failure ]; then run_stage aux-diagnostics 60; fi
+        fi
+        if [ "$GATE_PREPARE" = success ] && [ "$GATE_COMPILE" = success ] && [ "$GATE_UNIT" = success ] &&
+           [ "$GATE_CONTEXT" = success ] && [ "$GATE_VISUAL_CAPTURE" = success ] &&
+           [ "$GATE_VISUAL_EXPORT" = success ] && [ "$GATE_AUXILIARY_UI" = success ]; then
+          exit 0
+        else
+          exit 1
+        fi
+    artifacts:
+    - codemagic-artifacts/*.json
+    - codemagic-artifacts/*.txt
+    - codemagic-artifacts/*.log
+    - codemagic-artifacts/*.zip
+    - codemagic-artifacts/ProMax-ios-unsigned.ipa
+    - codemagic-artifacts/ProMax-ios-unsigned.ipa.sha256
