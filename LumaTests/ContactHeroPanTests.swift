@@ -115,6 +115,56 @@ final class ContactHeroPanTests: XCTestCase {
         XCTAssertFalse(lease.isHeld)
     }
 
+    #if canImport(UIKit)
+    @MainActor func testNativeMarkerConvertsActualCoverAndInformationFramesIntoTouchWindow() {
+        let window=UIWindow(frame:CGRect(x:0,y:0,width:402,height:874))
+        let surface=UIView(frame:CGRect(x:12,y:116,width:378,height:724))
+        window.addSubview(surface)
+        let cover=UIView(frame:CGRect(x:145,y:9,width:88,height:88))
+        let information=UIView(frame:CGRect(x:0,y:230,width:378,height:400))
+        surface.addSubview(cover); surface.addSubview(information)
+        let geometry=ContactHeroNativeHitGeometry()
+        geometry.bind(cover,region:.cover,radius:44)
+        geometry.bind(information,region:.information,radius:0)
+        let hit=geometry.cover(in:window)
+        XCTAssertEqual(hit.rect,CGRect(x:157,y:125,width:88,height:88))
+        XCTAssertEqual(hit.radius,44)
+        XCTAssertTrue(hit.contains(CGPoint(x:201,y:190.1)))
+        XCTAssertFalse(hit.contains(CGPoint(x:157,y:125)))
+        XCTAssertEqual(geometry.informationTop(in:window),346)
+        let base=CGRect(x:0,y:0,width:402,height:874)
+        XCTAssertFalse(ContactHeroMotion.permitsObserverTouch(CGPoint(x:2,y:190),windowBounds:base))
+        XCTAssertTrue(ContactHeroMotion.permitsObserverTouch(CGPoint(x:201,y:190),windowBounds:base))
+    }
+
+    @MainActor func testNativeMarkerExpiryRejectsForeignWindowHiddenDetachedAndStaleUnbind() {
+        let window=UIWindow(frame:CGRect(x:0,y:0,width:402,height:874))
+        let foreign=UIWindow(frame:CGRect(x:0,y:0,width:402,height:874))
+        let holder=UIView(frame:window.bounds)
+        window.addSubview(holder)
+        let old=UIView(frame:CGRect(x:157,y:125,width:88,height:88))
+        let fresh=UIView(frame:CGRect(x:0,y:120,width:402,height:200))
+        holder.addSubview(old); holder.addSubview(fresh)
+        let geometry=ContactHeroNativeHitGeometry()
+        geometry.bind(old,region:.cover,radius:44)
+        geometry.bind(fresh,region:.cover,radius:0)
+        geometry.unbind(old,region:.cover)
+        XCTAssertEqual(geometry.cover(in:window).rect,fresh.frame)
+        XCTAssertEqual(geometry.cover(in:foreign),.none)
+        holder.isHidden=true
+        XCTAssertEqual(geometry.cover(in:window),.none)
+        holder.isHidden=false
+        XCTAssertEqual(geometry.cover(in:window).rect,fresh.frame)
+        fresh.removeFromSuperview()
+        XCTAssertEqual(geometry.cover(in:window),.none)
+        geometry.unbind(fresh,region:.cover)
+        holder.addSubview(fresh)
+        XCTAssertEqual(geometry.cover(in:window),.none)
+        geometry.bind(fresh,region:.cover,radius:0)
+        XCTAssertEqual(geometry.cover(in:window).rect,fresh.frame)
+    }
+    #endif
+
     func testNativeRecognizerSamplesUseTouchDownAdmissionAndFreshProgress() {
         // The UIKit adapter captures hit admission before the native pan or
         // interactive artwork moves; no SwiftUI GestureState lifecycle is used.

@@ -311,15 +311,94 @@ private func profileNavigationTrace(_ message:String) {
     #endif
 }
 
-// UIKit recognizes a native scroll pan and this observer concurrently. SwiftUI's
-// exclusive drag/tap composition on ScrollView can lose vertical pans to the
-// native scroll recognizer. Observe the actual scroll surface instead; this
-// marker never intercepts touches or replaces the system scroll delegate.
+// Use real UIKit marker geometry in the very same window as the touch.
+// Neither marker intercepts touches nor participates in accessibility.
+@MainActor
+final class ContactHeroNativeHitGeometry: ObservableObject {
+    enum Region { case cover, information }
+    private weak var coverView: UIView?
+    private weak var informationView: UIView?
+    private var coverRadius: CGFloat = 0
+
+    func bind(_ view:UIView,region:Region,radius:CGFloat) {
+        switch region {
+        case .cover: coverView=view; coverRadius=radius
+        case .information: informationView=view
+        }
+    }
+
+    func unbind(_ view:UIView,region:Region) {
+        switch region {
+        case .cover: if coverView === view { coverView=nil }
+        case .information: if informationView === view { informationView=nil }
+        }
+    }
+
+    private func frame(_ view:UIView?,in window:UIWindow) -> CGRect? {
+        guard let view,view.window === window,!view.bounds.isEmpty,!view.bounds.isInfinite,
+              !view.bounds.isNull else { return nil }
+        var ancestor:UIView?=view
+        while let current=ancestor {
+            if current === window { break }
+            guard !current.isHidden else { return nil }
+            ancestor=current.superview
+        }
+        let rect=view.convert(view.bounds,to:window)
+        guard !rect.isEmpty,!rect.isInfinite,!rect.isNull,
+              rect.minX.isFinite,rect.minY.isFinite,rect.width.isFinite,rect.height.isFinite else { return nil }
+        return rect
+    }
+
+    func cover(in window:UIWindow) -> ContactHeroMotion.CoverHit {
+        guard let view=coverView,let rect=frame(view,in:window),
+              coverRadius.isFinite,view.bounds.width>0 else { return .none }
+        let radius=coverRadius*rect.width/view.bounds.width
+        guard radius.isFinite else { return .none }
+        return .init(rect:rect,radius:radius)
+    }
+
+    func informationTop(in window:UIWindow) -> CGFloat? { frame(informationView,in:window)?.minY }
+}
+
+private struct ContactHeroNativeHitMarker: UIViewRepresentable {
+    let geometry: ContactHeroNativeHitGeometry
+    let region: ContactHeroNativeHitGeometry.Region
+    var radius: CGFloat = 0
+
+    final class Marker: UIView {
+        weak var geometry: ContactHeroNativeHitGeometry?
+        var region: ContactHeroNativeHitGeometry.Region = .cover
+    }
+
+    func makeUIView(context:Context) -> Marker {
+        let marker=Marker()
+        marker.isOpaque=false
+        marker.backgroundColor = .clear
+        marker.isUserInteractionEnabled=false
+        marker.accessibilityElementsHidden=true
+        updateUIView(marker,context:context)
+        return marker
+    }
+
+    func updateUIView(_ uiView:Marker,context:Context) {
+        uiView.geometry?.unbind(uiView,region:uiView.region)
+        uiView.geometry=geometry; uiView.region=region
+        geometry.bind(uiView,region:region,radius:radius)
+    }
+
+    static func dismantleUIView(_ uiView:Marker,coordinator:()) {
+        uiView.geometry?.unbind(uiView,region:uiView.region)
+        uiView.geometry=nil
+    }
+}
+
+// Observe the owning visible profile's actual native touch ancestry.
+// Preserve simultaneous native scrolling and leave all other screens alone.
 private struct ContactProfileTouchObserver: UIViewRepresentable {
     let identity: String
     let visible: Bool
     let navigationLease: ContactProfileContentPopLease
-    let admit: (CGPoint) -> ContactHeroMotion.DragAdmission
+    let admit: (CGPoint, UIWindow) -> ContactHeroMotion.DragAdmission
     let panChanged: (ContactHeroMotion.PanProgress) -> Void
     let panEnded: (ContactHeroMotion.PanProgress, CGSize) -> Void
     let panCancelled: () -> Void
@@ -335,6 +414,7 @@ private struct ContactProfileTouchObserver: UIViewRepresentable {
     @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var observer: ContactProfileTouchObserver
         weak var scroll: UIScrollView?
+        private weak var gestureHost: UIView?
         private weak var panTouch: UITouch?
         private var panAdmission: ContactHeroMotion.DragAdmission?
         private var progress: ContactHeroMotion.PanProgress?
@@ -361,52 +441,107 @@ private struct ContactProfileTouchObserver: UIViewRepresentable {
         init(_ observer:ContactProfileTouchObserver) { self.observer = observer }
 
         func attach(from marker:UIView) {
-            var ancestor = marker.superview
-            while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
-            let candidate = marker.window == nil ? nil : ancestor as? UIScrollView
-            if scroll === candidate { reconcileNavigation(); return }
-            detach()
-            guard let candidate else { return }
-            scroll = candidate
-            candidate.addGestureRecognizer(pan)
-            candidate.addGestureRecognizer(tap)
+            var ancestor=marker.superview
+            while let view=ancestor,!(view is UIScrollView) { ancestor=view.superview }
+            let candidate=marker.window == nil ? nil : ancestor as? UIScrollView
+            if scroll !== candidate {
+                detach()
+                scroll=candidate
+                profileNavigationTrace(candidate == nil ? "observer scroll detached" : "observer scroll ancestor found")
+            }
             reconcileNavigation()
+            reconcileGestureHost()
+        }
+
+        private func setGestureHost(_ target:UIView?) {
+            guard gestureHost !== target else { return }
+            if let gestureHost {
+                gestureHost.removeGestureRecognizer(pan)
+                gestureHost.removeGestureRecognizer(tap)
+            }
+            clearPan()
+            gestureHost=target
+            if let target {
+                target.addGestureRecognizer(pan)
+                target.addGestureRecognizer(tap)
+                profileNavigationTrace(target === scroll ? "observer attached to scroll fallback" : "observer attached to owning top view")
+            } else {
+                profileNavigationTrace("observer gesture host detached")
+            }
+        }
+
+        private func reconcileGestureHost() {
+            guard observer.visible,contentPopLease.profileActive,let scroll,scroll.window != nil else {
+                setGestureHost(nil); return
+            }
+            // The native capture confirmed that this top-view owner exists,
+            // but no admitted pan was observed with the scroll-only host.
+            // Observe its real common ancestor instead of the window itself.
+            if let top=owningNavigation()?.topViewController?.viewIfLoaded {
+                setGestureHost(top)
+            } else {
+                setGestureHost(scroll)
+            }
+        }
+
+        private func currentGestureWindow() -> UIWindow? {
+            guard observer.visible,contentPopLease.profileActive,let scroll,let window=scroll.window,
+                  let host=gestureHost,host.window === window else { return nil }
+            if host !== scroll {
+                guard owningNavigation()?.topViewController?.viewIfLoaded === host else { return nil }
+            }
+            return window
         }
 
         func detach() {
             releaseNavigation()
-            if let scroll {
-                scroll.removeGestureRecognizer(pan)
-                scroll.removeGestureRecognizer(tap)
-            }
-            if progress != nil { observer.panCancelled() }
-            progress = nil
-            panAdmission = nil
-            panTouch = nil
-            panIntent = .ignore
-            scroll = nil
+            setGestureHost(nil)
+            clearPan()
+            scroll=nil
         }
 
         func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldReceive touch:UITouch) -> Bool {
-            guard let window = scroll?.window else { return false }
-            let point = touch.location(in:window)
-            guard ContactHeroMotion.permitsObserverTouch(point,windowBounds:window.bounds) else { return false }
-            if gestureRecognizer === tap { return observer.admit(point).lane == .avatar }
+            let kind=gestureRecognizer === pan ? "pan" : (gestureRecognizer === tap ? "tap" : "other")
+            profileNavigationTrace("touch delegate entered kind=\(kind)")
+            guard let window=currentGestureWindow(),let scroll,let host=gestureHost else {
+                profileNavigationTrace("touch rejected: inactive or foreign host"); return false
+            }
+            guard let hitView=touch.view,hitView === host || hitView.isDescendant(of:host) else {
+                profileNavigationTrace("touch rejected: outside host ancestry"); return false
+            }
+            let point=touch.location(in:window)
+            guard ContactHeroMotion.permitsObserverTouch(point,windowBounds:window.bounds) else {
+                profileNavigationTrace("touch rejected: screen edge or nonfinite point"); return false
+            }
+            guard scroll.convert(scroll.bounds,to:window).contains(point) else {
+                profileNavigationTrace("touch rejected: outside profile viewport"); return false
+            }
+            if let bar=owningNavigation()?.navigationBar,!bar.isHidden,bar.window === window,
+               bar.convert(bar.bounds,to:window).contains(point) {
+                profileNavigationTrace("touch rejected: native navigation bar"); return false
+            }
+            if gestureRecognizer === tap {
+                let lane=observer.admit(point,window).lane
+                profileNavigationTrace("tap candidate lane=\(lane)")
+                return lane == .avatar
+            }
             guard gestureRecognizer === pan else { return false }
             // A second finger can arrive while UIPanGestureRecognizer is
             // still .possible. Never replace the first touch-down's admission.
             if let first = panTouch {
                 switch first.phase {
                 case .began,.moved,.stationary:
-                    return first === touch && panAdmission != nil
+                    let admitted=first === touch && panAdmission != nil
+                    if !admitted { profileNavigationTrace("pan rejected: existing touch") }
+                    return admitted
                 default: break
                 }
             }
             // Native touch-down precedes scroll movement and interactive cover
             // layout. Preserve that admission even when the cover frame moves.
-            guard progress == nil else { return false }
-            let admission = observer.admit(point)
-            guard admission.lane != .ignored else { return false }
+            guard progress == nil else { profileNavigationTrace("pan rejected: in-flight progress"); return false }
+            let admission=observer.admit(point,window)
+            guard admission.lane != .ignored else { profileNavigationTrace("pan rejected: hit outside admitted lanes"); return false }
             profileNavigationTrace("pan admission lane=\(admission.lane)")
             panTouch = touch
             panAdmission = admission
@@ -472,7 +607,7 @@ private struct ContactProfileTouchObserver: UIViewRepresentable {
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer:UIGestureRecognizer) -> Bool {
             guard gestureRecognizer === pan else { return true }
-            guard let window = scroll?.window,let admission = panAdmission else { clearPan(); return false }
+            guard let window=currentGestureWindow(),let admission=panAdmission else { profileNavigationTrace("pan shouldBegin rejected: inactive or no admission"); clearPan(); return false }
             let translation = pan.translation(in:window)
             let velocity = pan.velocity(in:window)
             panIntent = ContactHeroMotion.nativePanIntent(lane:admission.lane,
@@ -492,7 +627,7 @@ private struct ContactProfileTouchObserver: UIViewRepresentable {
         }
 
         @objc private func handlePan(_ sender:UIPanGestureRecognizer) {
-            guard let window = scroll?.window else { clearPan(); return }
+            guard let window=currentGestureWindow() else { clearPan(); return }
             if sender.state != .changed { profileNavigationTrace("pan state=\(sender.state.rawValue)") }
             // The chosen intent is latched at recognition. A sideways
             // avatar drag can bend later but must never become expansion.
@@ -540,8 +675,8 @@ private struct ContactProfileTouchObserver: UIViewRepresentable {
         }
 
         @objc private func handleTap(_ sender:UITapGestureRecognizer) {
-            guard sender.state == .ended,let window = scroll?.window,
-                  observer.admit(sender.location(in:window)).lane == .avatar else { return }
+            guard sender.state == .ended,let window=currentGestureWindow(),
+                  observer.admit(sender.location(in:window),window).lane == .avatar else { return }
             observer.avatarTapped()
         }
     }
@@ -573,12 +708,6 @@ private struct ContactProfileTouchObserver: UIViewRepresentable {
     }
 }
 
-private struct ContactHeroToggleHitKey: PreferenceKey {
-    static var defaultValue = ContactHeroMotion.CoverHit.none
-    static func reduce(value:inout ContactHeroMotion.CoverHit,nextValue:() -> ContactHeroMotion.CoverHit) {
-        value = nextValue()
-    }
-}
 private struct ContactHeroScrollOffsetKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value:inout CGFloat,nextValue:() -> CGFloat) { value = nextValue() }
@@ -684,7 +813,7 @@ struct MaxContactProfile: View {
     @State private var profileContentHeight: CGFloat = 0
     @State private var shortHeroPinned = false
     @State private var coverDrag: CGFloat = 0
-    @State private var toggleHit = ContactHeroMotion.CoverHit.none
+    @StateObject private var nativeHitGeometry = ContactHeroNativeHitGeometry()
     @State private var profileVisible = false
     @StateObject private var profileNavigationLease = ContactProfileContentPopLease()
     private let profileCoordinateSpace = "promax-contact-profile-scroll"
@@ -737,9 +866,12 @@ struct MaxContactProfile: View {
         }
     }
 
-    private func admission(at start:CGPoint,viewportTop:CGFloat) -> ContactHeroMotion.DragAdmission {
-        .init(start:start,cover:toggleHit,informationStart:viewportTop+1+heroHeight+scrollOffset,
-              hasProfile:hasProfile,pinned:shortHeroPinned)
+    private func admission(at start:CGPoint,in window:UIWindow,viewportTop:CGFloat) -> ContactHeroMotion.DragAdmission {
+        let cover=nativeHitGeometry.cover(in:window)
+        let infoTop=nativeHitGeometry.informationTop(in:window)
+        profileNavigationTrace("native hit markers cover valid=\(!cover.rect.isNull) cover contains=\(cover.contains(start)) information valid=\(infoTop != nil)")
+        return .init(start:start,cover:cover,informationStart:infoTop ?? (viewportTop+1+heroHeight+scrollOffset),
+                     hasProfile:hasProfile,pinned:shortHeroPinned)
     }
 
     private func touchObserver(viewport:GeometryProxy,proxy:ScrollViewProxy) -> ContactProfileTouchObserver {
@@ -747,7 +879,7 @@ struct MaxContactProfile: View {
             identity:"\(session.account):\(id)",
             visible:profileVisible,
             navigationLease:profileNavigationLease,
-            admit: { admission(at:$0,viewportTop:viewport.frame(in:.global).minY) },
+            admit: { point,window in admission(at:point,in:window,viewportTop:viewport.frame(in:.global).minY) },
             panChanged: { sample in
                 var transaction = Transaction()
                 transaction.animation = nil
@@ -823,12 +955,12 @@ struct MaxContactProfile: View {
                         // no manufactured scroll travel below the real rows.
                         .frame(maxWidth:.infinity,minHeight:max(0,viewport.size.height-1-(hasProfile && !shortHeroPinned ? heroHeight : 0)),alignment:.top)
                         .contentShape(Rectangle())
+                        .background { ContactHeroNativeHitMarker(geometry:nativeHitGeometry,region:.information).allowsHitTesting(false) }
                 }
             }
             .accessibilityIdentifier("profile-scroll")
             .defaultScrollAnchor(.top)
             .contentMargins(.top,0,for:.scrollContent)
-            .onPreferenceChange(ContactHeroToggleHitKey.self) { toggleHit = $0 }
             .coordinateSpace(name:profileCoordinateSpace)
             .scrollBounceBehavior(.always,axes:.vertical)
             .onPreferenceChange(ContactHeroScrollOffsetKey.self) { value in
@@ -998,7 +1130,7 @@ struct MaxContactProfile: View {
             ZStack(alignment:.top) {
                 profileCoverArtwork(shape:shape,width:coverWidth,height:coverHeight,
                                     overlap:overlap,progress:progress)
-                // Physical touches are handled by the native scroll observer,
+                // Physical touches are handled by the scoped native observer,
                 // not a second Button recognizer. Preserve native
                 // accessibility activation, role, value and hit bounds.
                 shape.fill(Color.clear)
@@ -1011,10 +1143,8 @@ struct MaxContactProfile: View {
                 .accessibilityValue(Text(coverExpanded ? "Развёрнуто" : "Свёрнуто"))
                 .accessibilityIdentifier("profile-hero-toggle")
                 .background {
-                    GeometryReader { hit in
-                        Color.clear.preference(key:ContactHeroToggleHitKey.self,
-                            value:.init(rect:hit.frame(in:.global),radius:radius))
-                    }.allowsHitTesting(false)
+                    ContactHeroNativeHitMarker(geometry:nativeHitGeometry,region:.cover,radius:radius)
+                        .allowsHitTesting(false)
                 }
             }
             .frame(width:coverWidth,height:coverHeight,alignment:.top)
