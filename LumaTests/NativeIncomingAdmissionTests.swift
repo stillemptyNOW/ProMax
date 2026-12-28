@@ -38,3 +38,23 @@ final class NativeIncomingAdmissionTests: XCTestCase {
         XCTAssertEqual(NativeIncomingAdmission.policy(provider: FakeProvider(policy(scope, origins)), scope: scope)?.scope, scope)
     }
 }
+
+extension NativeIncomingAdmissionTests {
+    func testLifetimeRetiresAcrossAccountReconnectOrReplacement() throws {
+        let scope = try XCTUnwrap(MaxCallInbox.Connection(account: 1, generation: 1))
+        let replacement = try XCTUnwrap(MaxCallInbox.Connection(account: 1, generation: 2))
+        let other = try XCTUnwrap(MaxCallInbox.Connection(account: 2, generation: 1))
+        let notice = UUID()
+        XCTAssertTrue(NativeIncomingRoute(scope: scope, noticeID: notice).retains(ownerScope: scope, ownerID: notice, ended: false))
+        XCTAssertTrue(NativeIncomingRoute(scope: scope, noticeID: nil).retains(ownerScope: scope, ownerID: notice, ended: true))
+        XCTAssertFalse(NativeIncomingRoute(scope: scope, noticeID: nil).retains(ownerScope: scope, ownerID: notice, ended: false))
+        for route in [NativeIncomingRoute(scope: nil, noticeID: nil),
+                      NativeIncomingRoute(scope: other, noticeID: nil),
+                      NativeIncomingRoute(scope: replacement, noticeID: notice),
+                      NativeIncomingRoute(scope: scope, noticeID: UUID())] {
+            for ended in [false, true] {
+                XCTAssertFalse(route.retains(ownerScope: scope, ownerID: notice, ended: ended))
+            }
+        }
+    }
+}

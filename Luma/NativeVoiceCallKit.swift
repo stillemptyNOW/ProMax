@@ -136,6 +136,9 @@ struct NativeCallProviderFence {
         guard live(uuid,session) else {
             // CallKit may finish reporting after the inbox was revoked.
             // Retire this exact provider, not a successor or a guessed UUID.
+            // Even if explicit retirement happened while the OS report
+            // was pending, end this exact late reported UUID.
+            provider.reportCall(with:uuid, endedAt:Date(), reason:.failed)
             if owns(uuid,session) { session.abort(); unbind(uuid) }
             throw NativeVoiceSessionError.unavailable
         }
@@ -223,6 +226,21 @@ struct NativeCallProviderFence {
         guard let entry, owns(entry.uuid,session),
               session.bootstrap.conversationID == conversationID else { return }
         session.remoteEnded()
+    }
+
+    // End the exact system owner even if the session has already entered
+    // a deferred terminal phase. Do not rely on a queued onPhase callback.
+    func retire(session: NativeVoiceDirectCallSession) {
+        if let item = entry, item.session === session, owns(item.uuid, session) {
+            session.onPhase = nil
+            session.abort()
+            phase = session.phase
+            provider.reportCall(with:item.uuid, endedAt:Date(), reason:.failed)
+            unbind(item.uuid)
+        } else if entry == nil {
+            session.abort()
+            if audioFence.retire() { provider.invalidate() }
+        }
     }
 
     private func transact(_ action: CXAction) async throws {

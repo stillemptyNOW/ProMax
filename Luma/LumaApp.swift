@@ -180,6 +180,7 @@ struct ProMaxApp: App {
     private var effectiveAppearance: NativeAppearance { ScreenshotFixture.appearanceOverride ?? NativeAppearance(storageValue:appearance) }
     var body: some Scene {
         WindowGroup {
+            let route = session.incomingCallRoute
             Group {
                 if session.stage == .ready {
                     NativePrimaryTabs()
@@ -187,12 +188,9 @@ struct ProMaxApp: App {
                         let name = session.names[call.caller] ?? "MAX \(call.caller)"
                         return Alert(title: Text("Входящий звонок"), message: Text("\(name). Нативный ответ пока недоступен."), dismissButton: .default(Text("Закрыть")))
                     }
-                    .fullScreenCover(item: incoming.presentationBinding) { owner in
+                    .fullScreenCover(item: incoming.presentationBinding(session)) { owner in
                         NativeCallScreen(presentation: owner.presentation,
                                          onDismiss: { incoming.dismiss(owner.id) })
-                    }
-                    .task(id: session.callInbox.current?.noticeID) {
-                        await incoming.reconcile(session, noticeID: session.callInbox.current?.noticeID)
                     }
                     .task { await ScreenshotFixture.presentCall(session) }
                     .task(id: session.callInbox.current?.noticeID) {
@@ -208,6 +206,7 @@ struct ProMaxApp: App {
                         } message: { Text(session.issue ?? "") }
                 }
             }
+            .task(id: route) { await incoming.reconcile(session, route: route) }
             .proMaxNativeCallFixture()
             .background {
                 PrivacySnapshotAnchor()

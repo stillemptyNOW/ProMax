@@ -1499,6 +1499,10 @@ enum SessionKey {
                                            profile:profile, origins:origins, relayOnly:relayOnly)
     }
 
+    var incomingCallRoute: NativeIncomingRoute {
+        .init(scope: currentCallConnection, noticeID: callInbox.current?.noticeID)
+    }
+
     func incomingCallScope(noticeID: UUID) -> MaxCallInbox.Connection? {
         guard callInbox.current?.noticeID == noticeID else { return nil }
         return currentCallConnection

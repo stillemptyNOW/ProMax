@@ -147,6 +147,7 @@ struct NativeCallSurfaceState: Equatable {
     private let handle: String
     private var bound = false
     private var attempted = false
+    private var retired = false
     private var pending: NativeCallSurfaceAction?
     private var pendingToken: UUID?
     private var issue: String?
@@ -166,7 +167,7 @@ struct NativeCallSurfaceState: Equatable {
     }
 
     func present() async {
-        guard !attempted else { return }
+        guard !attempted, !retired else { return }
         attempted = true
         // A separate lifetime owner should hold this presentation and the real
         // CallKit object until the system has ended the call.
@@ -176,6 +177,7 @@ struct NativeCallSurfaceState: Equatable {
             } else {
                 _ = try await kit.startOutgoing(session: session, contactHandle: handle)
             }
+            guard !retired else { return }
             bound = kit.isBound(to: session)
             if bound {
                 // A failed second-call report must never replace the first
@@ -187,12 +189,27 @@ struct NativeCallSurfaceState: Equatable {
             }
             refresh()
         } catch {
+            guard !retired else { return }
             // Do not fabricate a remote hangup or success if CallKit could not
             // present a verified call. The native session retains actual state.
             presentationFailure = true
             issue = "Не удалось открыть звонок. Проверьте подключение и доступ к микрофону."
             refresh()
         }
+    }
+
+    // Explicit, idempotent lifetime teardown before a coordinator drops
+    // this owner on logout, reconnect or replacement.
+    func retire() {
+        guard !retired else { return }
+        retired = true
+        pendingToken = nil; pending = nil
+        bound = false
+        routeObserver?.cancel(); routeObserver = nil
+        session.onControlsChanged = nil
+        kit.onPhase = nil
+        kit.retire(session: session)
+        refresh()
     }
 
     private func refresh() {
