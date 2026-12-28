@@ -4,6 +4,7 @@ import UserNotifications
 
 struct RemoteChat: Identifiable {
     let id: Int
+    var channelTarget: NativeMaxLink.Target? = nil
     var peer: Int? = nil
     var title: String
     var preview: String
@@ -1012,6 +1013,12 @@ enum SessionKey {
                 entry.peerReadMark = nil
                 entry.knownMetadata.remove(.peerReadMark)
                 entry.liveMetadata.remove(.peerReadMark)
+            }
+            // A partial update cannot prove that a public handle still belongs
+            // to this channel. Never restore a link from a late snapshot page.
+            if entry.kind == .channel, live || chats[id] == nil {
+                entry.channelTarget = NativeMaxLink.Target(sync:item,
+                    connection:NativeChatListConnectionScope(owner:account,generation:generation))
             }
             chats[id] = entry
             reconcileDeletedChat(scope)

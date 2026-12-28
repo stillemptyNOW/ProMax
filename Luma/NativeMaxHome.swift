@@ -12,7 +12,7 @@ private struct NativeChatListRoute:Hashable {
     var bookmark:BookmarkJump? = nil
 }
 private enum NativeHomeSheetKind:Hashable {
-    case notes, push, deviceContacts, lookup(Int), storyArchive, bookmarks
+    case notes, push, deviceContacts, lookup(Int), storyArchive, bookmarks, maxLink(NativeMaxLink?)
 }
 private struct NativeHomeSheetRoute:Identifiable,Hashable {
     let kind:NativeHomeSheetKind
@@ -38,6 +38,7 @@ struct NativeMaxHome: View {
     @State private var signOut=false
     @State private var pendingSignOut:NativeHomeLease?
     @State private var presentation:NativeHomeSheetRoute?
+    @State private var pendingLink:(NativeHomeLease,NativeMaxLink.Target)?
     @State private var pendingBookmark:NativeChatListRoute?
     @State private var pendingArchivedLookup:NativeHomeSheetRoute?
     @State private var showLocalStories=false
@@ -125,6 +126,11 @@ struct NativeMaxHome: View {
                     Group {
                         if isCurrent(route.lease),listStore.archiveReady,let chat=session.chats[route.chatID] {
                             MaxConversation(chat:chat,bookmarkJump:route.bookmark)
+                                .id(route.chatID)
+                                .environment(\.reviewMaxLink, { link in
+                                    guard phase == .active,self.route == route,presentation == nil else { return }
+                                    present(.maxLink(link),lease:route.lease)
+                                })
                         } else {
                             ContentUnavailableView("Подключение изменилось",systemImage:"lock")
                         }
@@ -153,6 +159,10 @@ struct NativeMaxHome: View {
             }
         }
         .onChange(of:phase) { _,next in
+            if next != .active {
+                pendingLink=nil
+                if case .maxLink? = presentation?.kind { presentation=nil }
+            }
             if next == .active && showLocalStories { reloadLocalStories() }
             else if next != .active { localThumbnails.removeAll();openedStory=nil }
         }
@@ -246,6 +256,13 @@ struct NativeMaxHome: View {
                             }
                         }
                 }
+            case .maxLink(let seed):
+                NativeMaxLinkSheet(seed:seed,resolve:{ resolveLink($0,lease:route.lease) }) { target in
+                    guard presentation == route,phase == .active,
+                          resolveLink(target.link,lease:route.lease) == target else { return }
+                    pendingLink=(route.lease,target)
+                    presentation=nil
+                }
             case .bookmarks:
                 let owner=BookmarkLease(owner:route.lease.connection.owner,generation:route.lease.connection.generation)
                 MessageBookmarkList(lease:owner,visibleChats:Set(session.chats.keys).subtracting(listStore.archived)) { jump in
@@ -308,6 +325,9 @@ struct NativeMaxHome: View {
     }
 
     @ViewBuilder private func extraMenu(lease:NativeHomeLease)->some View {
+        Button("Открыть ссылку MAX",systemImage:"link") { present(.maxLink(nil),lease:lease) }
+            .disabled(phase != .active || !isCurrent(lease) || !listStore.archiveReady || ScreenshotFixture.active)
+            .accessibilityIdentifier("open-max-link")
         Button("Закладки сообщений",systemImage:"bookmark") { present(.bookmarks,lease:lease) }
             .disabled(phase != .active || !isCurrent(lease) || !listStore.archiveReady)
             .accessibilityIdentifier("open-message-bookmarks")
@@ -371,8 +391,23 @@ struct NativeMaxHome: View {
         await listStore.refresh(scope:lease.store)
     }
 
+    private func resolveLink(_ link:NativeMaxLink,lease:NativeHomeLease) -> NativeMaxLink.Target? {
+        guard isCurrent(lease),listStore.archiveReady,!ScreenshotFixture.active else { return nil }
+        return link.resolve(in:session.chats,connection:session.chatListConnectionScope,archived:listStore.archived)
+    }
+
     private func finishHomeSheet() {
         defer { reloadLocalStories() }
+        if let (lease,target)=pendingLink {
+            pendingLink=nil
+            guard phase == .active,presentation == nil,isCurrent(lease) else { return }
+            guard resolveLink(target.link,lease:lease) == target else {
+                session.issue="Канал больше недоступен."
+                return
+            }
+            openChat(target.chat,lease:lease)
+            return
+        }
         guard let candidate=pendingBookmark else { return }
         pendingBookmark=nil
         guard phase == .active,route == nil,presentation == nil,isCurrent(candidate.lease),listStore.archiveReady,
@@ -395,7 +430,7 @@ struct NativeMaxHome: View {
 
     private func resetPresentation() {
         alertRequest=nil
-        route=nil;brandSuppressedLease=nil;pendingBookmark=nil;search="";signOut=false;pendingSignOut=nil;presentation=nil;pendingArchivedLookup=nil
+        pendingLink=nil;route=nil;brandSuppressedLease=nil;pendingBookmark=nil;search="";signOut=false;pendingSignOut=nil;presentation=nil;pendingArchivedLookup=nil
         showLocalStories=false;openedStory=nil;localStories=[];localThumbnails=[:];storyIssue=false
     }
 

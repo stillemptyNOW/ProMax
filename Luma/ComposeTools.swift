@@ -71,13 +71,18 @@ struct MessageFormat {
 
     private static let links = try? NSDataDetector(types:NSTextCheckingResult.CheckingType.link.rawValue)
     static func link(_ text:String) -> URL? {
-        guard let url = links?.firstMatch(in:text,range:NSRange(text.startIndex...,in:text))?.url,
+        guard let match = links?.firstMatch(in:text,range:NSRange(text.startIndex...,in:text)), let url = match.url,
               ["http","https"].contains(url.scheme?.lowercased() ?? ""), url.user == nil, url.password == nil, url.host != nil else { return nil }
+        if url.host?.lowercased() == "max.ru" {
+            guard let range = Range(match.range,in:text),
+                  NativeMaxLink.matches(text,range:range,address:url.absoluteString) else { return nil }
+        }
         return url
     }
 }
 
 struct LinkCard:View {
+    @Environment(\.reviewMaxLink) private var reviewMaxLink
     @AppStorage(NativeLinkPreview.key) private var linkCards = NativeLinkPreview.defaultValue
     @Environment(\.scenePhase) private var phase
     @State private var failed = false
@@ -102,7 +107,10 @@ struct LinkCard:View {
                 Spacer(minLength:2)
                 if pending { ProgressView().controlSize(.small) }
                 Menu {
-                    if title == nil && url.scheme == "https" && !pending {
+                    if let reviewMaxLink, let link = NativeMaxLink(url.absoluteString) {
+                        Button("Открыть в ProMax",systemImage:"arrow.right.circle") { reviewMaxLink(link) }
+                    } else if title == nil && url.scheme == "https" && !pending &&
+                                !["max.ru","www.max.ru"].contains(url.host?.lowercased() ?? "") {
                         Button(failed ? "Повторить запрос к сайту" : "Запросить заголовок у сайта",systemImage:"link") { fetchTitle() }
                     }
                     Button("Скрыть предпросмотр",systemImage:"xmark") { cancelTitle(); hidden = true }
