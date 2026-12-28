@@ -1,12 +1,25 @@
 import SwiftUI
 
+// Keep the sheet identity in a reference shared by the presenter and its
+// content. A captured parent View can otherwise read the pre-presentation
+// @State value while SwiftUI builds the initial sheet graph.
+@MainActor final class NativeQuickReplyPresentation: ObservableObject {
+    @Published var route: NativeQuickReplyRoute?
+
+    func admits(_ candidate: NativeQuickReplyRoute, currentRoom: NativeDraftSendLedger.Room?) -> Bool {
+        route == candidate && currentRoom == candidate.room
+    }
+}
+
 @MainActor struct NativeQuickRepliesView: View {
     let route: NativeQuickReplyRoute
     let store: NativeQuickReplyStore
-    let allowed: () -> Bool
+    @ObservedObject var presentation: NativeQuickReplyPresentation
+    let currentRoom: () -> NativeDraftSendLedger.Room?
     let insert: (String) -> Bool
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
     @State private var snapshot: NativeQuickReplySnapshot?
     @State private var problem: String?
     @State private var editor: Editor?
@@ -19,6 +32,10 @@ import SwiftUI
         var text: String
     }
 
+    private var active: Bool {
+        phase == .active && presentation.admits(route, currentRoom: currentRoom())
+    }
+
     var body: some View {
         NavigationStack { navigationContent }
             .proMaxPresentation()
@@ -29,9 +46,9 @@ import SwiftUI
             .navigationTitle("Быстрые ответы")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } } }
-            .onAppear(perform: reload)
-            .onChange(of: allowed()) { _, valid in
-                if !valid { clear(); dismiss() }
+            .onChange(of: active, initial: true) { _, valid in
+                if valid { reload() }
+                else { clear(); dismiss() }
             }
             .onDisappear(perform: clear)
             .alert("Удалить шаблон?", isPresented: Binding(get: { pendingDelete != nil },
@@ -44,7 +61,7 @@ import SwiftUI
 
     private var authorizedContent: some View {
         Group {
-            if allowed() { quickReplyForm }
+            if active { quickReplyForm }
             else { ContentUnavailableView("Чат недоступен", systemImage: "lock") }
         }
     }
@@ -79,7 +96,7 @@ import SwiftUI
                 row(item)
             }
             Button("Новый шаблон", systemImage: "plus") {
-                guard allowed() else { return }
+                guard active else { return }
                 editor = Editor(id: UUID(), isNew: true, title: "", text: "")
             }
             .disabled(snapshot.items.count >= NativeQuickReplyStore.maxItems)
@@ -110,9 +127,9 @@ import SwiftUI
     private func row(_ item: NativeQuickReply) -> some View {
         HStack(spacing: 8) {
             Button {
-                guard let snapshot, allowed() else { return }
+                guard let snapshot, active else { return }
                 do {
-                    let text = try store.selected(item, expected: snapshot, route: route, allowed: allowed)
+                    let text = try store.selected(item, expected: snapshot, route: route, allowed: { active })
                     if insert(text) { dismiss() }
                     else { problem = NativeQuickReplyError.unavailable.message }
                 } catch { failure(error) }
@@ -127,14 +144,14 @@ import SwiftUI
             .accessibilityIdentifier("quick-reply-insert-" + item.title)
             .buttonStyle(.borderless)
             Button {
-                guard allowed() else { return }
+                guard active else { return }
                 editor = Editor(id: item.id, isNew: false, title: item.title, text: item.text)
             } label: {
                 Image(systemName: "pencil").frame(width: 44, height: 44)
             }.buttonStyle(.borderless)
                 .accessibilityLabel("Изменить шаблон " + item.title)
             Button(role: .destructive) {
-                guard allowed() else { return }
+                guard active else { return }
                 pendingDelete = item
             } label: {
                 Image(systemName: "trash").frame(width: 44, height: 44)
@@ -145,7 +162,7 @@ import SwiftUI
 
     private func binding(_ key: WritableKeyPath<Editor, String>) -> Binding<String> {
         Binding(get: { editor?[keyPath: key] ?? "" }, set: {
-            guard allowed() else { return }
+            guard active else { return }
             editor?[keyPath: key] = $0
         })
     }
@@ -156,7 +173,7 @@ import SwiftUI
     }
 
     private func save() {
-        guard let editor, allowed() else { return }
+        guard let editor, active else { return }
         do {
             let item = try NativeQuickReply.make(id: editor.id, title: editor.title, text: editor.text)
             change(.save(item, new: editor.isNew))
@@ -164,9 +181,9 @@ import SwiftUI
     }
 
     private func change(_ change: NativeQuickReplyStore.Change) {
-        guard let snapshot, allowed() else { return }
+        guard let snapshot, active else { return }
         do {
-            self.snapshot = try store.change(change, expected: snapshot, route: route, allowed: allowed)
+            self.snapshot = try store.change(change, expected: snapshot, route: route, allowed: { active })
             editor = nil
             problem = nil
         } catch { failure(error) }
@@ -174,8 +191,8 @@ import SwiftUI
 
     private func reload() {
         clear()
-        guard allowed() else { return }
-        do { snapshot = try store.load(route, allowed: allowed) }
+        guard active else { return }
+        do { snapshot = try store.load(route, allowed: { active }) }
         catch { failure(error) }
     }
 

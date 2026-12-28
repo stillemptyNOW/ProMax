@@ -254,7 +254,11 @@ struct MaxConversation: View {
     @State private var releasingWarning = false
     @State private var visible = false
     @State private var transcriptJump: NativeTranscriptJump?
-    @State private var quickRepliesRoute: NativeQuickReplyRoute?
+    @StateObject private var quickReplyPresentation = NativeQuickReplyPresentation()
+    private var quickRepliesRoute: NativeQuickReplyRoute? {
+        get { quickReplyPresentation.route }
+        nonmutating set { quickReplyPresentation.route = newValue }
+    }
     @StateObject private var chatNotePresentation = NativeChatNotePresentation()
 
     private var currentChatNoteRoom: NativeDraftSendLedger.Room? {
@@ -284,7 +288,7 @@ struct MaxConversation: View {
     }
 
     private func allowsQuickReplies(_ route: NativeQuickReplyRoute) -> Bool {
-        quickRepliesRoute == route && currentQuickReplyRoom == route.room
+        quickReplyPresentation.admits(route, currentRoom: currentQuickReplyRoom)
     }
 
     private var quickReplyStore: NativeQuickReplyStore {
@@ -622,9 +626,10 @@ struct MaxConversation: View {
             .onChange(of:toolboxActive) { _,active in if !active { toolboxReview = nil } }
             .onChange(of:toolboxEnabled) { _,enabled in if !enabled { toolboxReview = nil } }
             .sheet(isPresented:$delayedList) { DelayedList(chat:chat.id).proMaxPresentation() }
-            .sheet(item:$quickRepliesRoute) { route in
+            .sheet(item:$quickReplyPresentation.route) { route in
                 NativeQuickRepliesView(route: route, store: quickReplyStore,
-                    allowed: { allowsQuickReplies(route) },
+                    presentation: quickReplyPresentation,
+                    currentRoom: { currentQuickReplyRoom },
                     insert: { insertQuickReply($0, route: route) })
             }
             .onChange(of:currentQuickReplyRoom) { _, room in

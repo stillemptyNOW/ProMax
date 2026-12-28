@@ -20,6 +20,9 @@ final class NativeQuickReplyEntryTests: XCTestCase {
             XCTAssertTrue(menu.waitForExistence(timeout: 5))
             menu.tap()
             XCTAssertTrue(app.navigationBars["Быстрые ответы"].waitForExistence(timeout: 5))
+            let add = app.buttons["quick-reply-add"]
+            XCTAssertTrue(add.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(add.isEnabled)
         }
         openReplies()
         app.buttons["quick-reply-add"].tap()

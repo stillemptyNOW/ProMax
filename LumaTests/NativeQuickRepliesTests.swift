@@ -10,6 +10,25 @@ final class NativeQuickRepliesTests: XCTestCase {
         return (ledger, NativeQuickReplyRoute(room: room))
     }
 
+    @MainActor func testPresentationAdmissionReadsLiveRouteAndRoom() async throws {
+        let (_, first) = try context()
+        let presentation = NativeQuickReplyPresentation()
+        var room: NativeDraftSendLedger.Room? = first.room
+        let captured = { presentation.admits(first, currentRoom: room) }
+        XCTAssertFalse(captured())
+        presentation.route = first
+        XCTAssertTrue(captured())
+        room = nil
+        XCTAssertFalse(captured())
+        room = first.room
+        let replacement = NativeQuickReplyRoute(room: first.room)
+        presentation.route = replacement
+        XCTAssertFalse(captured())
+        XCTAssertTrue(presentation.admits(replacement, currentRoom: room))
+        presentation.route = nil
+        XCTAssertFalse(presentation.admits(replacement, currentRoom: room))
+    }
+
     @MainActor func testCRUDRoundTripAndIsolation() async throws {
         var storage: [String: String] = [:]
         let store = NativeQuickReplyStore(read: { storage[$0] }, write: { storage[$0] = $1 })
