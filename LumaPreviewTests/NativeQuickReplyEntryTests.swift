@@ -17,9 +17,10 @@ final class NativeQuickReplyEntryTests: XCTestCase {
         func openReplies() {
             app.descendants(matching: .any)["composer-attachments"].firstMatch.tap()
             let menu = app.buttons["Быстрые ответы"]
-            XCTAssertTrue(menu.waitForExistence(timeout: 5))
+            XCTAssertTrue(menu.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(menu.isEnabled, app.debugDescription)
             menu.tap()
-            XCTAssertTrue(app.navigationBars["Быстрые ответы"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.navigationBars["Быстрые ответы"].waitForExistence(timeout: 5), app.debugDescription)
             let add = app.buttons["quick-reply-add"]
             XCTAssertTrue(add.waitForExistence(timeout: 5), app.debugDescription)
             XCTAssertTrue(add.isEnabled)

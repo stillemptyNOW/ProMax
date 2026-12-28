@@ -39,6 +39,15 @@ import SwiftUI
     var body: some View {
         NavigationStack { navigationContent }
             .proMaxPresentation()
+            // Initial graph evaluation can precede sheet presentation and
+            // keyboard resignation. Keep content fail-closed until admitted,
+            // but do not immediately dismiss an unadmitted first render.
+            .onAppear(perform: reload)
+            .onChange(of: active) { _, valid in
+                if valid { reload() }
+                else { clear(); dismiss() }
+            }
+            .onDisappear(perform: clear)
     }
 
     private var navigationContent: some View {
@@ -46,11 +55,6 @@ import SwiftUI
             .navigationTitle("Быстрые ответы")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } } }
-            .onChange(of: active, initial: true) { _, valid in
-                if valid { reload() }
-                else { clear(); dismiss() }
-            }
-            .onDisappear(perform: clear)
             .alert("Удалить шаблон?", isPresented: Binding(get: { pendingDelete != nil },
                                                             set: { if !$0 { pendingDelete = nil } }),
                    presenting: pendingDelete) { item in
@@ -62,7 +66,10 @@ import SwiftUI
     private var authorizedContent: some View {
         Group {
             if active { quickReplyForm }
-            else { ContentUnavailableView("Чат недоступен", systemImage: "lock") }
+            else {
+                ContentUnavailableView("Чат недоступен", systemImage: "lock")
+                    .accessibilityIdentifier("quick-reply-unavailable")
+            }
         }
     }
 

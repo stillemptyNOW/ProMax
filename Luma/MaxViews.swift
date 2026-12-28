@@ -255,10 +255,7 @@ struct MaxConversation: View {
     @State private var visible = false
     @State private var transcriptJump: NativeTranscriptJump?
     @StateObject private var quickReplyPresentation = NativeQuickReplyPresentation()
-    private var quickRepliesRoute: NativeQuickReplyRoute? {
-        get { quickReplyPresentation.route }
-        nonmutating set { quickReplyPresentation.route = newValue }
-    }
+    @FocusState private var composerFocused: Bool
     @StateObject private var chatNotePresentation = NativeChatNotePresentation()
 
     private var currentChatNoteRoom: NativeDraftSendLedger.Room? {
@@ -633,7 +630,7 @@ struct MaxConversation: View {
                     insert: { insertQuickReply($0, route: route) })
             }
             .onChange(of:currentQuickReplyRoom) { _, room in
-                if let route = quickRepliesRoute, route.room != room { quickRepliesRoute = nil }
+                if let route = quickReplyPresentation.route, route.room != room { quickReplyPresentation.route = nil }
             }
     }
 
@@ -659,7 +656,7 @@ struct MaxConversation: View {
                 if let review = toolboxReview, review.source != value { toolboxReview = nil }
                 if !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { recording.cancel() }
             }
-            .onDisappear { visible = false; quickRepliesRoute = nil; chatNotePresentation.route = nil; recording.cancel(); cancelRemoteSearch() }
+            .onDisappear { visible = false; quickReplyPresentation.route = nil; chatNotePresentation.route = nil; recording.cancel(); cancelRemoteSearch() }
             .onChange(of:scenePhase) { _, phase in if phase != .active { recording.cancel(); cancelRemoteSearch() } }
     }
 
@@ -734,7 +731,11 @@ struct MaxConversation: View {
     private var options: some View {
         Menu {
             Button("Быстрые ответы", systemImage: "text.bubble") {
-                if let room = currentQuickReplyRoom { quickRepliesRoute = NativeQuickReplyRoute(room: room) }
+                guard let room = currentQuickReplyRoom else { return }
+                // The editor sheet owns its own inputs. Retire the chat's
+                // keyboard before presenting it from the composer menu.
+                composerFocused = false
+                quickReplyPresentation.route = NativeQuickReplyRoute(room: room)
             }
             .disabled(currentQuickReplyRoom == nil)
             .accessibilityIdentifier("composer-quick-replies")
@@ -865,6 +866,7 @@ struct MaxConversation: View {
     private var composerField: some View {
         HStack(alignment:.bottom,spacing:NativeChatSurfaceMetrics.composerInnerSpacing) {
             TextField("Сообщение",text:textBinding,prompt:composerPrompt,axis:.vertical)
+                .focused($composerFocused)
                 .lineLimit(1...6).padding(.leading,NativeChatSurfaceMetrics.composerInputLeading)
                 .padding(.vertical,NativeChatSurfaceMetrics.composerInputVertical)
                 .disabled(!canCompose || recording.busy)

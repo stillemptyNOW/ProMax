@@ -29,6 +29,26 @@ final class NativeQuickRepliesTests: XCTestCase {
         XCTAssertFalse(presentation.admits(replacement, currentRoom: room))
     }
 
+    @MainActor func testPresentationDoesNotReadBeforeAdmissionOrWriteAfterRevocation() async throws {
+        let (_, route) = try context()
+        let presentation = NativeQuickReplyPresentation()
+        var reads = 0, writes = 0
+        let store = NativeQuickReplyStore(read: { _ in reads += 1; return nil },
+                                          write: { _, _ in writes += 1 })
+        let allowed = { presentation.admits(route, currentRoom: route.room) }
+        XCTAssertThrowsError(try store.load(route, allowed: allowed))
+        XCTAssertEqual(reads, 0)
+        presentation.route = route
+        let empty = try store.load(route, allowed: allowed)
+        XCTAssertEqual(reads, 1)
+        presentation.route = nil
+        let item = try NativeQuickReply.make(title: "Ready", text: "later")
+        XCTAssertThrowsError(try store.change(.save(item, new: true), expected: empty,
+                                              route: route, allowed: allowed))
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(writes, 0)
+    }
+
     @MainActor func testCRUDRoundTripAndIsolation() async throws {
         var storage: [String: String] = [:]
         let store = NativeQuickReplyStore(read: { storage[$0] }, write: { storage[$0] = $1 })
