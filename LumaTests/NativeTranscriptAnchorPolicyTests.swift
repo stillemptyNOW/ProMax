@@ -4,8 +4,9 @@ import XCTest
 final class NativeTranscriptAnchorPolicyTests: XCTestCase {
     typealias Policy = NativeTranscriptAnchorPolicy<String, Int>
     typealias Snapshot = Policy.Snapshot
-    private func snapshot(_ latest: Int? = 10, scope: String = "a:1:chat", suspended: Bool = false) -> Snapshot {
-        .init(scope: scope, latest: latest, suspended: suspended)
+    private func snapshot(_ latest: Int? = 10, scope: String = "a:1:chat", suspended: Bool = false,
+                          admitted: Bool = true) -> Snapshot {
+        .init(scope: scope, latest: latest, suspended: suspended, admitted: admitted)
     }
     private func measurement(_ snapshot: Snapshot, distance: CGFloat, height: CGFloat = 600) -> Policy.Measurement {
         .init(snapshot: snapshot, contentBottom: 1000, visibleBottom: 1000 - distance, viewportHeight: height)
@@ -115,6 +116,62 @@ final class NativeTranscriptAnchorPolicyTests: XCTestCase {
         XCTAssertFalse(policy.followsLatest)
         XCTAssertNil(policy.jump(scope: snapshot().scope))
         XCTAssertNil(policy.update(snapshot()))
+    }
+
+    func testInitialHiddenPreAuthWaitsForFirstValidAdmission() {
+        var policy = Policy()
+        let hidden = snapshot(admitted: false)
+        XCTAssertNil(policy.update(hidden))
+        XCTAssertNil(policy.observe(measurement(hidden, distance: 0)))
+        XCTAssertNil(policy.jump(scope: hidden.scope))
+        XCTAssertFalse(policy.measured)
+        XCTAssertFalse(policy.followsLatest)
+        XCTAssertEqual(policy.update(snapshot(12)), 12)
+        XCTAssertNil(policy.update(snapshot(12)))
+    }
+
+    func testHiddenIncomingDoesNotMoveOrChangeAwayIntentOnResume() {
+        var policy = Policy()
+        let first = snapshot()
+        _ = policy.update(first)
+        _ = policy.observe(measurement(first, distance: 500))
+        let hidden = snapshot(11, admitted: false)
+        XCTAssertNil(policy.update(hidden))
+        XCTAssertNil(policy.observe(measurement(hidden, distance: 0)))
+        XCTAssertNil(policy.observe(measurement(first, distance: 0)))
+        XCTAssertNil(policy.jump(scope: hidden.scope))
+        XCTAssertFalse(policy.followsLatest)
+        XCTAssertNil(policy.update(snapshot(12)))
+        XCTAssertFalse(policy.measured)
+        XCTAssertFalse(policy.followsLatest)
+        XCTAssertNil(policy.update(snapshot(13)))
+    }
+
+    func testHiddenWhileFollowingResumesWithoutUnsolicitedCatchup() {
+        var policy = Policy()
+        let first = snapshot()
+        _ = policy.update(first)
+        _ = policy.observe(measurement(first, distance: 0))
+        let hidden = snapshot(11, admitted: false)
+        XCTAssertNil(policy.update(hidden))
+        XCTAssertTrue(policy.followsLatest)
+        XCTAssertNil(policy.observe(measurement(hidden, distance: 700)))
+        XCTAssertNil(policy.update(snapshot(12)))
+        XCTAssertFalse(policy.measured)
+        XCTAssertNil(policy.update(snapshot(13))) // no new viewport sample yet
+        _ = policy.observe(measurement(snapshot(13), distance: 700))
+        XCTAssertFalse(policy.followsLatest)
+        XCTAssertNil(policy.update(snapshot(14)))
+    }
+
+    func testHiddenNewScopeOnlyInitializesWhenActuallyAdmitted() {
+        var policy = Policy()
+        _ = policy.update(snapshot())
+        let hidden = snapshot(11, scope: "b:2:newchat", admitted: false)
+        XCTAssertNil(policy.update(hidden))
+        XCTAssertNil(policy.observe(measurement(hidden, distance: 0)))
+        XCTAssertNil(policy.jump(scope: hidden.scope))
+        XCTAssertEqual(policy.update(snapshot(12, scope: hidden.scope)), 12)
     }
 
     func testInvalidMeasurementsNeverInventVisibility() {

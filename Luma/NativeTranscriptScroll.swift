@@ -59,23 +59,35 @@ struct NativeTranscriptScroll: ViewModifier {
     let snapshot: NativeTranscriptSnapshot
     let request: NativeTranscriptJump?
     let proxy: ScrollViewProxy
+    let currentSnapshot: () -> NativeTranscriptSnapshot
     @State private var policy = NativeTranscriptPolicy()
     @State private var visibleRow: ConversationRowIdentity?
+    @State private var visibleScope: NativeTranscriptScrollScope?
 
-    init(snapshot: NativeTranscriptSnapshot, request: NativeTranscriptJump?, proxy: ScrollViewProxy) {
+    init(snapshot: NativeTranscriptSnapshot, request: NativeTranscriptJump?, proxy: ScrollViewProxy,
+         currentSnapshot: @escaping () -> NativeTranscriptSnapshot) {
         self.snapshot = snapshot
         self.request = request
         self.proxy = proxy
+        self.currentSnapshot = currentSnapshot
     }
 
     func body(content: Content) -> some View {
-        configured(measured(content.scrollPosition(id: $visibleRow, anchor: .top)))
+        configured(measured(content.scrollPosition(id: admittedVisibleRow, anchor: .top)))
+    }
+
+    private var admittedVisibleRow: Binding<ConversationRowIdentity?> {
+        Binding(get: { visibleScope == snapshot.scope ? visibleRow : nil }, set: { value in
+            guard currentSnapshot() == snapshot, policy.current == snapshot,
+                  snapshot.admitted, visibleScope == snapshot.scope,
+                  value.map({ $0.room == snapshot.scope.room }) ?? true else { return }
+            visibleRow = value
+        })
     }
 
     @ViewBuilder private func measured<V: View>(_ view: V) -> some View {
         if #available(iOS 18.0, *) {
             view
-                .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .defaultScrollAnchor(.bottom, for: .alignment)
                 .onScrollGeometryChange(for: NativeTranscriptPolicy.Measurement.self) { geometry in
                     .init(snapshot: snapshot, contentBottom: geometry.contentSize.height,
@@ -124,17 +136,19 @@ struct NativeTranscriptScroll: ViewModifier {
     }
 
     private func update(_ value: NativeTranscriptSnapshot) {
-        guard value == snapshot else { return }
+        guard value == snapshot, currentSnapshot() == value else { return }
         var state = policy
-        let changedScope = state.current?.scope != value.scope
         let target = state.update(value)
         if state != policy { policy = state }
-        if changedScope { visibleRow = nil }
+        if value.admitted, visibleScope != value.scope {
+            visibleScope = value.scope
+            visibleRow = nil
+        }
         scroll(to: target)
     }
 
     private func observe(_ value: NativeTranscriptPolicy.Measurement) {
-        guard value.snapshot == snapshot else { return }
+        guard value.snapshot == snapshot, currentSnapshot() == snapshot, snapshot.admitted else { return }
         // Geometry may arrive before onChange for the same data transition.
         // First apply the data transition using the old measured intent.
         update(value.snapshot)
@@ -145,7 +159,7 @@ struct NativeTranscriptScroll: ViewModifier {
     }
 
     private func jump(scope: NativeTranscriptScrollScope) {
-        guard scope == snapshot.scope else { return }
+        guard scope == snapshot.scope, currentSnapshot() == snapshot, snapshot.admitted else { return }
         update(snapshot)
         var state = policy
         let target = state.jump(scope: scope)
@@ -154,7 +168,8 @@ struct NativeTranscriptScroll: ViewModifier {
     }
 
     private func scroll(to target: ConversationRowIdentity?) {
-        guard let target, target == snapshot.latest, !snapshot.suspended else { return }
+        guard currentSnapshot() == snapshot, snapshot.admitted,
+              let target, target == snapshot.latest, !snapshot.suspended else { return }
         proxy.scrollTo(target, anchor: .bottom)
     }
 }

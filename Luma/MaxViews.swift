@@ -346,9 +346,13 @@ struct MaxConversation: View {
 
     private var showingBookmark: Bool { bookmarkMode && bookmarkJump != nil }
     private var transcriptSnapshot: NativeTranscriptSnapshot {
-        let staleRoom = draftRoom.map { session.draftLedger.room(chat:chat.id) != $0 } ?? false
+        let currentRoom = session.draftLedger.room(chat:chat.id)
+        let admitted = visible && scenePhase == .active && session.stage == .ready &&
+            session.account > 0 && draftRoom != nil && draftRoom == currentRoom &&
+            draftRoom?.account == session.account && draftRoom?.chat == chat.id
         return .init(scope:.init(chat:chat.id,owner:session.account,room:draftRoom),latest:latestRowAnchor,
-                     suspended:showingBookmark || !search.isEmpty || results != nil || staleRoom)
+                     suspended:showingBookmark || !search.isEmpty || results != nil,
+                     admitted:admitted)
     }
     private var bookmarkAnchor: ConversationRowIdentity? {
         guard showingBookmark,let jump=bookmarkJump,let room=draftRoom,room.chat == chat.id,
@@ -433,7 +437,8 @@ struct MaxConversation: View {
             .accessibilityIdentifier("conversation-scroll")
             .background { NativeConversationWallpaper(chat:chat.id,room:draftRoom) }
             .proMaxCanvas()
-            .modifier(NativeTranscriptScroll(snapshot:transcriptSnapshot,request:transcriptJump,proxy:proxy))
+            .modifier(NativeTranscriptScroll(snapshot:transcriptSnapshot,request:transcriptJump,proxy:proxy,
+                                             currentSnapshot:{ transcriptSnapshot }))
             .overlay {
                 if greeting && rows.isEmpty && session.exhausted.contains(chat.id) && text.isEmpty {
                     Button("👋") { text = "👋" }.font(.system(size:72))
@@ -892,7 +897,7 @@ struct MaxConversation: View {
             let result = await session.sendDraft(submission)
             if result != .ignored, !submission.scheduled, visible, scenePhase == .active,
                session.draftLedger.room(chat:chat.id) == draftRoom,
-               self.draftRoom == draftRoom, !transcriptSnapshot.suspended {
+               self.draftRoom == draftRoom, transcriptSnapshot.admitted, !transcriptSnapshot.suspended {
                 transcriptJump = .init(scope:transcriptSnapshot.scope)
             }
             if result == .cleared, submission.scheduled, visible,

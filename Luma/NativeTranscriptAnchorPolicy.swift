@@ -7,6 +7,7 @@ struct NativeTranscriptAnchorPolicy<Scope: Equatable, Target: Equatable>: Equata
         let scope: Scope
         let latest: Target?
         let suspended: Bool
+        let admitted: Bool
     }
     struct Measurement: Equatable {
         let snapshot: Snapshot
@@ -24,9 +25,11 @@ struct NativeTranscriptAnchorPolicy<Scope: Equatable, Target: Equatable>: Equata
     private(set) var followsLatest = false
     private(set) var measured = false
     private var viewportHeight: CGFloat?
+    private var admittedOnce = false
+    private var needsFreshMeasurement = false
 
     var offersJump: Bool {
-        guard let current, !current.suspended, current.latest != nil else { return false }
+        guard let current, current.admitted, !current.suspended, current.latest != nil else { return false }
         return measured && !followsLatest
     }
 
@@ -38,19 +41,37 @@ struct NativeTranscriptAnchorPolicy<Scope: Equatable, Target: Equatable>: Equata
         guard previous != next else { return nil }
         current = next
         if previous?.scope != next.scope {
-            followsLatest = !next.suspended
+            followsLatest = false
             measured = false
             viewportHeight = nil
+            admittedOnce = false
+            needsFreshMeasurement = false
+        }
+        // Hidden/inactive/pre-auth history is not user scroll intent. A newly
+        // admitted scope still receives its first initial position exactly once.
+        guard next.admitted else { return nil }
+        if !admittedOnce {
+            admittedOnce = true
+            followsLatest = !next.suspended
             return next.suspended ? nil : next.latest
         }
         if next.suspended || previous?.suspended == true {
             followsLatest = false
             measured = false
             viewportHeight = nil
+            needsFreshMeasurement = true
+            return nil
+        }
+        if previous?.admitted == false {
+            // Do not jump for messages accumulated while the reader was away.
+            // Re-measure only after the actual viewport becomes active again.
+            measured = false
+            viewportHeight = nil
+            needsFreshMeasurement = true
             return nil
         }
         // On append, a previously-near reader follows; an away reader stays.
-        guard previous?.latest != next.latest, followsLatest else { return nil }
+        guard previous?.latest != next.latest, followsLatest, !needsFreshMeasurement else { return nil }
         return next.latest
     }
 
@@ -58,10 +79,11 @@ struct NativeTranscriptAnchorPolicy<Scope: Equatable, Target: Equatable>: Equata
     /// was already near it. Stale and invalid samples do not imply visibility.
     @discardableResult
     mutating func observe(_ sample: Measurement) -> Target? {
-        guard sample.snapshot == current, !sample.snapshot.suspended, sample.valid else { return nil }
+        guard sample.snapshot == current, sample.snapshot.admitted, !sample.snapshot.suspended, sample.valid else { return nil }
         let wasFollowing = followsLatest
         let previousHeight = viewportHeight
         viewportHeight = sample.viewportHeight
+        needsFreshMeasurement = false
         measured = true
         followsLatest = sample.nearBottom
         if let previousHeight, abs(previousHeight - sample.viewportHeight) > 1, wasFollowing {
@@ -77,8 +99,9 @@ struct NativeTranscriptAnchorPolicy<Scope: Equatable, Target: Equatable>: Equata
     /// send may request this jump. Search/bookmark and stale scopes cannot.
     @discardableResult
     mutating func jump(scope: Scope) -> Target? {
-        guard let current, current.scope == scope, !current.suspended, let latest = current.latest else { return nil }
+        guard let current, current.scope == scope, current.admitted, !current.suspended, let latest = current.latest else { return nil }
         followsLatest = true
+        needsFreshMeasurement = false
         return latest
     }
 }
