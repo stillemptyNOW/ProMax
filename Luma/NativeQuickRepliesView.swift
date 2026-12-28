@@ -9,6 +9,7 @@ import SwiftUI
     }
     @Published private(set) var mounted: NativeQuickReplyRoute?
     private var presenterDeparted = false
+    lazy var previewStorage = NativeQuickReplyPreviewStorage()
 
     @discardableResult
     func request(currentRoom: NativeDraftSendLedger.Room?) -> Bool {
@@ -52,6 +53,34 @@ import SwiftUI
     }
 }
 
+@MainActor final class NativeQuickReplyEditingState: ObservableObject {
+    @Published private(set) var draft: NativeQuickReplyEditingDraft?
+    @discardableResult
+    func begin(_ item: NativeQuickReply?) -> Bool {
+        guard draft == nil else { return false }
+        draft = .init(item: item)
+        return true
+    }
+    func current(_ id: UUID) -> NativeQuickReplyEditingDraft? {
+        guard draft?.id == id else { return nil }
+        return draft
+    }
+    func matches(_ id: UUID) -> Bool { current(id) != nil }
+    func value(_ key: WritableKeyPath<NativeQuickReplyEditingDraft, String>, editID: UUID) -> String {
+        current(editID)?[keyPath: key] ?? ""
+    }
+    func update(_ key: WritableKeyPath<NativeQuickReplyEditingDraft, String>, value: String, editID: UUID) {
+        guard var current = current(editID) else { return }
+        current[keyPath: key] = value
+        draft = current
+    }
+    func cancel(_ id: UUID) {
+        guard matches(id) else { return }
+        draft = nil
+    }
+    func clear() { draft = nil }
+}
+
 @MainActor struct NativeQuickRepliesView: View {
     let route: NativeQuickReplyRoute
     let store: NativeQuickReplyStore
@@ -63,14 +92,12 @@ import SwiftUI
     @Environment(\.scenePhase) private var phase
     @State private var snapshot: NativeQuickReplySnapshot?
     @State private var problem: String?
-    @State private var editor: Editor?
+    @StateObject private var editingState = NativeQuickReplyEditingState()
+    @FocusState private var editorFocus: EditorField?
     @State private var pendingDelete: NativeQuickReply?
 
-    private struct Editor {
-        let id: UUID
-        let isNew: Bool
-        var title: String
-        var text: String
+    private enum EditorField: Hashable {
+        case title(UUID), text(UUID)
     }
 
     private var active: Bool {
@@ -129,8 +156,8 @@ import SwiftUI
         Form {
             problemSection
             if let snapshot {
-                if editor == nil { templatesSection(snapshot) }
-                else { editorSection }
+                if let draft = editingState.draft { editorSection(draft).id(draft.id) }
+                else { templatesSection(snapshot) }
             }
         }
     }
@@ -155,8 +182,7 @@ import SwiftUI
                 row(item)
             }
             Button("Новый шаблон", systemImage: "plus") {
-                guard active else { return }
-                editor = Editor(id: UUID(), isNew: true, title: "", text: "")
+                beginEditor()
             }
             .disabled(snapshot.items.count >= NativeQuickReplyStore.maxItems)
             .accessibilityIdentifier("quick-reply-add")
@@ -165,17 +191,27 @@ import SwiftUI
         }
     }
 
-    private var editorSection: some View {
+    private func editorSection(_ editing: NativeQuickReplyEditingDraft) -> some View {
         Section {
-            TextField("Название", text: binding(\.title))
+            TextField("Название", text: binding(\.title, editID: editing.id))
+                .focused($editorFocus, equals: .title(editing.id))
+                .autocorrectionDisabled(true)
+                .textInputAutocapitalization(.never)
                 .accessibilityIdentifier("quick-reply-title")
-            TextField("Текст сообщения", text: binding(\.text), axis: .vertical)
+                .id("title-" + editing.id.uuidString)
+            TextField("Текст сообщения", text: binding(\.text, editID: editing.id), axis: .vertical)
                 .lineLimit(3...8)
+                .focused($editorFocus, equals: .text(editing.id))
                 .accessibilityIdentifier("quick-reply-text")
-            Button("Сохранить шаблон", action: save)
-                .disabled(!canSave)
-                .accessibilityIdentifier("quick-reply-save")
-            Button("Отмена", role: .cancel) { editor = nil; problem = nil }
+                .id("text-" + editing.id.uuidString)
+            Button { save(editID: editing.id) } label: {
+                Text("Сохранить шаблон").frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(!canSave(editID: editing.id))
+            .accessibilityIdentifier("quick-reply-save")
+            Button("Отмена", role: .cancel) { cancelEditor(editID: editing.id) }
         } header: {
             Text("Шаблон")
         } footer: {
@@ -186,9 +222,9 @@ import SwiftUI
     private func row(_ item: NativeQuickReply) -> some View {
         HStack(spacing: 8) {
             Button {
-                guard let snapshot, active else { return }
+                guard let snapshot, permitsChange(nil) else { return }
                 do {
-                    let text = try store.selected(item, expected: snapshot, route: route, allowed: { active })
+                    let text = try store.selected(item, expected: snapshot, route: route, allowed: { permitsChange(nil) })
                     if insert(text) { presentation.close(route) }
                     else { problem = NativeQuickReplyError.unavailable.message }
                 } catch { failure(error) }
@@ -203,14 +239,13 @@ import SwiftUI
             .accessibilityIdentifier("quick-reply-insert-" + item.title)
             .buttonStyle(.borderless)
             Button {
-                guard active else { return }
-                editor = Editor(id: item.id, isNew: false, title: item.title, text: item.text)
+                beginEditor(item)
             } label: {
                 Image(systemName: "pencil").frame(width: 44, height: 44)
             }.buttonStyle(.borderless)
                 .accessibilityLabel("Изменить шаблон " + item.title)
             Button(role: .destructive) {
-                guard active else { return }
+                guard permitsChange(nil), snapshot?.items.contains(item) == true else { return }
                 pendingDelete = item
             } label: {
                 Image(systemName: "trash").frame(width: 44, height: 44)
@@ -219,33 +254,60 @@ import SwiftUI
         }
     }
 
-    private func binding(_ key: WritableKeyPath<Editor, String>) -> Binding<String> {
-        Binding(get: { editor?[keyPath: key] ?? "" }, set: {
+    private func beginEditor(_ item: NativeQuickReply? = nil) {
+        guard active, editingState.draft == nil, pendingDelete == nil, let snapshot else { return }
+        if let item { guard snapshot.items.contains(item) else { return } }
+        else { guard snapshot.items.count < NativeQuickReplyStore.maxItems else { return } }
+        editorFocus = nil
+        problem = nil
+        editingState.begin(item)
+    }
+
+    private func cancelEditor(editID: UUID) {
+        guard active, editingState.matches(editID) else { return }
+        editorFocus = nil
+        editingState.cancel(editID)
+        problem = nil
+    }
+
+    private func binding(_ key: WritableKeyPath<NativeQuickReplyEditingDraft, String>,
+                         editID: UUID) -> Binding<String> {
+        Binding(get: { active ? editingState.value(key, editID: editID) : "" }, set: {
             guard active else { return }
-            editor?[keyPath: key] = $0
+            editingState.update(key, value: $0, editID: editID)
         })
     }
 
-    private var canSave: Bool {
-        guard let editor else { return false }
-        return (try? NativeQuickReply.make(id: editor.id, title: editor.title, text: editor.text)) != nil
+    private func canSave(editID: UUID) -> Bool {
+        guard active, let draft = editingState.current(editID) else { return false }
+        return (try? draft.makeItem()) != nil
     }
 
-    private func save() {
-        guard let editor, active else { return }
-        do {
-            let item = try NativeQuickReply.make(id: editor.id, title: editor.title, text: editor.text)
-            change(.save(item, new: editor.isNew))
-        } catch { failure(error) }
+    private func save(editID: UUID) {
+        guard active, let draft = editingState.current(editID) else { return }
+        do { change(.save(try draft.makeItem(), new: draft.isNew), editID: editID) }
+        catch { failure(error) }
     }
 
-    private func change(_ change: NativeQuickReplyStore.Change) {
-        guard let snapshot, active else { return }
+    private func permitsChange(_ editID: UUID?) -> Bool {
+        guard active else { return false }
+        if let editID { return editingState.matches(editID) }
+        return editingState.draft == nil
+    }
+
+    private func change(_ change: NativeQuickReplyStore.Change, editID: UUID? = nil) {
+        guard let snapshot, permitsChange(editID) else { return }
         do {
-            self.snapshot = try store.change(change, expected: snapshot, route: route, allowed: { active })
-            editor = nil
+            let saved = try store.change(change, expected: snapshot, route: route,
+                                         allowed: { permitsChange(editID) })
+            guard permitsChange(editID) else { return }
+            self.snapshot = saved
+            editorFocus = nil
+            if let editID { editingState.cancel(editID) }
             problem = nil
-        } catch { failure(error) }
+        } catch {
+            if permitsChange(editID) { failure(error) }
+        }
     }
 
     private func reload() {
@@ -256,7 +318,8 @@ import SwiftUI
     }
 
     private func clear() {
-        snapshot = nil; problem = nil; editor = nil; pendingDelete = nil
+        editingState.clear(); editorFocus = nil
+        snapshot = nil; problem = nil; pendingDelete = nil
     }
 
     private func failure(_ error: Error) {

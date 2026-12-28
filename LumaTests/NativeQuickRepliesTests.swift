@@ -10,6 +10,57 @@ final class NativeQuickRepliesTests: XCTestCase {
         return (ledger, NativeQuickReplyRoute(room: room))
     }
 
+    @MainActor func testEditorTokenRejectsCallbacksFromPreviousEditOfSameTemplate() async throws {
+        let item = try NativeQuickReply.make(title: "Status", text: "Later")
+        let editor = NativeQuickReplyEditingState()
+        XCTAssertTrue(editor.begin(item))
+        let first = try XCTUnwrap(editor.draft)
+        XCTAssertNotEqual(first.id, item.id)
+        XCTAssertFalse(editor.begin(item))
+        editor.cancel(first.id)
+        XCTAssertTrue(editor.begin(item))
+        let next = try XCTUnwrap(editor.draft)
+        XCTAssertNotEqual(next.id, first.id)
+        XCTAssertEqual(next.itemID, first.itemID)
+        editor.update(\.title, value: "Status update", editID: next.id)
+        editor.update(\.title, value: "stale", editID: first.id)
+        editor.update(\.text, value: "stale", editID: first.id)
+        editor.cancel(first.id)
+        XCTAssertEqual(editor.value(\.title, editID: first.id), "")
+        XCTAssertNil(editor.current(first.id))
+        let result = try XCTUnwrap(editor.current(next.id)).makeItem()
+        XCTAssertEqual(result, try NativeQuickReply.make(id: item.id, title: "Status update", text: "Later"))
+    }
+
+    @MainActor func testFixtureStoreSurvivesNavigationAndStillChecksOwnerAndSnapshot() async throws {
+        let (_, initial) = try context()
+        let presentation = NativeQuickReplyPresentation()
+        XCTAssertTrue(presentation.request(currentRoom: initial.room))
+        let route = try XCTUnwrap(presentation.route)
+        XCTAssertTrue(presentation.didAppear(route, currentRoom: route.room))
+        let first = presentation.previewStorage.store
+        let live = { presentation.admits(route, currentRoom: route.room) }
+        let empty = try first.load(route, allowed: live)
+        let item = try NativeQuickReply.make(title: "Status", text: "Later")
+        let created = try first.change(.save(item, new: true), expected: empty, route: route, allowed: live)
+        let renamed = try NativeQuickReply.make(id: item.id, title: "Status update", text: item.text)
+        let otherView = presentation.previewStorage.store
+        let edited = try otherView.change(.save(renamed, new: false), expected: created, route: route, allowed: live)
+        XCTAssertThrowsError(try first.change(.remove(item.id), expected: created, route: route, allowed: live))
+        presentation.close(route)
+        XCTAssertThrowsError(try first.selected(renamed, expected: edited, route: route, allowed: live))
+        XCTAssertTrue(presentation.request(currentRoom: initial.room))
+        let reopened = try XCTUnwrap(presentation.route)
+        XCTAssertNotEqual(reopened, route)
+        XCTAssertTrue(presentation.didAppear(reopened, currentRoom: reopened.room))
+        let reopenedLive = { presentation.admits(reopened, currentRoom: reopened.room) }
+        let fresh = presentation.previewStorage.store
+        XCTAssertEqual(try fresh.load(reopened, allowed: reopenedLive).items, [renamed])
+        XCTAssertEqual(try fresh.selected(renamed, expected: edited, route: reopened, allowed: reopenedLive), "Later")
+        let (_, otherOwner) = try context(2)
+        XCTAssertTrue(try fresh.load(otherOwner, allowed: { true }).items.isEmpty)
+    }
+
     @MainActor func testPresentationAdmissionReadsLiveRouteAndRoom() async throws {
         let (_, first) = try context()
         let presentation = NativeQuickReplyPresentation()

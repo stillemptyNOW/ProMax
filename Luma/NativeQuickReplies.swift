@@ -46,6 +46,35 @@ struct NativeQuickReplyRoute: Identifiable, Hashable {
     }
 }
 
+// One editing session is not the stored template. A late field or button
+// callback from a previous edit must not acquire the next edit of the same item.
+struct NativeQuickReplyEditingDraft: Identifiable {
+    let id = UUID()
+    let itemID: UUID
+    let isNew: Bool
+    var title: String
+    var text: String
+    init(item: NativeQuickReply? = nil) {
+        itemID = item?.id ?? UUID()
+        isNew = item == nil
+        title = item?.title ?? ""
+        text = item?.text ?? ""
+    }
+    func makeItem() throws -> NativeQuickReply {
+        try NativeQuickReply.make(id: itemID, title: title, text: text)
+    }
+}
+
+// Used only for screenshot fixtures. This reference does not invalidate the
+// presenting chat view as each local fixture transaction commits.
+@MainActor final class NativeQuickReplyPreviewStorage {
+    private var records: [String: String] = [:]
+    var store: NativeQuickReplyStore {
+        NativeQuickReplyStore(read: { [self] key in records[key] },
+                              write: { [self] key, value in records[key] = value })
+    }
+}
+
 struct NativeQuickReplySnapshot: Equatable, Codable {
     let version: Int
     let owner: Int

@@ -273,7 +273,6 @@ struct MaxConversation: View {
         chatNotePresentation.owns(route) && currentChatNoteRoom == route.room
     }
 
-    @State private var previewQuickReplies: [String: String] = [:]
 
     // Visibility is required to request a push from the composer. The chat
     // itself disappears during that push; the destination may use the same
@@ -300,13 +299,9 @@ struct MaxConversation: View {
     }
 
     private var quickReplyStore: NativeQuickReplyStore {
-        NativeQuickReplyStore(read: { key in
-            if ScreenshotFixture.active { return previewQuickReplies[key] }
-            return try SessionKey.get(key)
-        }, write: { key, value in
-            if ScreenshotFixture.active { previewQuickReplies[key] = value; return }
-            try SessionKey.set(value, key)
-        })
+        if ScreenshotFixture.active { return quickReplyPresentation.previewStorage.store }
+        return NativeQuickReplyStore(read: { try SessionKey.get($0) },
+                                     write: { try SessionKey.set($1, $0) })
     }
 
     private func insertQuickReply(_ value: String, route: NativeQuickReplyRoute) -> Bool {
@@ -613,6 +608,7 @@ struct MaxConversation: View {
                     presentation: quickReplyPresentation,
                     currentRoom: { quickReplyAdmissionRoom },
                     insert: { insertQuickReply($0, route: route) })
+                    .id(route.id)
             }
             .toolbar(.hidden,for:.tabBar)
             // The scroll surface can underlap the real material header. Do not

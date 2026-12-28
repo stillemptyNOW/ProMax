@@ -39,17 +39,25 @@ final class NativeQuickReplyEntryTests: XCTestCase {
         let edit = app.buttons["Изменить шаблон Status"]
         XCTAssertTrue(edit.waitForExistence(timeout: 5))
         edit.tap()
-        title.tap(); title.typeText(" update")
+        XCTAssertTrue(title.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(title.value as? String, "Status", app.debugDescription)
+        // A center tap can put the insertion point inside an existing title.
+        title.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        title.typeText(" update")
+        XCTAssertEqual(title.value as? String, "Status update", app.debugDescription)
         if !save.isHittable { app.swipeUp() }
+        XCTAssertTrue(save.isEnabled, app.debugDescription)
         save.tap()
         let select = app.buttons["quick-reply-insert-Status update"]
-        XCTAssertTrue(select.waitForExistence(timeout: 5))
+        XCTAssertTrue(select.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.buttons["quick-reply-insert-Status"].exists, app.debugDescription)
         select.tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertEqual(input.value as? String, "draft\nLater")
         XCTAssertTrue(app.buttons["composer-send"].exists)
         // The text remains editable and has not triggered a send.
-        input.tap(); input.typeText("!")
+        input.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.85)).tap()
+        input.typeText("!")
         XCTAssertEqual(input.value as? String, "draft\nLater!")
         openReplies()
         app.buttons["Удалить шаблон Status update"].tap()
