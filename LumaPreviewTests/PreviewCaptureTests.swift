@@ -812,4 +812,39 @@ final class PreviewCaptureTests: XCTestCase {
         XCTAssertFalse(element("profile-registration-date",on:app).exists)
         XCTAssertFalse(element("profile-id-copy",on:app).exists)
     }
+    @MainActor func testProMaxBadgeConsentAndRevocation() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--promax-preview","chats","--promax-preview-theme","oled",
+                               "--promax-badge-fixture","-AppleLanguages","(ru)","-AppleLocale","ru_RU"]
+        app.launch()
+        let tab = app.tabBars.buttons["Настройки"]
+        wait(tab); tab.tap()
+        let brand = element("preview-settings-appearance",on:app)
+        wait(brand); brand.tap()
+        let open = element("promax-badge-open",on:app)
+        wait(open); open.tap()
+        wait(element("promax-badge-fixture-marker",on:app))
+        let consent = app.switches.matching(identifier:"promax-badge-consent").firstMatch
+        wait(consent)
+        XCTAssertEqual(consent.value as? String,"0")
+        XCTAssertFalse(element("promax-badge-relationship",on:app).exists)
+        capture("27-BadgeConsentOff")
+        consent.tap()
+        let accept = element("promax-badge-preview-accept",on:app)
+        wait(accept); accept.tap()
+        let badge = element("promax-badge-relationship",on:app)
+        wait(badge)
+        XCTAssertEqual(badge.label,"Значок ProMax, не проверка личности MAX")
+        XCTAssertTrue(badge.isHittable && app.frame.contains(badge.frame))
+        capture("28-BadgeRelationship")
+        let revoke = element("promax-badge-preview-revoke",on:app)
+        wait(revoke); revoke.tap()
+        wait(element("promax-badge-hidden",on:app))
+        XCTAssertFalse(badge.exists)
+        capture("29-BadgeRevoked")
+        consent.tap()
+        XCTAssertEqual(consent.value as? String,"0")
+        XCTAssertFalse(badge.exists)
+    }
+
 }

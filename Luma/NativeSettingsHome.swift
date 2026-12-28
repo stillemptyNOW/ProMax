@@ -12,7 +12,7 @@ enum NativeSettingsSearch {
 }
 
 private enum SettingsItem: CaseIterable, Hashable {
-    case profile, deviceProfile, confirmations, notifications, chats, appearance, archive, studio, toolbox, transfer, updates, website
+    case profile, deviceProfile, confirmations, notifications, chats, appearance, archive, studio, toolbox, badge, transfer, updates, website
 
     var title: String {
         switch self {
@@ -25,6 +25,7 @@ private enum SettingsItem: CaseIterable, Hashable {
         case .archive: "Архив историй"
         case .studio: "Голосовая студия"
         case .toolbox: "Плагины"
+        case .badge: "Значок ProMax"
         case .transfer: "Настройки по ссылке"
         case .updates: "Обновления"
         case .website: "Сайт ProMax"
@@ -41,6 +42,7 @@ private enum SettingsItem: CaseIterable, Hashable {
         case .archive: "Локальные фотоистории"
         case .studio: "ElevenLabs"
         case .toolbox: "Встроенные инструменты текста"
+        case .badge: "Видимость для приглашённых участников"
         case .transfer: "Экспорт и импорт"
         case .updates: "Версия приложения"
         case .website: "Информация о проекте"
@@ -61,6 +63,7 @@ private enum SettingsItem: CaseIterable, Hashable {
         case .archive: "альбом фото истории"
         case .studio: "голос аудио звук"
         case .toolbox: "команды плагины ProMax Tools раскладка чек-лист"
+        case .badge: "белая лиса приватность приглашения ProMax"
         case .transfer: "перенос данных настройки ссылка"
         case .updates: "сертификат"
         case .website: "проект"
@@ -77,6 +80,7 @@ private enum SettingsItem: CaseIterable, Hashable {
         case .archive: "clock.arrow.circlepath"
         case .studio: "waveform"
         case .toolbox: "puzzlepiece.extension"
+        case .badge: "person.crop.circle.badge.plus"
         case .transfer: "link"
         case .updates: "arrow.down.circle.fill"
         case .website: "globe"
@@ -93,6 +97,7 @@ private enum SettingsItem: CaseIterable, Hashable {
         case .archive: Color(red:0.20,green:0.41,blue:0.56)
         case .studio: Color(red:0.39,green:0.29,blue:0.60)
         case .toolbox: .indigo
+        case .badge: Color(white:0.4)
         case .transfer: Color(red:0.22,green:0.39,blue:0.53)
         case .updates: Color(red:0.16,green:0.42,blue:0.31)
         case .website: .gray
@@ -231,6 +236,7 @@ struct SettingsOwnProfileGate {
 private enum SettingsRoute: Hashable {
     case search, proMax, item(SettingsItem), ownProfile(SettingsOwnProfileLease)
     case chatSettings(NativeChatListConnectionScope?)
+    case badge(SettingsOwnProfileLease)
 }
 
 struct NativeSettingsHome: View {
@@ -348,7 +354,10 @@ struct NativeSettingsHome: View {
 
     private func clearStaleProfileRoutes() {
         if let index = path.firstIndex(where:{ route in
-            if case .ownProfile(let captured) = route { return !ownProfileScope.permits(captured,session:session) }
+            switch route {
+            case .ownProfile(let captured), .badge(let captured): return !ownProfileScope.permits(captured,session:session)
+            default: break
+            }
             return false
         }) {
             path.removeSubrange(index...)
@@ -530,7 +539,7 @@ struct NativeSettingsHome: View {
         case .proMax:
             ScrollView {
                 VStack(spacing:14) {
-                    card([.appearance,.studio,.toolbox,.transfer])
+                    card([.appearance,.studio,.toolbox,.badge,.transfer])
                     card([.updates,.website])
                     Text("ProMax не собирает телеметрию. У MAX и ElevenLabs свои правила обработки данных.")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -545,6 +554,10 @@ struct NativeSettingsHome: View {
             }
         case .chatSettings(let captured):
             NativeChatSettings(scope:captured)
+        case .badge(let captured):
+            if ownProfileScope.permits(captured,session:session) {
+                NativeProMaxBadgeSettings().id(captured.token)
+            } else { unavailableProfile }
         case .item(let item):
             switch item {
             // Profile entry points use a captured .ownProfile lease, never
@@ -558,6 +571,7 @@ struct NativeSettingsHome: View {
             case .archive: StoryArchive()
             case .studio: VoiceStudio()
             case .toolbox: NativeProMaxToolsSettings()
+            case .badge: unavailableProfile
             case .transfer: NativeSettingsTransferView()
             case .updates: UpdateScreen()
             case .website:
@@ -627,6 +641,13 @@ struct NativeSettingsHome: View {
                     .buttonStyle(.plain)
                     .disabled(!ownProfileScope.permits(captured,session:session))
                     .accessibilityLabel(Text(item.title))
+            } else if item == .badge {
+                let captured = ownProfileScope.lease
+                Button {
+                    if let captured, ownProfileScope.permits(captured,session:session) { path.append(.badge(captured)) }
+                } label: { row(item,subtitle:subtitle) }
+                    .buttonStyle(.plain).disabled(!ownProfileScope.permits(captured,session:session))
+                    .accessibilityLabel(Text(item.title)).accessibilityIdentifier("promax-badge-open")
             } else if item == .chats {
                 // Capture the exact verified account and connection on this
                 // navigation action, not the account later shown in settings.
