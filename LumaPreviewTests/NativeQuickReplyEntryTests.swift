@@ -41,10 +41,26 @@ final class NativeQuickReplyEntryTests: XCTestCase {
         edit.tap()
         XCTAssertTrue(title.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(title.value as? String, "Status", app.debugDescription)
-        // A center tap can put the insertion point inside an existing title.
-        title.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
-        title.typeText(" update")
+        XCTAssertEqual(text.value as? String, "Later", app.debugDescription)
+        // Focusing must preserve the existing value. A tap does not guarantee
+        // an insertion point: the native field may select an existing word.
+        let word = title.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.5))
+        word.tap()
+        XCTAssertEqual(title.value as? String, "Status", app.debugDescription)
+        XCTAssertEqual(text.value as? String, "Later", app.debugDescription)
+        // Deliberately select the single-word title and erase it with the
+        // native keyboard before entering the complete replacement. Check
+        // both the real field and validation; there is no conditional retry.
+        word.doubleTap()
+        title.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Status".count))
+        let erased = title.value as? String
+        XCTAssertTrue(erased == "" || erased == "Название", app.debugDescription)
+        XCTAssertTrue(save.exists, app.debugDescription)
+        XCTAssertFalse(save.isEnabled, app.debugDescription)
+        XCTAssertEqual(text.value as? String, "Later", app.debugDescription)
+        title.typeText("Status update")
         XCTAssertEqual(title.value as? String, "Status update", app.debugDescription)
+        XCTAssertEqual(text.value as? String, "Later", app.debugDescription)
         if !save.isHittable { app.swipeUp() }
         XCTAssertTrue(save.isEnabled, app.debugDescription)
         save.tap()
@@ -56,9 +72,14 @@ final class NativeQuickReplyEntryTests: XCTestCase {
         XCTAssertEqual(input.value as? String, "draft\nLater")
         XCTAssertTrue(app.buttons["composer-send"].exists)
         // The text remains editable and has not triggered a send.
-        input.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.85)).tap()
+        let draftEnd = input.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.85))
+        draftEnd.tap()
+        XCTAssertEqual(input.value as? String, "draft\nLater", app.debugDescription)
+        // Position the caret on the last line after focus, rather than assuming
+        // the initial focus gesture collapsed any native selection.
+        draftEnd.tap()
         input.typeText("!")
-        XCTAssertEqual(input.value as? String, "draft\nLater!")
+        XCTAssertEqual(input.value as? String, "draft\nLater!", app.debugDescription)
         openReplies()
         app.buttons["Удалить шаблон Status update"].tap()
         let remove = app.alerts.buttons["Удалить"]
