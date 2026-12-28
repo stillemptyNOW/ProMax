@@ -255,7 +255,7 @@ struct MaxConversation: View {
     @State private var visible = false
     @State private var transcriptJump: NativeTranscriptJump?
     @State private var quickRepliesRoute: NativeQuickReplyRoute?
-    @State private var chatNoteRoute: NativeChatNoteRoute?
+    @StateObject private var chatNotePresentation = NativeChatNotePresentation()
 
     private var currentChatNoteRoom: NativeDraftSendLedger.Room? {
         guard visible,scenePhase == .active,chatNoteAdmission?() == true,chatNoteStore != nil,
@@ -269,7 +269,7 @@ struct MaxConversation: View {
     }
 
     private func allowsChatNote(_ route:NativeChatNoteRoute) -> Bool {
-        chatNoteRoute == route && currentChatNoteRoom == route.room
+        chatNotePresentation.owns(route) && currentChatNoteRoom == route.room
     }
 
     @State private var previewQuickReplies: [String: String] = [:]
@@ -634,13 +634,16 @@ struct MaxConversation: View {
 
     private var notePresentedTranscript: some View {
         presentedTranscript
-            .sheet(item:$chatNoteRoute) { route in
-                if let store=chatNoteStore,allowsChatNote(route) {
+            .sheet(item:$chatNotePresentation.route) { route in
+                // The presented editor reads the live nonce and room in
+                // every admission check. Do not select the sheet structure
+                // from a transient parent render before onAppear.
+                if let store=chatNoteStore {
                     NativeChatNoteView(route:route,store:store,allowed:{ allowsChatNote(route) })
                 } else { ContentUnavailableView("Чат недоступен",systemImage:"lock") }
             }
             .onChange(of:currentChatNoteRoom) { _,room in
-                if let route=chatNoteRoute,route.room != room { chatNoteRoute=nil }
+                if let route=chatNotePresentation.route,route.room != room { chatNotePresentation.route=nil }
             }
     }
 
@@ -651,7 +654,7 @@ struct MaxConversation: View {
                 if let review = toolboxReview, review.source != value { toolboxReview = nil }
                 if !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { recording.cancel() }
             }
-            .onDisappear { visible = false; quickRepliesRoute = nil; chatNoteRoute = nil; recording.cancel(); cancelRemoteSearch() }
+            .onDisappear { visible = false; quickRepliesRoute = nil; chatNotePresentation.route = nil; recording.cancel(); cancelRemoteSearch() }
             .onChange(of:scenePhase) { _, phase in if phase != .active { recording.cancel(); cancelRemoteSearch() } }
     }
 
@@ -732,7 +735,7 @@ struct MaxConversation: View {
             .accessibilityIdentifier("composer-quick-replies")
             if chatNoteAdmission != nil,chatNoteStore != nil {
                 Button("Личная заметка",systemImage:"note.text") {
-                    if let room=currentChatNoteRoom { chatNoteRoute=NativeChatNoteRoute(room:room) }
+                    if let room=currentChatNoteRoom { chatNotePresentation.route=NativeChatNoteRoute(room:room) }
                 }
                 .disabled(currentChatNoteRoom == nil)
                 .accessibilityIdentifier("chat-note-open")

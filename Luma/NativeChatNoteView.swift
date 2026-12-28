@@ -1,5 +1,15 @@
 import SwiftUI
 
+// Sheet content may retain an earlier SwiftUI value-view snapshot. The
+// admission nonce lives in one main-actor reference for the conversation,
+// never in a captured render's optional presentation value.
+@MainActor
+final class NativeChatNotePresentation: ObservableObject {
+    @Published var route: NativeChatNoteRoute? = nil
+
+    func owns(_ candidate: NativeChatNoteRoute) -> Bool { route == candidate }
+}
+
 @MainActor
 struct NativeChatNoteView: View {
     let route: NativeChatNoteRoute

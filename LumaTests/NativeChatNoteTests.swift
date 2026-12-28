@@ -29,6 +29,22 @@ final class NativeChatNoteTests:XCTestCase {
         .init(room:.init(account:owner,generation:generation,chat:chat))
     }
 
+    #if canImport(SwiftUI)
+    @MainActor func testLivePresentationNonceRejectsDismissedOrSupersededEditor() {
+        let presentation = NativeChatNotePresentation()
+        let first = route(), replacement = route()
+        let callback: @MainActor () -> Bool = { presentation.owns(first) }
+        XCTAssertFalse(callback())
+        presentation.route = first
+        XCTAssertTrue(callback())
+        presentation.route = replacement
+        XCTAssertFalse(callback())
+        XCTAssertTrue(presentation.owns(replacement))
+        presentation.route = nil
+        XCTAssertFalse(presentation.owns(replacement))
+    }
+    #endif
+
     @MainActor func testExplicitSaveReadEditAndDeletePerExactAccountChat() async throws {
         let fake=Fake(),store=fake.store
         let a=route(),b=route(901,42),c=route(902,41)
