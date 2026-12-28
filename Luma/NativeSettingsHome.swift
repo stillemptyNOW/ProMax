@@ -713,6 +713,17 @@ private struct SettingsSearchPage<Row:View>: View {
 }
 
 private struct NativeConfirmationSettings: View {
+    @EnvironmentObject private var protection: NativeAppProtection
+    @EnvironmentObject private var session: MaxSession
+    private var scope: NativeAppProtectionPolicy.Scope {
+        guard session.stage == .ready else { return .access }
+        guard let scope = session.chatListConnectionScope else { return .awaitingVerifiedConnection }
+        return .init(owner:scope.owner,generation:scope.generation)
+    }
+    private var verifiedScope: Bool {
+        if case .authenticated = scope { return scope.valid }
+        return false
+    }
     @AppStorage("confirmFirst") private var first = true
     @AppStorage("confirmCalls") private var calls = true
     var body: some View {
@@ -722,6 +733,19 @@ private struct NativeConfirmationSettings: View {
                 Toggle("Подтверждать звонки",isOn:$calls).proMaxRow()
             } footer: {
                 Text("Локальная защита от случайных действий. Подтверждение звонков относится к набору номера. Эти переключатели не изменяют настройки приватности MAX.")
+            }
+            if !ScreenshotFixture.active {
+                Section {
+                    Button(protection.policy.configuration == .enabled ? "Отключить блокировку ProMax" : "Включить блокировку ProMax") {
+                        let action: NativeAppProtectionPolicy.Purpose = protection.policy.configuration == .enabled ? .disable : .enable
+                        Task { await protection.authenticate(action,current:{ scope }) }
+                    }.disabled(protection.busy || !verifiedScope || protection.policy.configuration == .unknown)
+                    if let issue = protection.issue { Text(issue).font(.footnote).foregroundStyle(.secondary) }
+                } header: {
+                    Text("Блокировка приложения")
+                } footer: {
+                    Text("Face ID, Touch ID или код-пароль iPhone. Защита действует на всё приложение и все аккаунты на этом устройстве. После ухода в фон и смены сессии доступ нужно подтвердить снова. Она не шифрует данные и не скрывает системные уведомления.")
+                }
             }
         }.proMaxList().proMaxBars().navigationTitle("Подтверждения")
     }

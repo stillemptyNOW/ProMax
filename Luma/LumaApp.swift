@@ -1,23 +1,30 @@
 import SwiftUI
 import UIKit
+import Combine
 
 // Keep a UIKit cover above the actual application window before iOS takes its
 // task-switcher snapshot. A SwiftUI scenePhase overlay is also present at the
 // root as a conservative fallback. Neither mechanism claims to block active
 // screenshots or recordings.
 private struct PrivacySnapshotAnchor: UIViewRepresentable {
+    let mayReveal: @MainActor () -> Bool
     func makeUIView(context: Context) -> PrivacySnapshotAnchorView {
-        PrivacySnapshotAnchorView(frame: .zero)
+        let view = PrivacySnapshotAnchorView(frame:.zero)
+        view.mayReveal = mayReveal
+        return view
     }
 
     func updateUIView(_ uiView: PrivacySnapshotAnchorView, context: Context) {
-        uiView.maintainCover()
+        uiView.mayReveal = mayReveal
+        uiView.refreshAdmission()
     }
 }
 
 private final class PrivacySnapshotAnchorView: UIView {
     private weak var observedWindow: UIWindow?
     private var covering = true
+    private var lifecycleHidden = true
+    var mayReveal: @MainActor () -> Bool = { false }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -50,24 +57,27 @@ private final class PrivacySnapshotAnchorView: UIView {
         observedWindow = window
         guard let window else { return }
         // A newly attached window starts covered unless it is already active.
-        covering = !isActuallyActive(window)
+        lifecycleHidden = !isActuallyActive(window)
+        covering = lifecycleHidden || !mayReveal()
         if covering { maintainCover() } else { removeCover(from: window) }
     }
 
     // willResignActive occurs before the state has necessarily changed. This
     // installation is immediate, without waiting for a SwiftUI render pass.
     @objc private func appWillHide(_ notification: Notification) {
+        lifecycleHidden = true
         covering = true
         maintainCover()
     }
 
     @objc private func appDidActivate(_ notification: Notification) {
-        revealIfActuallyActive()
+        activated()
     }
 
     @objc private func sceneWillHide(_ notification: Notification) {
         guard let scene = observedWindow?.windowScene,
               let source = notification.object as? UIWindowScene, source === scene else { return }
+        lifecycleHidden = true
         covering = true
         maintainCover()
     }
@@ -75,7 +85,13 @@ private final class PrivacySnapshotAnchorView: UIView {
     @objc private func sceneDidActivate(_ notification: Notification) {
         guard let scene = observedWindow?.windowScene,
               let source = notification.object as? UIWindowScene, source === scene else { return }
-        revealIfActuallyActive()
+        activated()
+    }
+
+    private func activated() {
+        guard let window = observedWindow, isActuallyActive(window) else { return }
+        lifecycleHidden = false
+        refreshAdmission()
     }
 
     private func isActuallyActive(_ window: UIWindow) -> Bool {
@@ -84,9 +100,15 @@ private final class PrivacySnapshotAnchorView: UIView {
     }
 
     private func revealIfActuallyActive() {
-        guard let window = observedWindow, isActuallyActive(window) else { return }
+        guard !lifecycleHidden, let window = observedWindow, isActuallyActive(window), mayReveal() else { return }
         covering = false
         removeCover(from: window)
+    }
+
+    fileprivate func refreshAdmission() {
+        guard let window = observedWindow else { return }
+        if !lifecycleHidden, isActuallyActive(window), mayReveal() { revealIfActuallyActive() }
+        else { covering = true; maintainCover() }
     }
 
     fileprivate func maintainCover() {
@@ -175,6 +197,7 @@ struct ProMaxApp: App {
     @Environment(\.scenePhase) private var phase
     @StateObject private var session = ScreenshotFixture.makeSession()
     @StateObject private var incoming = NativeIncomingCoordinator()
+    @StateObject private var protection = NativeAppProtection()
     @AppStorage("appearance") private var appearance = 0
     @AppStorage(NativeThemePreset.storageKey) private var themePresetRaw = NativeThemePreset.system.rawValue
     // The existing screenshot fixture always begins at the original native
@@ -189,11 +212,30 @@ struct ProMaxApp: App {
     }
     @State private var updates = Updates()
     private var effectiveAppearance: NativeAppearance { ScreenshotFixture.appearanceOverride ?? NativeAppearance(storageValue:appearance) }
+    private var protectionScope: NativeAppProtectionPolicy.Scope {
+        guard session.stage == .ready else { return .access }
+        guard let scope = session.chatListConnectionScope else { return .awaitingVerifiedConnection }
+        return .init(owner:scope.owner,generation:scope.generation)
+    }
+    private var canRecoverProtectedConnection: Bool {
+        session.stage == .ready && !session.busy && protection.permitsConnectionRecovery(protectionScope,active:phase == .active)
+    }
+    private func recoverProtectedConnection() {
+        guard canRecoverProtectedConnection else { return }
+        Task {
+            guard canRecoverProtectedConnection else { return }
+            await session.authenticate()
+        }
+    }
     var body: some Scene {
         WindowGroup {
             let route = session.incomingCallRoute
+            let admitted = protection.permits(protectionScope,active:phase == .active)
             Group {
-                if session.stage == .ready {
+                if !admitted {
+                    NativeAppLockScreen(protection:protection,current:{ protectionScope },
+                        recoverConnection:canRecoverProtectedConnection ? { recoverProtectedConnection() } : nil)
+                } else if session.stage == .ready {
                     NativePrimaryTabs()
                     .alert(item: incoming.unavailableBinding(session)) { call in
                         let name = session.names[call.caller] ?? "MAX \(call.caller)"
@@ -220,7 +262,9 @@ struct ProMaxApp: App {
             .task(id: route) { await incoming.reconcile(session, route: route) }
             .proMaxNativeCallFixture()
             .background {
-                PrivacySnapshotAnchor()
+                // Do not uncover an old admitted tree on activation after a
+                // background relock. A rendered lock shell is safe to reveal.
+                PrivacySnapshotAnchor(mayReveal:{ !admitted || protection.permits(protectionScope,active:UIApplication.shared.applicationState == .active) })
                     .accessibilityHidden(true)
             }
             .overlay {
@@ -238,8 +282,18 @@ struct ProMaxApp: App {
                 }
             }
             .onChange(of:phase) { _, value in
-                if !ScreenshotFixture.active && value == .active && session.stage == .offline { Task { await session.authenticate() } }
+                protection.updateScene(value,current:protectionScope)
+                if !ScreenshotFixture.active && value == .active && session.stage == .offline &&
+                    protection.permits(protectionScope,active:true) { Task { await session.authenticate() } }
             }
+            .onChange(of:protectionScope) { _, value in protection.select(value) }
+            // UIKit and SwiftUI activation can arrive in either order after
+            // system authentication; consume only once both are active.
+            .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in
+                if phase == .active { protection.updateScene(phase,current:protectionScope) }
+            }
+            .task { protection.prepare(scope:protectionScope,scene:phase) }
+            .environmentObject(protection)
             .environmentObject(session)
             .task { if !ScreenshotFixture.active && UserDefaults.standard.bool(forKey:"autoCheck") { await updates.check() } }
             .environment(updates)
