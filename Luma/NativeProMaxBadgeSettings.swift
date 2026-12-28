@@ -45,13 +45,18 @@ struct NativeProMaxBadgeSettings: View {
                         .font(.subheadline).foregroundStyle(.secondary)
                 }.frame(maxWidth:.infinity,alignment:.leading).padding(16).background(panel,in:RoundedRectangle(cornerRadius:18))
                 VStack(alignment:.leading,spacing:12) {
-                    Toggle("Показывать участникам",isOn:Binding(get:{ policy.consent },set:{ value in
-                        guard fixture,phase == .active else { return }
-                        if value { turnOnFixture() } else { policy.confirmedConsent(false,scope:scope) }
-                    })).disabled(!fixture).accessibilityIdentifier("promax-badge-consent")
-                    Text(fixture ? "Только приглашённые участники. Ваши контакты MAX не передаются." :
-                        "Серверная авторизация пока недоступна. Значок выключен; данные не отправляются.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    if fixture {
+                        Toggle("Показывать участникам",isOn:Binding(get:{ policy.consent },set:{ value in
+                            guard fixture,phase == .active else { return }
+                            if value { turnOnFixture() } else { policy.confirmedConsent(false,scope:scope) }
+                        })).accessibilityIdentifier("promax-badge-consent")
+                        Text("Только приглашённые участники. Ваши контакты MAX не передаются.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        Label("Значок выключен",systemImage:"info.circle")
+                        Text("Авторизация на сервере ProMax недоступна. Данные не отправляются.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     if fixture && policy.consent {
                         Button("Принять тестовое приглашение",action:previewConnection)
                             .accessibilityIdentifier("promax-badge-preview-accept")
