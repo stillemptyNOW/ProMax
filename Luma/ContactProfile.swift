@@ -3,9 +3,13 @@ import SwiftUI
 struct MaxContactMetadataRows: View {
     let id: Int
     let registeredAt: Date?
+    var phone: String? = nil
+    var about: String? = nil
+    let canCopy: () -> Bool
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Button {
+                guard canCopy() else { return }
                 UIPasteboard.general.string = String(id)
             } label: {
                 HStack {
@@ -31,6 +35,23 @@ struct MaxContactMetadataRows: View {
                 .accessibilityLabel(Text("Дата регистрации"))
                 .accessibilityValue(Text(date))
                 .accessibilityIdentifier("profile-registration-date")
+            }
+            if let phone {
+                Button {
+                    guard canCopy() else { return }
+                    UIPasteboard.general.string = phone
+                } label: {
+                    HStack { Text("Телефон"); Spacer(); Text(verbatim:phone).monospacedDigit(); Image(systemName:"doc.on.doc") }
+                        .foregroundStyle(.primary)
+                }
+                .accessibilityIdentifier("profile-phone-copy")
+            }
+            if let about {
+                VStack(alignment:.leading,spacing:4) {
+                    Text("О себе").font(.caption).foregroundStyle(.secondary)
+                    Text(verbatim:about).fixedSize(horizontal:false,vertical:true)
+                }
+                .accessibilityIdentifier("profile-about")
             }
         }
     }
@@ -802,6 +823,7 @@ struct MaxContactProfile: View {
     let id: Int
     var knownName: String? = nil
     var showChat = true
+    let profileScope: NativeChatListConnectionScope
     @State private var found: MaxContactMetadata?
     @State private var loading = true
     @State private var failed = false
@@ -821,16 +843,26 @@ struct MaxContactProfile: View {
     private let profileCoordinateSpace = "promax-contact-profile-scroll"
     private let profileTopID = "promax-contact-profile-top"
 
-    init(id: Int, knownName: String? = nil, showChat: Bool = true) {
+    init(id: Int, knownName: String? = nil, showChat: Bool = true, scope: NativeChatListConnectionScope) {
         self.id = id
         self.knownName = knownName
         self.showChat = showChat
+        self.profileScope = scope
     }
 
-    private var name: String? { found?.name ?? knownName }
-    private var hasProfile: Bool { found != nil || knownName != nil }
-    private var knownChat: RemoteChat? { session.chats.values.filter { $0.peer == id }.max { $0.time < $1.time } }
-    private var canOpenChat: Bool { !showChat || knownChat != nil }
+    private var profileCurrent: Bool {
+        session.chatListConnectionScope == profileScope
+    }
+    private var scopedMetadata: MaxContactMetadata? { profileCurrent ? found : nil }
+    private var name: String? { profileCurrent ? (scopedMetadata?.name ?? knownName) : nil }
+    private var hasProfile: Bool { profileCurrent && (scopedMetadata != nil || knownName != nil) }
+    private var knownChat: RemoteChat? {
+        guard profileCurrent else { return nil }
+        let matches = session.chats.values.filter { $0.peer == id && $0.kind == .dialog &&
+            $0.knownMetadata.isSuperset(of:[.kind,.peer]) }
+        return matches.count == 1 ? matches.first : nil
+    }
+    private var canOpenChat: Bool { profileCurrent && (!showChat || knownChat != nil) }
     private var knownMuted: Bool? {
         guard let chat = knownChat, chat.knownMetadata.contains(.muted) else { return nil }
         return chat.muted
@@ -997,7 +1029,10 @@ struct MaxContactProfile: View {
         // directory's tab bar. Keep the system back/interactive-pop control.
         .toolbar(.hidden,for:.tabBar)
         .toolbar(.visible,for:.navigationBar)
-        .onAppear { profileNavigationLease.appear(); profileVisible=true; alertConnection=session.chatListConnectionScope }
+        .onAppear {
+            profileNavigationLease.appear(); profileVisible=true
+            alertConnection = profileCurrent ? profileScope : nil
+        }
         .onDisappear { profileNavigationLease.disappear(); profileVisible=false }
         .toolbarBackground(appearance == .oled ? .hidden : .automatic,for:.navigationBar)
         .toolbar {
@@ -1014,20 +1049,21 @@ struct MaxContactProfile: View {
         .navigationDestination(isPresented:$openingChat) {
             if let chat = knownChat { MaxConversation(chat:chat) }
         }
-        .task(id: "\(session.account):\(id)") {
+        .task(id: profileScope) {
+            guard profileCurrent else { return }
+            let scope = profileScope
             coverExpanded = false
             shortHeroPinned = false
             coverDrag = 0
             found = nil
             loading = true
             failed = false
-            let owner = session.account
-            defer { if owner == session.account && !Task.isCancelled { loading = false } }
+            defer { if session.chatListConnectionScope == scope && !Task.isCancelled { loading = false } }
             do {
                 let result = try await session.contactMetadata(id)
-                if owner == session.account && !Task.isCancelled { found = result }
+                if session.chatListConnectionScope == scope && !Task.isCancelled { found = result }
             } catch {
-                if owner == session.account && !Task.isCancelled { failed = true }
+                if session.chatListConnectionScope == scope && !Task.isCancelled { failed = true }
             }
         }
     }
@@ -1037,7 +1073,9 @@ struct MaxContactProfile: View {
                 VStack(alignment:.leading,spacing:8) {
                     Text("Информация MAX").font(.caption.weight(.medium)).foregroundStyle(.secondary)
                         .padding(.horizontal,4)
-                    MaxContactMetadataRows(id:id,registeredAt:found?.registeredAt)
+                    MaxContactMetadataRows(id:id,registeredAt:scopedMetadata?.registeredAt,
+                                          phone:scopedMetadata?.phone,about:scopedMetadata?.about,
+                                          canCopy:{ profileVisible && alertPhase == .active && profileCurrent })
                         .padding(12).proMaxCard(radius:12)
                     #if DEBUG && targetEnvironment(simulator)
                     if demoContact {
@@ -1047,7 +1085,9 @@ struct MaxContactProfile: View {
                 }
                 .padding(.horizontal,14)
             }
-            if loading { ProgressView("Получение данных MAX…").padding() }
+            if !profileCurrent {
+                ContentUnavailableView("Профиль недоступен",systemImage:"lock",description:Text("Откройте его заново из текущего аккаунта.")).padding()
+            } else if loading { ProgressView("Получение данных MAX…").padding() }
             else if failed { Text("Не удалось получить данные MAX.").foregroundStyle(.secondary).padding() }
             else if !hasProfile { ContentUnavailableView("Пользователь не найден",systemImage:"person.crop.circle.badge.questionmark").padding() }
         }
@@ -1252,6 +1292,7 @@ struct MaxContactProfile: View {
 
     private var messageAction: some View {
         Button {
+            guard profileVisible, alertPhase == .active, canOpenChat else { return }
             if showChat { openingChat = true }
             else { dismiss() }
         } label: {
@@ -1270,7 +1311,7 @@ struct MaxContactProfile: View {
     }
 
     @ViewBuilder private var muteAction: some View {
-        if !ScreenshotFixture.active, let action = session.dialogAlertAction(peer:id),
+        if profileCurrent, !ScreenshotFixture.active, let action = session.dialogAlertAction(peer:id),
            action.connection == alertConnection {
             Menu {
                 Button(action.silenced ? "Снять локальное ограничение" : "Отключить оповещения чата") {
@@ -1290,9 +1331,15 @@ struct MaxContactProfile: View {
 
     private var moreAction: some View {
         Menu {
-            Button("Скопировать ID MAX",systemImage:"doc.on.doc") { UIPasteboard.general.string = String(id) }
+            Button("Скопировать ID MAX",systemImage:"doc.on.doc") {
+                guard profileCurrent, profileVisible, alertPhase == .active else { return }
+                UIPasteboard.general.string = String(id)
+            }
             if let name {
-                Button("Скопировать имя",systemImage:"person") { UIPasteboard.general.string = name }
+                Button("Скопировать имя",systemImage:"person") {
+                    guard profileCurrent, profileVisible, alertPhase == .active else { return }
+                    UIPasteboard.general.string = name
+                }
             }
         } label: {
             ContactProfileActionLabel(title:"Ещё",icon:"ellipsis")
@@ -1305,9 +1352,10 @@ struct MaxContactLookupSheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var session: MaxSession
     let id: Int
+    let scope: NativeChatListConnectionScope
     var body: some View {
         NavigationStack {
-            MaxContactProfile(id: id, knownName: session.names[id])
+            MaxContactProfile(id: id, knownName: session.chatListConnectionScope == scope ? session.names[id] : nil, scope:scope)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } } }
         }
     }

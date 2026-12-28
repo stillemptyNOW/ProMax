@@ -246,7 +246,7 @@ struct NativeMaxHome: View {
                 if isArchivedPeer(id,lease:route.lease) && !route.archivedLookupAcknowledged {
                     ContentUnavailableView("Диалог в локальном архиве",systemImage:"archivebox")
                 } else {
-                    MaxContactLookupSheet(id:id)
+                    MaxContactLookupSheet(id:id,scope:route.lease.connection)
                         .safeAreaInset(edge:.bottom,spacing:0) {
                             if isArchivedPeer(id,lease:route.lease) {
                                 Label("Диалог в архиве на iPhone",systemImage:"archivebox")

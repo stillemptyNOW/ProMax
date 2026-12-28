@@ -50,20 +50,31 @@ private struct Identity: Codable {
 struct MyProfile: View {
     @EnvironmentObject private var session: MaxSession
     @State private var serverMetadata: MaxContactMetadata?
+    let ownScope: NativeChatListConnectionScope
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var visible = false
+
+    init(ownScope: NativeChatListConnectionScope) { self.ownScope = ownScope }
+
+    private var ownCurrent: Bool {
+        session.chatListConnectionScope == ownScope
+    }
 
     private var metadata: MaxContactMetadata? {
-        guard session.stage == .ready, serverMetadata?.id == session.account else { return nil }
+        guard ownCurrent, serverMetadata?.id == session.account else { return nil }
         return serverMetadata
     }
 
     var body: some View {
         List {
             Section("Аккаунт MAX") {
-                if session.stage == .ready && session.account > 0 {
+                if ownCurrent && session.account > 0 {
                     if let name = metadata?.name {
                         Text(name).font(.title2.bold()).proMaxRow()
                     }
-                    MaxContactMetadataRows(id:session.account,registeredAt:metadata?.registeredAt)
+                    MaxContactMetadataRows(id:session.account,registeredAt:metadata?.registeredAt,
+                                           phone:metadata?.phone,about:metadata?.about,
+                                           canCopy:{ ownCurrent && visible && scenePhase == .active })
                         .proMaxRow()
                     #if DEBUG && targetEnvironment(simulator)
                     if ScreenshotFixture.active {
@@ -83,12 +94,17 @@ struct MyProfile: View {
             }
         }
         .proMaxList().proMaxBars().navigationTitle("Мой профиль MAX")
-        .task(id: "\(session.account):\(session.stage == .ready)") {
+        .onAppear {
+            visible = true
+        }
+        .onDisappear { visible = false }
+        .task(id: ownScope) {
             serverMetadata = nil
-            let id = session.account
-            guard session.stage == .ready, id > 0 else { return }
+            guard ownCurrent else { return }
+            let scope = ownScope
+            let id = scope.owner
             let result = try? await session.contactMetadata(id)
-            if session.account == id && session.stage == .ready && !Task.isCancelled {
+            if session.chatListConnectionScope == scope && !Task.isCancelled {
                 serverMetadata = result
             }
         }

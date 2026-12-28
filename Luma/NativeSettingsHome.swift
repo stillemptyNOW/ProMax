@@ -549,8 +549,8 @@ struct NativeSettingsHome: View {
                 }.padding(16)
             }.background(canvas).navigationTitle("ProMax")
         case .ownProfile(let captured):
-            if ownProfileScope.permits(captured,session:session) {
-                MyProfile()
+            if ownProfileScope.permits(captured,session:session), let scope = session.chatListConnectionScope {
+                MyProfile(ownScope:scope)
             } else {
                 unavailableProfile
             }

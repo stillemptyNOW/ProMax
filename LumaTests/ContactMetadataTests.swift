@@ -53,3 +53,26 @@ final class ContactMetadataTests: XCTestCase {
         XCTAssertNotNil(found?.registeredAt)
     }
 }
+
+extension ContactMetadataTests {
+    func testOptionalProfileFieldsOnlyFromExactServerContact() {
+        let response: Fields = ["contacts":[
+            ["id":8,"phone":79991112233,"about":"Другое лицо"] as Fields,
+            ["id":7,"phone":"+79992223344","description":"  Серверное описание  "] as Fields
+        ]]
+        XCTAssertEqual(MaxContactMetadata.exact(response,id:7)?.phone, "+79992223344")
+        XCTAssertEqual(MaxContactMetadata.exact(response,id:7)?.about, "Серверное описание")
+        XCTAssertNil(MaxContactMetadata.exact(["contacts":[["id":7] as Fields]],id:7)?.phone)
+        XCTAssertNil(MaxContactMetadata.exact(["contacts":[["id":7] as Fields]],id:7)?.about)
+        XCTAssertNil(MaxContactMetadata.exact(["error":"rejected","contacts":[["id":7] as Fields]],id:7))
+        XCTAssertNil(MaxContactMetadata.exact(["contacts":[["id":7],["id":7]] as [Fields]],id:7))
+        XCTAssertNil(MaxContactMetadata.exact(["contacts":[["id":true] as Fields]],id:1))
+        for bad in [true, 0, -79992223344, 123.5, "hidden", "+7***", "0000000000", "12 345 678", "1234567890123456"] as [Any] {
+            XCTAssertNil(MaxContactMetadata.phoneText(bad))
+        }
+        XCTAssertEqual(MaxContactMetadata.phoneText(79992223344), "+79992223344")
+        XCTAssertNil(MaxContactMetadata.aboutText(" \n "))
+        XCTAssertNil(MaxContactMetadata.aboutText("unsafe\u{0000}data"))
+        XCTAssertNil(MaxContactMetadata.aboutText(String(repeating:"x",count:2049)))
+    }
+}

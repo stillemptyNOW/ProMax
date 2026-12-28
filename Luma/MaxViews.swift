@@ -242,6 +242,7 @@ struct MaxConversation: View {
     @State private var checkedBookmarkPage = false
     @State private var previewAvatarMeasurement = ConversationAvatarMeasurement()
     @State private var profileDestination: ConversationProfileDestination?
+    @State private var groupProfileDestination: NativeGroupProfileRoute?
     @State private var search = ""
     @State private var delayedList = false
     @State private var draftRoom: NativeDraftSendLedger.Room?
@@ -290,6 +291,12 @@ struct MaxConversation: View {
         ConversationProfileDestination.authorized(
             visibleChat:chat,viewRoom:draftRoom,currentRoom:session.draftLedger.room(chat:chat.id),
             currentChat:session.chats[chat.id],owner:session.account,ready:session.stage == .ready)
+    }
+
+    private var authorizedGroupProfile: NativeGroupProfileRoute? {
+        NativeGroupProfileRoute.authorized(visible:chat,room:draftRoom,
+            currentRoom:session.draftLedger.room(chat:chat.id),current:session.chats[chat.id],
+            connection:session.chatListConnectionScope)
     }
 
     private var draftStatus: NativeDraftSendLedger.Status? {
@@ -561,8 +568,12 @@ struct MaxConversation: View {
             .searchable(text:$search,prompt:"Поиск на устройстве · Enter для MAX")
             .navigationDestination(item:$profileDestination) { route in
                 if authorizedProfileDestination == route, let currentChat = session.chats[route.room.chat] {
-                    MaxContactProfile(id:route.peer,knownName:session.names[route.peer] ?? currentChat.title,showChat:false)
+                    MaxContactProfile(id:route.peer,knownName:session.names[route.peer] ?? currentChat.title,showChat:false,
+                                      scope:.init(owner:route.room.account,generation:route.room.generation))
                 }
+            }
+            .navigationDestination(item:$groupProfileDestination) { route in
+                if authorizedGroupProfile == route { NativeGroupProfile(route:route) }
             }
             .toolbar(.hidden,for:.tabBar)
             // The scroll surface can underlap the real material header. Do not
@@ -615,18 +626,23 @@ struct MaxConversation: View {
         draftLifecycle
             .onChange(of:session.account) { _,_ in
                 profileDestination = nil
+                groupProfileDestination = nil
                 recording.cancel()
                 resetConfirmation()
             }
             .onChange(of:session.stage) { _, stage in
                 if stage != .ready {
                     profileDestination = nil
+                    groupProfileDestination = nil
                     recording.cancel()
                     resetConfirmation()
                 } else { refreshDraft() }
             }
             .onChange(of:authorizedProfileDestination) { _, current in
                 if let destination = profileDestination, current != destination { profileDestination = nil }
+            }
+            .onChange(of:authorizedGroupProfile) { _, current in
+                if let destination = groupProfileDestination, current != destination { groupProfileDestination = nil }
             }
             .onChange(of:session.callInbox.current?.id) { _, id in if id != nil { recording.cancel() } }
             .task { await session.history(chat.id); if !Task.isCancelled { checkedBookmarkPage=true } }
@@ -728,6 +744,14 @@ struct MaxConversation: View {
             }
             .frame(width:44,height:44)
             .fixedSize(horizontal:true,vertical:true)
+        } else if let route = authorizedGroupProfile, let current = session.chats[route.room.chat] {
+            Button {
+                guard visible, scenePhase == .active, authorizedGroupProfile == route else { return }
+                groupProfileDestination = route
+            } label: { ConversationHeaderAvatar(name:current.title) }
+            .buttonStyle(ConversationProfileButtonStyle()).controlSize(.large)
+            .accessibilityLabel("Информация о чате")
+            .accessibilityIdentifier("conversation-group-profile")
         } else if chat.peer == nil {
             ConversationHeaderAvatar(name:chat.title).accessibilityHidden(true)
         } else {
@@ -968,14 +992,17 @@ struct MaxDirectory: View {
         NavigationStack {
             List {
                 Button { local = true } label: { Label("Контакты на устройстве",systemImage:"iphone") }
-                if session.stage == .ready {
+                if let scope = session.chatListConnectionScope {
                     Section(ScreenshotFixture.active ? "MAX · тестовая сцена" : "MAX") {
                         if let id = MaxContactMetadata.parseID(query) {
-                            Button("Найти пользователя MAX по ID \(id)") { lookupContact = ContactLookupID(id:id) }
+                            Button("Найти пользователя MAX по ID \(id)") {
+                                guard session.chatListConnectionScope == scope else { return }
+                                lookupContact = ContactLookupID(id:id,connection:scope)
+                            }
                         }
                         ForEach(matches,id:\.self) { id in
                             let label = session.names[id] ?? String(id)
-                            NavigationLink { MaxContactProfile(id:id,knownName:label) } label: {
+                            NavigationLink { MaxContactProfile(id:id,knownName:label,scope:scope) } label: {
                                 HStack(spacing:10) {
                                     ContactInitialAvatar(name:label,size:38)
                                     Text(label).font(.subheadline.weight(.medium))
@@ -986,10 +1013,10 @@ struct MaxDirectory: View {
                 } else { Text("Для загрузки контактов войдите в MAX в разделе «Чаты».") }
             }.proMaxList().proMaxBars(tabBar:true).navigationTitle("Контакты").navigationBarTitleDisplayMode(.inline).searchable(text:$query,prompt:"Имя или ID")
             .onSubmit(of:.search) {
-                if session.stage == .ready, let id = MaxContactMetadata.parseID(query) { lookupContact = ContactLookupID(id:id) }
+                if let scope = session.chatListConnectionScope, let id = MaxContactMetadata.parseID(query) { lookupContact = ContactLookupID(id:id,connection:scope) }
             }
         }.sheet(isPresented:$local) { PeopleView().proMaxPresentation() }
-         .sheet(item:$lookupContact) { MaxContactLookupSheet(id:$0.id).proMaxPresentation() }
+         .sheet(item:$lookupContact) { MaxContactLookupSheet(id:$0.id,scope:$0.connection).proMaxPresentation() }
     }
 }
 
