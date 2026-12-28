@@ -37,10 +37,21 @@ final class NativeForwardUITests: XCTestCase {
         image.lifetime = .keepAlways
         add(image)
         review.tap()
-        XCTAssertTrue(app.buttons["Переслать сейчас"].waitForExistence(timeout:5))
-        app.buttons["Отмена"].tap()
-        XCTAssertTrue(review.isEnabled)
-        app.buttons["Закрыть"].tap()
+        let confirmation = app.alerts["Переслать сообщение?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout:5))
+        let send = confirmation.buttons["Переслать сейчас"]
+        let cancel = confirmation.buttons["Отмена"]
+        XCTAssertTrue(send.waitForExistence(timeout:5))
+        XCTAssertTrue(cancel.waitForExistence(timeout:5) && cancel.isHittable)
+        cancel.tap()
+        XCTAssertTrue(confirmation.waitForNonExistence(timeout:5))
+        XCTAssertTrue(review.isEnabled && review.isHittable)
+        XCTAssertTrue(review.label.contains("2"))
+        XCTAssertFalse(send.exists)
+        let close = element("forward-close")
+        XCTAssertTrue(close.waitForExistence(timeout:5) && close.isHittable)
+        close.tap()
         XCTAssertTrue(review.waitForNonExistence(timeout:5))
+        XCTAssertTrue(element("conversation-contact-profile").waitForExistence(timeout:5))
     }
 }

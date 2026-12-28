@@ -73,6 +73,7 @@ struct NativeForwardSheet: View {
                     } else {
                         Button { dismiss() } label: { Image(systemName: "xmark.circle.fill") }
                             .accessibilityLabel("Закрыть")
+                            .accessibilityIdentifier("forward-close")
                     }
                 }
             }
@@ -137,7 +138,9 @@ struct NativeForwardSheet: View {
             .buttonStyle(.borderedProminent)
             .accessibilityIdentifier("forward-review")
             .disabled(choices.isEmpty || sending)
-            .confirmationDialog("Переслать сообщение?",isPresented:$confirm,titleVisibility:.visible) {
+            // iOS 26 compact confirmation dialogs can omit their cancel button.
+            // Forwarding is consequential; keep both actions explicit in an alert.
+            .alert("Переслать сообщение?",isPresented:$confirm) {
                 Button("Переслать сейчас") {
                     let targets = choices
                     guard !targets.isEmpty, !sending, task == nil else { return }
