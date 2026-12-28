@@ -173,6 +173,21 @@ enum ContactHeroMotion {
         return verticalCoverDrag(direction) != 0
     }
 
+    enum NativePanIntent: Equatable { case ignore, vertical, consumeAvatar }
+
+    // iOS 26's full-content back pan competes with horizontal avatar
+    // movement. Claim only the avatar's nonvertical drag without ever
+    // changing artwork state. Information and screen-edge gestures remain
+    // available to navigation; older systems retain the vertical-only path.
+    static func nativePanIntent(lane:DragLane,translation:CGSize,velocity:CGSize,
+                                protectsContentPop:Bool) -> NativePanIntent {
+        guard lane != .ignored,translation.width.isFinite,translation.height.isFinite else { return .ignore }
+        let direction = translation == .zero ? velocity : translation
+        guard direction.width.isFinite,direction.height.isFinite,direction != .zero else { return .ignore }
+        if permitsNativePanStart(translation:translation,velocity:velocity) { return .vertical }
+        return protectsContentPop && lane == .avatar ? .consumeAvatar : .ignore
+    }
+
     static func expansion(expanded:Bool,drag:CGFloat,pull:CGFloat,instant:Bool) -> CGFloat {
         if instant { return expanded ? 1 : 0 }
         let direct = clamp(abs(drag)/150)
@@ -255,6 +270,7 @@ private struct ContactProfileTouchObserver: UIViewRepresentable {
         private weak var panTouch: UITouch?
         private var panAdmission: ContactHeroMotion.DragAdmission?
         private var progress: ContactHeroMotion.PanProgress?
+        private var panIntent: ContactHeroMotion.NativePanIntent = .ignore
         private lazy var pan: UIPanGestureRecognizer = {
             let r = UIPanGestureRecognizer(target:self,action:#selector(handlePan(_:)))
             r.maximumNumberOfTouches = 1
@@ -295,6 +311,7 @@ private struct ContactProfileTouchObserver: UIViewRepresentable {
             progress = nil
             panAdmission = nil
             panTouch = nil
+            panIntent = .ignore
             scroll = nil
         }
 
@@ -323,17 +340,44 @@ private struct ContactProfileTouchObserver: UIViewRepresentable {
             return true
         }
 
+        // Find the owning navigation controller through the public
+        // responder chain. Never replace or disable its delegate/recognizers.
+        private var contentPop: UIGestureRecognizer? {
+            guard #available(iOS 26.0,*) else { return nil }
+            var responder:UIResponder? = scroll
+            while let current = responder {
+                if let nav = current as? UINavigationController {
+                    return nav.interactiveContentPopGestureRecognizer
+                }
+                if let controller = current as? UIViewController,let nav = controller.navigationController {
+                    return nav.interactiveContentPopGestureRecognizer
+                }
+                responder = current.next
+            }
+            return nil
+        }
+
         func gestureRecognizerShouldBegin(_ gestureRecognizer:UIGestureRecognizer) -> Bool {
             guard gestureRecognizer === pan else { return true }
-            guard let window = scroll?.window,panAdmission != nil else { clearPan(); return false }
+            guard let window = scroll?.window,let admission = panAdmission else { clearPan(); return false }
             let translation = pan.translation(in:window)
             let velocity = pan.velocity(in:window)
-            let eligible = ContactHeroMotion.permitsNativePanStart(
+            panIntent = ContactHeroMotion.nativePanIntent(lane:admission.lane,
                 translation:CGSize(width:translation.x,height:translation.y),
-                velocity:CGSize(width:velocity.x,height:velocity.y))
+                velocity:CGSize(width:velocity.x,height:velocity.y),
+                protectsContentPop:contentPop != nil)
             // Failure in .possible may not deliver a target-action callback.
-            if !eligible { clearPan() }
-            return eligible
+            if panIntent == .ignore { clearPan(); return false }
+            return true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,
+                               shouldBeRequiredToFailBy other:UIGestureRecognizer) -> Bool {
+            // Dynamic dependency makes ONLY the full-content nav pan wait
+            // for the local observer. The separate screen-edge back gesture
+            // is not included. Non-avatar horizontal pans promptly fail.
+            guard gestureRecognizer === pan,let contentPop else { return false }
+            return other === contentPop
         }
 
         func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,
@@ -344,6 +388,15 @@ private struct ContactProfileTouchObserver: UIViewRepresentable {
 
         @objc private func handlePan(_ sender:UIPanGestureRecognizer) {
             guard let window = scroll?.window else { clearPan(); return }
+            // The chosen intent is latched at recognition. A sideways
+            // avatar drag can bend later but must never become expansion.
+            if panIntent == .consumeAvatar {
+                switch sender.state {
+                case .ended,.cancelled,.failed: clearPan()
+                default: break
+                }
+                return
+            }
             let point = sender.translation(in:window)
             let translation = CGSize(width:point.x,height:point.y)
             switch sender.state {
@@ -360,6 +413,7 @@ private struct ContactProfileTouchObserver: UIViewRepresentable {
                 progress = nil
                 panAdmission = nil
                 panTouch = nil
+                panIntent = .ignore
                 let velocity = sender.velocity(in:window)
                 let predicted = CGSize(width:translation.width+velocity.x*0.12,
                                        height:translation.height+velocity.y*0.12)
@@ -375,6 +429,7 @@ private struct ContactProfileTouchObserver: UIViewRepresentable {
             progress = nil
             panAdmission = nil
             panTouch = nil
+            panIntent = .ignore
             if hadProgress { observer.panCancelled() }
         }
 

@@ -39,6 +39,26 @@ final class ContactHeroPanTests: XCTestCase {
         XCTAssertTrue(accepts(.zero,CGSize(width:0,height:-500)))
     }
 
+    func testContentPopArbitrationConsumesOnlyNonverticalAvatarPan() {
+        func intent(_ lane:ContactHeroMotion.DragLane,_ delta:CGSize,_ velocity:CGSize = .zero,
+                    protected:Bool = true) -> ContactHeroMotion.NativePanIntent {
+            ContactHeroMotion.nativePanIntent(lane:lane,translation:delta,velocity:velocity,
+                                               protectsContentPop:protected)
+        }
+        let sideways = CGSize(width:84,height:-9)
+        XCTAssertEqual(intent(.avatar,sideways),.consumeAvatar)
+        XCTAssertEqual(intent(.avatar,CGSize(width:8,height:8)),.consumeAvatar)
+        XCTAssertEqual(intent(.avatar,.zero,CGSize(width:500,height:0)),.consumeAvatar)
+        XCTAssertEqual(intent(.information,sideways),.ignore)
+        XCTAssertEqual(intent(.ignored,sideways),.ignore)
+        XCTAssertEqual(intent(.avatar,sideways,protected:false),.ignore)
+        XCTAssertEqual(intent(.avatar,CGSize(width:0,height:-90)),.vertical)
+        XCTAssertEqual(intent(.information,CGSize(width:0,height:100)),.vertical)
+        XCTAssertEqual(intent(.avatar,.zero),.ignore)
+        XCTAssertEqual(intent(.avatar,CGSize(width:CGFloat.nan,height:0)),.ignore)
+        XCTAssertEqual(intent(.avatar,.zero,CGSize(width:0,height:CGFloat.infinity)),.ignore)
+    }
+
     func testNativeRecognizerSamplesUseTouchDownAdmissionAndFreshProgress() {
         // The UIKit adapter captures hit admission before the native pan or
         // interactive artwork moves; no SwiftUI GestureState lifecycle is used.

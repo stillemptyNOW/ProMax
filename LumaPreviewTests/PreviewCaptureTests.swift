@@ -547,6 +547,19 @@ final class PreviewCaptureTests: XCTestCase {
                       "Tapping the pinned title must scroll to the actual compact cover")
         if title.exists { XCTAssertFalse(title.isHittable) }
         _ = registration(on:app,id:4,scroll:scroll)
+        // The new content-pan arbitration must not suppress the separate
+        // leading-screen-edge system back gesture. Finish the profile test
+        // by returning to the same actual contacts navigation stack.
+        if #available(iOS 26.0,*) {
+            let frame = app.frame
+            let origin = app.coordinate(withNormalizedOffset:CGVector(dx:0,dy:0))
+            let from = origin.withOffset(CGVector(dx:2,dy:frame.height*0.55))
+            let to = origin.withOffset(CGVector(dx:frame.width*0.8,dy:frame.height*0.55))
+            from.press(forDuration:0.08,thenDragTo:to)
+            XCTAssertTrue(app.navigationBars["Контакты"].waitForExistence(timeout:5),
+                          "Leading-edge navigation must still return to contacts")
+            XCTAssertFalse(scroll.exists)
+        }
     }
 
     @MainActor func testCallHistory() {
