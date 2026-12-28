@@ -23,7 +23,8 @@ internal data class OfflineUiSnapshot(
     val incoming: Boolean = false,
     val calls: List<CallRecord> = emptyList(),
     val contacts: Map<Long, ContactMetadata> = emptyMap(),
-    val folderFixture: OfflineFolderFixture? = null
+    val folderFixture: OfflineFolderFixture? = null,
+    val badgeFixture: Boolean = false
 )
 
 // Isolated rendering only: the production ChatFolders reducer/GET272 decoder

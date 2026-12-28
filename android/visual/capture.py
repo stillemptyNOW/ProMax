@@ -33,6 +33,9 @@ SCENES = [
     ("demo-profile", "Макет · Дополнительные поля", "Контакты"),
     ("channels", "Кино и музыка", None),
     ("archive-selection", "Выбрано: 1", None),
+    ("badge-optin", "Ожидается отдельная авторизация ProMax", "Настройки"),
+    ("badge-confirmed", "Участник ProMax", "Настройки"),
+    ("badge-revoked", "Значок скрыт", "Настройки"),
 ]
 
 
@@ -397,6 +400,22 @@ def capture():
             adb("shell", "input", "keyevent", "KEYCODE_BACK")
             node("Настройки по ссылке", allow_merged=True)
             node("Мой профиль MAX · ID 901", allow_merged=True)
+        elif scene.startswith("badge-"):
+            tap("ProMax", allow_merged=True)
+            tap("Значок ProMax", allow_merged=True)
+            node("Тестовые данные · без сети", allow_merged=True)
+            node("Значок скрыт", allow_merged=True)
+            tap("Показывать значок ProMax", allow_merged=True)
+            node("Ожидается отдельная авторизация ProMax", allow_merged=True)
+            if scene != "badge-optin":
+                tap("Подтвердить в тестовом сеансе", allow_merged=True)
+                node("Показ включён", allow_merged=True)
+                node("Участник ProMax", allow_merged=True)
+                if scene == "badge-revoked":
+                    tap("Показывать значок ProMax", allow_merged=True)
+                    node("Значок скрыт", allow_merged=True)
+                    absent("Участник ProMax", anchor="Значок скрыт")
+                    absent("Показ включён", anchor="Значок скрыт")
         elif scene == "demo-media":
             for label in ("Фото", "Видео", "Стикер", "Файл", "Голосовое"):
                 node(label, allow_merged=True)
@@ -440,6 +459,7 @@ def capture():
                     package=PKG, data="synthetic / no network permission",
                     launcher_anr_recoveries=launcher_recoveries,
                     folder_fixture="Synthetic GET272 via actual FolderWire; account-scoped in-memory archive; restore/rearchive and filter interactions asserted",
+                    badge_fixture="Synthetic opt-in, independently scoped fictitious service response and revoke; no network or MAX mapping",
                     appearance="oled", theme_source="screenshots-only persisted OLED Black preference; OLED-only explanatory text on actual appearance page",
                     system_night_mode=night_mode,
                     viewport_density=adb("shell","wm","density"), viewport_size=adb("shell","wm","size"),

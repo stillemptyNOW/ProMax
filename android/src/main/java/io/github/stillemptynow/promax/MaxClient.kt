@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
 import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -51,6 +52,29 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     val exhausted = mutableStateMapOf<Long,Boolean>()
     val fetching = mutableStateMapOf<Long,Boolean>()
     private var foreground = false
+    private val badgePolicy = ProMaxBadgePolicy(SystemClock::elapsedRealtime)
+    private var badgeRevision by mutableIntStateOf(0)
+    private var badgeAccountPolicy:AccountScopePolicy? = null
+    val syntheticBadgeDemo get() = offlineUi?.badgeFixture == true
+    private fun badgeOnline() = foreground && stage==Stage.READY && !busy && self>0L && (syntheticBadgeDemo || (offlineUi==null && verifiedGeneration==generation))
+    fun badgeDisplay():ProMaxBadgePolicy.Display {
+        @Suppress("UNUSED_VARIABLE") val revision=badgeRevision
+        return badgePolicy.display(badgeOnline())
+    }
+    fun badgeConsent(enabled:Boolean) {
+        if (!badgeOnline()) { badgePolicy.revoke(); badgeRevision++; return }
+        badgePolicy.consent(enabled); badgeRevision++
+    }
+    // Only the isolated fixtures APK can exercise the fictional authorized response path.
+    fun badgeFixtureConfirm() {
+        if (!syntheticBadgeDemo || !badgeOnline()) return
+        val own="pm_"+"1".repeat(32)
+        val related="pm_"+"2".repeat(32)
+        badgePolicy.begin(ProMaxBadgePolicy.Action.AUTH)?.let { check(badgePolicy.acceptedSession(it,own,"A".repeat(43),900,"promax.badge.v1")) } ?: return
+        badgePolicy.begin(ProMaxBadgePolicy.Action.CONSENT)?.let { check(badgePolicy.acceptedConsent(it)) }
+        badgePolicy.begin(ProMaxBadgePolicy.Action.LOOKUP,related)?.let { check(badgePolicy.acceptedLookup(it,related,"promax-fox","white",false,30)) }
+        badgeRevision++
+    }
     private var offlineWindow by mutableStateOf<DisconnectHistory?>(null)
     var offlineAvailable by mutableStateOf(false)
         private set
@@ -58,6 +82,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         foreground = value
         if (!value) {
             revokeChatAccess()
+            badgePolicy.revoke(); badgeRevision++
             discardOffline()
         }
     }
@@ -225,6 +250,14 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
             openRoom = snapshot.openRoom
             incoming = snapshot.incoming
             calls = snapshot.calls
+            if (snapshot.badgeFixture) {
+                check(stage==Stage.READY && self>0L)
+                val policy=AccountScopePolicy(emptySet())
+                val attempt=checkNotNull(policy.begin(AccountScopePolicy.LoginKind.Add))
+                val verified=checkNotNull(policy.validate(attempt,self))
+                badgePolicy.bind(policy,checkNotNull(policy.activate(verified,self)))
+                badgeAccountPolicy=policy
+            }
             snapshot.folderFixture?.let { fixture ->
                 check(stage == Stage.READY && self > 0L)
                 val session = fixture.open(self,generation,rooms.keys)
@@ -241,6 +274,7 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
     }
 
     private fun close() {
+        badgeAccountPolicy?.deactivate(); badgeAccountPolicy=null; badgePolicy.clear(); badgeRevision++
         discardOffline()
         sendGate.disconnect(generation)
         sendRevision++
@@ -525,6 +559,8 @@ internal class MaxClient(private val app:Application): AndroidViewModel(app) {
         choices = emptyList()
         verifiedGeneration = current
         self = verifiedOwner
+        badgeAccountPolicy=attempt.policy
+        badgePolicy.bind(attempt.policy,checkNotNull(attempt.policy.activeScope))
         deletions.bind(verifiedOwner,current)
         deletionRevision++
         alerts = runCatching { prefs.getBoolean("alerts.$verifiedOwner",false) }.getOrDefault(false)

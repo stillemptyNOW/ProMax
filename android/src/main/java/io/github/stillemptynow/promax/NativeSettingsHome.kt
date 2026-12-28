@@ -47,6 +47,7 @@ private enum class SettingsPage(
     Notifications("Уведомления","Фоновое соединение, оповещения","звук фон доставка уведомлений",Icons.Default.Notifications,Color(0xffd94348)),
     Chats("Чаты","Приветствие и прочтение","приветствие сообщения отметки прочтение приватность",Icons.Default.Email,Color(0xff168572)),
     Appearance("Оформление","Тема и порядок вкладок","тёмная темная клавиатура OLED Black таббар вкладки",Icons.Default.Settings,Color(0xff605cdc)),
+    Badge("Значок ProMax","По желанию","лиса значок связь участник",Icons.Default.Info,Color(0xff535765)),
     Transfer("Настройки по ссылке","Экспорт и импорт","перенос данных настройки ссылка",Icons.Default.Share,Color(0xff366384)),
     Website("Сайт ProMax","Информация о проекте","проект",Icons.Default.Info,Color(0xff535765));
 
@@ -151,7 +152,7 @@ internal fun NativeSettingsHome(
                     else SettingsGroup(results,showDetails=true,onSelect=::select)
                 } else if (route == SettingsRoute.Brand) {
                     SettingsBrandRow(version,onClick=null)
-                    SettingsGroup(listOf(SettingsPage.Appearance,SettingsPage.Transfer,SettingsPage.Website),onSelect=::select)
+                    SettingsGroup(listOf(SettingsPage.Appearance,SettingsPage.Badge,SettingsPage.Transfer,SettingsPage.Website),onSelect=::select)
                 } else when(page) {
                     null -> {
                         SettingsProfileHero(knownName,owner,profileEnabled,::openOwnProfile,
@@ -210,6 +211,7 @@ internal fun NativeSettingsHome(
                         ProMaxSectionTitle("Порядок вкладок")
                         TabOrderControls(tabOrder,!busy,onOrderChange)
                     }
+                    SettingsPage.Badge -> NativeBadgeSettings(client,profileEnabled && !busy)
                     SettingsPage.Notifications -> SettingsNotifications(client)
                     SettingsPage.Transfer -> NativeSettingsTransfer(
                         current=current,busy=busy,onApply=onApply,alwaysExpanded=true

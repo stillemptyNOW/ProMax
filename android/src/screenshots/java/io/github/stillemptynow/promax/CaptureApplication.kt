@@ -53,7 +53,7 @@ internal class CaptureApplication : ProMaxApplication(), OfflineUiSnapshotSource
             "offline" -> return OfflineUiSnapshot(Stage.OFFLINE)
         }
         require(name in setOf("rooms", "conversation", "incoming", "contacts", "calls", "settings", "profile", "self-profile",
-            "demo-media", "demo-security", "demo-profile", "demo-rooms", "channels", "archive-selection"))
+            "demo-media", "demo-security", "demo-profile", "demo-rooms", "channels", "archive-selection", "badge-optin", "badge-confirmed", "badge-revoked"))
         val time = 1767100200000L
         val viewer = 901L
         val peer = 902L
@@ -116,7 +116,8 @@ internal class CaptureApplication : ProMaxApplication(), OfflineUiSnapshotSource
             // Fixed invented profile dates. These are isolated screenshots, not real MAX IDs.
             contacts = mapOf(viewer to ContactMetadata(viewer,"Саша",1751284800000L),
                 peer to ContactMetadata(peer,"Мира",1753995600000L)),
-            folderFixture=fixture
+            folderFixture=fixture,
+            badgeFixture=name in setOf("badge-optin","badge-confirmed","badge-revoked")
         )
     }
 }
