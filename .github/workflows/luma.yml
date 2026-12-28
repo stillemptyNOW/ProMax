@@ -303,20 +303,24 @@ jobs:
               file = source / filename
               if file.parent != source or not file.is_file() or file.is_symlink():
                   continue
-              # Keep failed keyboard evidence separate from required Preview-*.
-              # The diagnostic image can never satisfy a required screen gate.
-              if "Diagnostic-ComposerKeyboard-Screen" in name:
+              # Diagnostic attachments never satisfy required Preview-*.
+              diagnostic_stages = ("ComposerKeyboard", "Avatar-Sideways", "Avatar-Upward")
+              screen = next((f"Diagnostic-{stage}-Screen" for stage in diagnostic_stages
+                             if f"Diagnostic-{stage}-Screen" in name), None)
+              if screen:
                   if file.stat().st_size <= 16 * 1024 * 1024 and file.read_bytes()[:8] == bytes.fromhex("89504e470d0a1a0a"):
-                      shutil.copyfile(file, output / "Diagnostic-ComposerKeyboard-Screen.png")
+                      shutil.copyfile(file, output / (screen + ".png"))
                   continue
-              if "Diagnostic-ComposerKeyboard-AX" in name:
+              hierarchy = next((f"Diagnostic-{stage}-AX" for stage in diagnostic_stages
+                                if f"Diagnostic-{stage}-AX" in name), None)
+              if hierarchy:
                   if file.stat().st_size <= 64 * 1024:
                       try:
                           detail = file.read_text(encoding="utf-8")
                       except (OSError, UnicodeError):
                           pass
                       else:
-                          (output / "Diagnostic-ComposerKeyboard-AX.txt").write_text(detail[:16000])
+                          (output / (hierarchy + ".txt")).write_text(detail[:16000])
                   continue
               if file.read_bytes()[:8] != bytes.fromhex("89504e470d0a1a0a"):
                   continue

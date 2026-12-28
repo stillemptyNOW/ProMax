@@ -442,18 +442,41 @@ final class PreviewCaptureTests: XCTestCase {
             let to=origin.withOffset(CGVector(dx:end.x-screen.minX,dy:end.y-screen.minY))
             from.press(forDuration:0.08,thenDragTo:to)
         }
+        // A missing AX button used to abort the value lookup before any
+        // failure evidence was emitted. Record only on failure; a missing
+        // button must still fail the original compact/expanded gate.
+        func avatarFailure(_ stage:String,detail:String) {
+            let screenshot = XCTAttachment(screenshot:XCUIScreen.main.screenshot())
+            screenshot.name = "Diagnostic-Avatar-" + stage + "-Screen"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+            let anyHero = element("profile-hero-toggle",on:app)
+            func state(_ element:XCUIElement) -> String {
+                guard element.exists else { return "missing" }
+                return "frame=\(element.frame), hittable=\(element.isHittable)"
+            }
+            let description = detail + "\nprofile nav=\(app.navigationBars["Профиль MAX"].exists), scroll=\(state(scroll)), cover=\(state(cover)), button=\(state(hero)), anyRole=\(state(anyHero))\n"
+                + app.debugDescription
+            let hierarchy = XCTAttachment(string:String(description.prefix(16000)))
+            hierarchy.name = "Diagnostic-Avatar-" + stage + "-AX"
+            hierarchy.lifetime = .keepAlways
+            add(hierarchy)
+        }
+        let sidewaysStart=hero.frame
         dragAvatar(y:0.74,dx:84,dy:-9)
-        XCTAssertEqual(hero.value as? String,"Свёрнуто","A sideways drag must not open the avatar")
+        let sidewaysValue=hero.exists ? hero.value as? String : nil
+        if sidewaysValue != "Свёрнуто" {
+            avatarFailure("Sideways",detail:"start=\(sidewaysStart), dx=84, dy=-9, value=\(String(describing:sidewaysValue))")
+        }
+        XCTAssertEqual(sidewaysValue,"Свёрнуто","A sideways drag must not open the avatar")
+        let upwardStart=hero.frame
         dragAvatar(y:0.74,dx:0,dy:-90)
         let expanded = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@", "Развёрнуто"),object:hero)
         let outcome=XCTWaiter.wait(for:[expanded],timeout:5)
         if outcome != .completed {
-            let failureScreenshot=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
-            failureScreenshot.name="Diagnostic-AvatarUpwardPan"
-            failureScreenshot.lifetime = .keepAlways
-            add(failureScreenshot)
+            avatarFailure("Upward",detail:"start=\(upwardStart), dx=0, dy=-90, outcome=\(outcome)")
         }
-        XCTAssertEqual(outcome,.completed,"Actual avatar gesture did not expand: toggle \(hero.frame), value \(String(describing:hero.value)), scroll \(scroll.frame)")
+        XCTAssertEqual(outcome,.completed,"Actual avatar gesture did not expand")
         let expandedWidth = app.frame.width * 0.82
         let geometry = XCTNSPredicateExpectation(predicate:NSPredicate { object,_ in
             guard let element = object as? XCUIElement else { return false }
