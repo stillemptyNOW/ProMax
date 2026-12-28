@@ -744,11 +744,12 @@ struct MaxConversation: View {
             }
             .frame(width:44,height:44)
             .fixedSize(horizontal:true,vertical:true)
-        } else if let route = authorizedGroupProfile, let current = session.chats[route.room.chat] {
+        } else if let route = authorizedGroupProfile,
+                  let title = session.chats[route.room.chat]?.verifiedGroupTitle?.title {
             Button {
                 guard visible, scenePhase == .active, authorizedGroupProfile == route else { return }
                 groupProfileDestination = route
-            } label: { ConversationHeaderAvatar(name:current.title) }
+            } label: { ConversationHeaderAvatar(name:title) }
             .buttonStyle(ConversationProfileButtonStyle()).controlSize(.large)
             .accessibilityLabel("Информация о чате")
             .accessibilityIdentifier("conversation-group-profile")

@@ -18,6 +18,8 @@ struct RemoteChat: Identifiable {
     var previewMessageID: Int? = nil
     // Actual server chat.type only. Unknown/partial data is not inferred.
     var kind: NativeListChatKind? = nil
+    // Distinct from the chat-list title, which may fall back to a participant.
+    var verifiedGroupTitle: NativeGroupTitleProof? = nil
     var knownMetadata: Set<Metadata> = []
     var liveMetadata: Set<Metadata> = []
 }
@@ -316,6 +318,12 @@ enum SessionKey {
     private func revokeCallConnection() {
         verifiedCallConnection = nil
         callInbox.current = nil
+        // The authenticated group-title witness belongs to this incarnation.
+        if chats.values.contains(where: { $0.verifiedGroupTitle != nil }) {
+            chats = chats.mapValues { chat in
+                var copy = chat; copy.verifiedGroupTitle = nil; return copy
+            }
+        }
     }
     @Published private(set) var draftLedger = NativeDraftSendLedger()
 
@@ -1007,6 +1015,32 @@ enum SessionKey {
                     entry.time = current.time
                     entry.preview = current.preview
                     entry.previewMessageID = current.previewMessageID
+                }
+            }
+            // Chat-list fallback labels are not group/channel metadata.
+            // A title proof can be minted only from an explicit server title
+            // and matching type, or updated through an already proven type.
+            let titleScope = NativeChatListConnectionScope(owner:account,generation:generation)
+            let reportedKind = NativeListChatKind.parse(type)
+            if let kind = entry.kind, kind == .group || kind == .channel, entry.peer == nil,
+               item["type"] == nil || reportedKind == kind {
+                let prior = chats[id]?.verifiedGroupTitle
+                let previous = prior.flatMap {
+                    $0.scope == titleScope && $0.kind == kind ? $0 : nil
+                }
+                if let explicit = item["title"] as? String,
+                   !explicit.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                   reportedKind == kind || previous != nil {
+                    if entry.title == explicit {
+                        entry.verifiedGroupTitle = .init(scope:titleScope,kind:kind,title:explicit)
+                    } else if let previous, entry.title == previous.title {
+                        // An older snapshot did not replace the authoritative title.
+                        entry.verifiedGroupTitle = previous
+                    }
+                } else if item["title"] == nil {
+                    // Partial updates may preserve an existing exact proof,
+                    // but a participant fallback can never create one.
+                    entry.verifiedGroupTitle = previous
                 }
             }
             if entry.peer == nil || entry.peerReadMark == nil {

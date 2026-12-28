@@ -1,5 +1,12 @@
 import SwiftUI
 
+// Authenticated explicit title; never the participant-derived list label.
+struct NativeGroupTitleProof: Equatable {
+    let scope: NativeChatListConnectionScope
+    let kind: NativeListChatKind
+    let title: String
+}
+
 // Only known non-dialog type and title from the exact authenticated
 // conversation. No new history, member roster, attachments or network.
 struct NativeGroupProfileRoute: Hashable {
@@ -14,7 +21,9 @@ struct NativeGroupProfileRoute: Hashable {
               let connection, connection.owner == room.account, connection.generation == room.generation,
               let current, current.id == room.chat, current.peer == nil,
               current.knownMetadata.isSuperset(of:[.kind,.title]),
-              let kind = current.kind, visible.kind == kind, kind == .group || kind == .channel else { return nil }
+              let kind = current.kind, visible.kind == kind, kind == .group || kind == .channel,
+              let proof = current.verifiedGroupTitle, proof.scope == connection, proof.kind == kind,
+              !proof.title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return nil }
         return .init(room:room,kind:kind.rawValue)
     }
 
@@ -39,13 +48,13 @@ struct NativeGroupProfile: View {
 
     var body: some View {
         List {
-            if let chat = current {
+            if let chat = current, let title = chat.verifiedGroupTitle?.title {
                 Section(route.title) {
                     HStack(spacing:12) {
                         Image(systemName:route.kind == NativeListChatKind.channel.rawValue ? "megaphone.fill" : "person.2.fill")
                             .font(.title2).frame(width:60,height:60).background(.thinMaterial,in:Circle())
                             .accessibilityHidden(true)
-                        Text(verbatim:chat.title).font(.title2.bold()).fixedSize(horizontal:false,vertical:true)
+                        Text(verbatim:title).font(.title2.bold()).fixedSize(horizontal:false,vertical:true)
                     }.proMaxRow()
                     Button {
                         guard phase == .active, current != nil else { return }
