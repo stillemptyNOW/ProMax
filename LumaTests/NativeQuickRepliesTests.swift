@@ -17,6 +17,8 @@ final class NativeQuickRepliesTests: XCTestCase {
         let captured = { presentation.admits(first, currentRoom: room) }
         XCTAssertFalse(captured())
         presentation.route = first
+        XCTAssertFalse(captured(), "A navigation request is not a mounted destination")
+        XCTAssertTrue(presentation.didAppear(first, currentRoom: first.room))
         XCTAssertTrue(captured())
         room = nil
         XCTAssertFalse(captured())
@@ -24,6 +26,8 @@ final class NativeQuickRepliesTests: XCTestCase {
         let replacement = NativeQuickReplyRoute(room: first.room)
         presentation.route = replacement
         XCTAssertFalse(captured())
+        XCTAssertFalse(presentation.admits(replacement, currentRoom: room))
+        XCTAssertTrue(presentation.didAppear(replacement, currentRoom: replacement.room))
         XCTAssertTrue(presentation.admits(replacement, currentRoom: room))
         presentation.route = nil
         XCTAssertFalse(presentation.admits(replacement, currentRoom: room))
@@ -39,6 +43,9 @@ final class NativeQuickRepliesTests: XCTestCase {
         XCTAssertThrowsError(try store.load(route, allowed: allowed))
         XCTAssertEqual(reads, 0)
         presentation.route = route
+        XCTAssertThrowsError(try store.load(route, allowed: allowed))
+        XCTAssertEqual(reads, 0)
+        XCTAssertTrue(presentation.didAppear(route, currentRoom: route.room))
         let empty = try store.load(route, allowed: allowed)
         XCTAssertEqual(reads, 1)
         presentation.route = nil
@@ -47,6 +54,87 @@ final class NativeQuickRepliesTests: XCTestCase {
                                               route: route, allowed: allowed))
         XCTAssertEqual(reads, 1)
         XCTAssertEqual(writes, 0)
+    }
+
+    @MainActor func testComposerNavigationRequestWaitsForExactMountedChild() async throws {
+        let (_, initial) = try context()
+        let presentation = NativeQuickReplyPresentation()
+        XCTAssertFalse(presentation.request(currentRoom: nil))
+        XCTAssertTrue(presentation.request(currentRoom: initial.room))
+        let route = try XCTUnwrap(presentation.route)
+        XCTAssertFalse(presentation.request(currentRoom: initial.room))
+        XCTAssertFalse(presentation.admits(route, currentRoom: initial.room))
+        presentation.presenterDidAppear() // duplicate appearance before departure
+        XCTAssertEqual(presentation.route, route)
+        presentation.presenterDidDisappear() // underlying chat is pushed away
+        XCTAssertEqual(presentation.route, route)
+        XCTAssertFalse(presentation.admits(route, currentRoom: initial.room))
+        XCTAssertTrue(presentation.didAppear(route, currentRoom: route.room))
+        XCTAssertTrue(presentation.admits(route, currentRoom: initial.room))
+        presentation.presenterDidAppear() // e.g. cancelled interactive return
+        XCTAssertTrue(presentation.admits(route, currentRoom: initial.room))
+        presentation.close(route)
+        XCTAssertNil(presentation.route)
+        XCTAssertNil(presentation.mounted)
+        XCTAssertFalse(presentation.admits(route, currentRoom: initial.room))
+    }
+
+    @MainActor func testAbandonedPushCannotReopenAndLateChildCannotCloseReplacement() async throws {
+        let (_, context) = try context()
+        let presentation = NativeQuickReplyPresentation()
+        XCTAssertTrue(presentation.request(currentRoom: context.room))
+        let abandoned = try XCTUnwrap(presentation.route)
+        presentation.presenterDidDisappear()
+        presentation.presenterDidAppear()
+        XCTAssertNil(presentation.route)
+        XCTAssertFalse(presentation.didAppear(abandoned, currentRoom: abandoned.room))
+        XCTAssertTrue(presentation.request(currentRoom: context.room))
+        let current = try XCTUnwrap(presentation.route)
+        XCTAssertNotEqual(abandoned, current)
+        XCTAssertTrue(presentation.didAppear(current, currentRoom: current.room))
+        XCTAssertFalse(presentation.didAppear(abandoned, currentRoom: abandoned.room))
+        presentation.close(abandoned)
+        XCTAssertTrue(presentation.admits(current, currentRoom: context.room))
+        presentation.route = nil // system back/pop binding writes nil
+        XCTAssertNil(presentation.mounted)
+    }
+
+    @MainActor func testPendingAndMountedRouteRevocationCannotSurviveRoomGenerationChange() async throws {
+        let (_, oldRoom) = try context()
+        let (_, replacementRoom) = try context(generation: 2)
+        let presentation = NativeQuickReplyPresentation()
+        XCTAssertTrue(presentation.request(currentRoom: oldRoom.room))
+        let first = try XCTUnwrap(presentation.route)
+        presentation.reconcile(currentRoom: replacementRoom.room)
+        XCTAssertNil(presentation.route)
+        XCTAssertFalse(presentation.didAppear(first, currentRoom: first.room))
+        XCTAssertTrue(presentation.request(currentRoom: oldRoom.room))
+        let second = try XCTUnwrap(presentation.route)
+        XCTAssertTrue(presentation.didAppear(second, currentRoom: second.room))
+        presentation.reconcile(currentRoom: nil)
+        XCTAssertNil(presentation.mounted)
+        XCTAssertFalse(presentation.admits(second, currentRoom: oldRoom.room))
+        XCTAssertFalse(presentation.didAppear(second, currentRoom: second.room))
+    }
+
+    @MainActor func testInitiallyInvalidChildCannotMountOrReviveAndLateMountCannotRevokeNewRoute() async throws {
+        let (_, initial) = try context()
+        let (_, other) = try context(generation: 2)
+        let presentation = NativeQuickReplyPresentation()
+        XCTAssertTrue(presentation.request(currentRoom: initial.room))
+        let missing = try XCTUnwrap(presentation.route)
+        XCTAssertFalse(presentation.didAppear(missing, currentRoom: nil))
+        XCTAssertNil(presentation.route)
+        XCTAssertFalse(presentation.didAppear(missing, currentRoom: initial.room))
+        XCTAssertTrue(presentation.request(currentRoom: initial.room))
+        let mismatched = try XCTUnwrap(presentation.route)
+        XCTAssertFalse(presentation.didAppear(mismatched, currentRoom: other.room))
+        XCTAssertNil(presentation.route)
+        XCTAssertTrue(presentation.request(currentRoom: other.room))
+        let current = try XCTUnwrap(presentation.route)
+        XCTAssertTrue(presentation.didAppear(current, currentRoom: other.room))
+        XCTAssertFalse(presentation.didAppear(missing, currentRoom: nil))
+        XCTAssertTrue(presentation.admits(current, currentRoom: other.room))
     }
 
     @MainActor func testCRUDRoundTripAndIsolation() async throws {

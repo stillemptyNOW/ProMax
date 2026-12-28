@@ -36,7 +36,7 @@ enum NativeQuickReplyError: Error, Equatable {
     }
 }
 
-struct NativeQuickReplyRoute: Identifiable, Equatable {
+struct NativeQuickReplyRoute: Identifiable, Hashable {
     let room: NativeDraftSendLedger.Room
     let id = UUID()
 

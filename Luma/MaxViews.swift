@@ -275,8 +275,11 @@ struct MaxConversation: View {
 
     @State private var previewQuickReplies: [String: String] = [:]
 
-    private var currentQuickReplyRoom: NativeDraftSendLedger.Room? {
-        guard visible, scenePhase == .active, session.stage == .ready,
+    // Visibility is required to request a push from the composer. The chat
+    // itself disappears during that push; the destination may use the same
+    // live room only after its exact route has appeared (not just requested).
+    private var quickReplyAdmissionRoom: NativeDraftSendLedger.Room? {
+        guard scenePhase == .active, session.stage == .ready,
               session.callInbox.current == nil, !recording.busy, let draftRoom,
               session.chats[draftRoom.chat] != nil, draftRoom.chat == chat.id,
               session.account == draftRoom.account,
@@ -284,8 +287,16 @@ struct MaxConversation: View {
         return draftRoom
     }
 
+    private var currentQuickReplyRoom: NativeDraftSendLedger.Room? {
+        guard visible, quickReplyPresentation.route == nil,
+              profileDestination == nil, groupProfileDestination == nil,
+              chatNotePresentation.route == nil, toolboxReview == nil, !delayedList,
+              attachmentReview == nil, wallpaper == nil, !confirm, !askSearch else { return nil }
+        return quickReplyAdmissionRoom
+    }
+
     private func allowsQuickReplies(_ route: NativeQuickReplyRoute) -> Bool {
-        quickReplyPresentation.admits(route, currentRoom: currentQuickReplyRoom)
+        quickReplyPresentation.admits(route, currentRoom: quickReplyAdmissionRoom)
     }
 
     private var quickReplyStore: NativeQuickReplyStore {
@@ -597,6 +608,12 @@ struct MaxConversation: View {
             .navigationDestination(item:$groupProfileDestination) { route in
                 if authorizedGroupProfile == route { NativeGroupProfile(route:route) }
             }
+            .navigationDestination(item:$quickReplyPresentation.route) { route in
+                NativeQuickRepliesView(route: route, store: quickReplyStore,
+                    presentation: quickReplyPresentation,
+                    currentRoom: { quickReplyAdmissionRoom },
+                    insert: { insertQuickReply($0, route: route) })
+            }
             .toolbar(.hidden,for:.tabBar)
             // The scroll surface can underlap the real material header. Do not
             // paint an opaque OLED navigation-bar slab behind its three controls.
@@ -623,14 +640,8 @@ struct MaxConversation: View {
             .onChange(of:toolboxActive) { _,active in if !active { toolboxReview = nil } }
             .onChange(of:toolboxEnabled) { _,enabled in if !enabled { toolboxReview = nil } }
             .sheet(isPresented:$delayedList) { DelayedList(chat:chat.id).proMaxPresentation() }
-            .sheet(item:$quickReplyPresentation.route) { route in
-                NativeQuickRepliesView(route: route, store: quickReplyStore,
-                    presentation: quickReplyPresentation,
-                    currentRoom: { currentQuickReplyRoom },
-                    insert: { insertQuickReply($0, route: route) })
-            }
-            .onChange(of:currentQuickReplyRoom) { _, room in
-                if let route = quickReplyPresentation.route, route.room != room { quickReplyPresentation.route = nil }
+            .onChange(of:quickReplyAdmissionRoom) { _, room in
+                quickReplyPresentation.reconcile(currentRoom: room)
             }
     }
 
@@ -651,13 +662,26 @@ struct MaxConversation: View {
 
     private var draftLifecycle: some View {
         notePresentedTranscript
-            .onAppear { visible = true; refreshDraft() }
+            .onAppear {
+                quickReplyPresentation.presenterDidAppear()
+                visible = true; refreshDraft()
+            }
             .onChange(of:text) { _,value in
                 if let review = toolboxReview, review.source != value { toolboxReview = nil }
                 if !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { recording.cancel() }
             }
-            .onDisappear { visible = false; quickReplyPresentation.route = nil; chatNotePresentation.route = nil; recording.cancel(); cancelRemoteSearch() }
-            .onChange(of:scenePhase) { _, phase in if phase != .active { recording.cancel(); cancelRemoteSearch() } }
+            .onDisappear {
+                // A pushed quick-reply destination owns its own mounting and
+                // dismissal. Other composer actions still require this view.
+                visible = false; quickReplyPresentation.presenterDidDisappear()
+                chatNotePresentation.route = nil; recording.cancel(); cancelRemoteSearch()
+            }
+            .onChange(of:scenePhase) { _, phase in
+                if phase != .active {
+                    quickReplyPresentation.reconcile(currentRoom: nil)
+                    recording.cancel(); cancelRemoteSearch()
+                }
+            }
     }
 
     private var connectionLifecycle: some View {
@@ -732,10 +756,10 @@ struct MaxConversation: View {
         Menu {
             Button("Быстрые ответы", systemImage: "text.bubble") {
                 guard let room = currentQuickReplyRoom else { return }
-                // The editor sheet owns its own inputs. Retire the chat's
-                // keyboard before presenting it from the composer menu.
+                // Retire the chat's keyboard and push through its existing
+                // navigation stack; do not present a sheet from a native menu.
                 composerFocused = false
-                quickReplyPresentation.route = NativeQuickReplyRoute(room: room)
+                quickReplyPresentation.request(currentRoom: room)
             }
             .disabled(currentQuickReplyRoom == nil)
             .accessibilityIdentifier("composer-quick-replies")

@@ -1,13 +1,54 @@
 import SwiftUI
 
-// Keep the sheet identity in a reference shared by the presenter and its
-// content. A captured parent View can otherwise read the pre-presentation
-// @State value while SwiftUI builds the initial sheet graph.
+// A Menu action pushes into the existing chat NavigationStack instead of
+// requesting a second modal presentation during menu/keyboard dismissal.
+// The request alone does not grant access: the exact destination must appear.
 @MainActor final class NativeQuickReplyPresentation: ObservableObject {
-    @Published var route: NativeQuickReplyRoute?
+    @Published var route: NativeQuickReplyRoute? {
+        didSet { if route != oldValue { mounted = nil; presenterDeparted = false } }
+    }
+    @Published private(set) var mounted: NativeQuickReplyRoute?
+    private var presenterDeparted = false
+
+    @discardableResult
+    func request(currentRoom: NativeDraftSendLedger.Room?) -> Bool {
+        guard let currentRoom, route == nil else { return false }
+        route = NativeQuickReplyRoute(room: currentRoom)
+        return true
+    }
+
+    @discardableResult
+    func didAppear(_ candidate: NativeQuickReplyRoute, currentRoom: NativeDraftSendLedger.Room?) -> Bool {
+        guard route == candidate else { return false }
+        guard currentRoom == candidate.room else { close(candidate); return false }
+        mounted = candidate
+        return true
+    }
 
     func admits(_ candidate: NativeQuickReplyRoute, currentRoom: NativeDraftSendLedger.Room?) -> Bool {
-        route == candidate && currentRoom == candidate.room
+        route == candidate && mounted == candidate && currentRoom == candidate.room
+    }
+
+    func close(_ candidate: NativeQuickReplyRoute) {
+        guard route == candidate else { return }
+        route = nil
+    }
+
+    func reconcile(currentRoom: NativeDraftSendLedger.Room?) {
+        if let route, route.room != currentRoom { close(route) }
+    }
+
+    // Returning after an unmounted/abandoned push may not replay the request.
+    // A mounted destination keeps its nonce until it actually disappears
+    // (an interactive back gesture can be cancelled).
+    func presenterDidDisappear() {
+        presenterDeparted = route != nil
+    }
+
+    func presenterDidAppear() {
+        guard presenterDeparted else { return }
+        presenterDeparted = false
+        if mounted == nil { route = nil }
     }
 }
 
@@ -18,7 +59,7 @@ import SwiftUI
     let currentRoom: () -> NativeDraftSendLedger.Room?
     let insert: (String) -> Bool
 
-    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var session: MaxSession
     @Environment(\.scenePhase) private var phase
     @State private var snapshot: NativeQuickReplySnapshot?
     @State private var problem: String?
@@ -33,28 +74,39 @@ import SwiftUI
     }
 
     private var active: Bool {
-        phase == .active && presentation.admits(route, currentRoom: currentRoom())
+        phase == .active && session.stage == .ready && session.account == route.room.account &&
+        session.callInbox.current == nil && NativeQuickReplyRoute.allowed(route.room, ledger: session.draftLedger) &&
+        presentation.admits(route, currentRoom: currentRoom())
     }
 
     var body: some View {
-        NavigationStack { navigationContent }
-            .proMaxPresentation()
-            // Initial graph evaluation can precede sheet presentation and
-            // keyboard resignation. Keep content fail-closed until admitted,
-            // but do not immediately dismiss an unadmitted first render.
-            .onAppear(perform: reload)
+        navigationContent
+            .toolbar(.hidden, for: .tabBar)
+            .proMaxCanvas()
+            // Initial graph evaluation may precede the actual navigation.
+            // Neither the route request nor an unmounted render can read.
+            .onAppear {
+                if presentation.didAppear(route, currentRoom: currentRoom()), active {
+                    reload()
+                } else {
+                    // Initial admission can fail before an onChange transition
+                    // ever arrives. Retire this nonce instead of allowing an
+                    // old pending request to revive when the room returns.
+                    clear(); presentation.close(route)
+                }
+            }
             .onChange(of: active) { _, valid in
                 if valid { reload() }
-                else { clear(); dismiss() }
+                else { clear(); presentation.close(route) }
             }
-            .onDisappear(perform: clear)
+            .onDisappear { clear(); presentation.close(route) }
     }
 
     private var navigationContent: some View {
         authorizedContent
             .navigationTitle("Быстрые ответы")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Закрыть") { presentation.close(route) } } }
             .alert("Удалить шаблон?", isPresented: Binding(get: { pendingDelete != nil },
                                                             set: { if !$0 { pendingDelete = nil } }),
                    presenting: pendingDelete) { item in
@@ -137,7 +189,7 @@ import SwiftUI
                 guard let snapshot, active else { return }
                 do {
                     let text = try store.selected(item, expected: snapshot, route: route, allowed: { active })
-                    if insert(text) { dismiss() }
+                    if insert(text) { presentation.close(route) }
                     else { problem = NativeQuickReplyError.unavailable.message }
                 } catch { failure(error) }
             } label: {
