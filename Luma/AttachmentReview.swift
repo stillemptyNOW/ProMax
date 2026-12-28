@@ -171,6 +171,7 @@ struct AttachmentReview: View {
     @State private var account: Int
     @State private var generation: Int
     @State private var recipient: Int
+    private var room: NativeDraftSendLedger.Room { .init(account:account,generation:generation,chat:recipient) }
     let notify: Bool
 
     init(chat: RemoteChat, account: Int, generation: Int, notify: Bool) {
@@ -201,19 +202,36 @@ struct AttachmentReview: View {
                         }
                         Text("\(item.name) · \(item.bytes.count) Б")
                         if AttachmentTransfer.verifiedHosts.isEmpty {
-                            Text("Только просмотр. Адреса загрузки MAX пока не подтверждены.")
+                            Text("Отправка файла в MAX недоступна. Адреса загрузки не подтверждены.")
                         }
                         if operation != nil { ProgressView("Ожидание подтверждения MAX") }
                         else {
-                            Button(notify ? "Отправить отдельно" : "Отправить отдельно без звука") { send(item) }
-                                .disabled(!current || ScreenshotFixture.active || AttachmentTransfer.verifiedHosts.isEmpty)
+                            if !item.photo {
+                                if session.reviewedTextDraft(item,in:room) != nil {
+                                    Button("Добавить текст в черновик") {
+                                        guard current, !ScreenshotFixture.active, operation == nil,
+                                              selection.item?.bytes == item.bytes,
+                                              session.appendReviewedText(item,in:room) else { return }
+                                        close()
+                                    }
+                                    .disabled(!current || ScreenshotFixture.active)
+                                    .accessibilityIdentifier("attachment-append-text")
+                                } else {
+                                    Text("Для вставки нужен непустой текст без форматирования. Лимит черновика при вставке — 4096 единиц UTF-16.")
+                                        .font(.footnote).foregroundStyle(.secondary)
+                                }
+                            }
+                            if !AttachmentTransfer.verifiedHosts.isEmpty {
+                                Button(notify ? "Отправить отдельно" : "Отправить отдельно без звука") { send(item) }
+                                    .disabled(!current || ScreenshotFixture.active)
+                            }
                             Button("Выбрать другое") { selection.reset() }
                         }
                     } else if selection.loading { ProgressView() }
                     else {
                         Text("JPEG или PNG до 5 МиБ, TXT в UTF-8 до 256 КиБ. Фото будет сохранено в копии до 2048 пикселей.")
                         if AttachmentTransfer.verifiedHosts.isEmpty {
-                            Text("Только локальный просмотр. Отправка появится после проверки адресов загрузки MAX.")
+                            Text("Файлы остаются на устройстве. Текст из TXT можно добавить в черновик после просмотра.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                         Button("Фото") { if current && !ScreenshotFixture.active { photos = true } }
