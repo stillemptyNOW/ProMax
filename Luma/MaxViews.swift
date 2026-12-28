@@ -226,6 +226,7 @@ struct ConversationRowIdentity: Hashable {
 struct MaxConversation: View {
     @EnvironmentObject var session: MaxSession
     @Environment(\.proMaxAppearance) private var appearance
+    @Environment(\.proMaxThemePreset) private var themePreset
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let chat: RemoteChat
     var bookmarkJump: BookmarkJump? = nil
@@ -437,10 +438,10 @@ struct MaxConversation: View {
         VStack(spacing:4) {
             if let reply {
                 HStack(spacing:8) {
-                    Capsule().fill(Color.accentColor).frame(width:2,height:34)
+                    Capsule().fill(themePreset.accent(fallback:.accentColor)).frame(width:2,height:34)
                     VStack(alignment:.leading,spacing:2) {
-                        if reply.sender == session.account { Text("Вы").font(.caption.bold()).foregroundStyle(Color.accentColor) }
-                        else if let author = session.names[reply.sender] { Text(author).font(.caption.bold()).foregroundStyle(Color.accentColor) }
+                        if reply.sender == session.account { Text("Вы").font(.caption.bold()).foregroundStyle(themePreset.accent(fallback:.accentColor)) }
+                        else if let author = session.names[reply.sender] { Text(author).font(.caption.bold()).foregroundStyle(themePreset.accent(fallback:.accentColor)) }
                         Text(reply.text).font(.subheadline).lineLimit(1)
                     }
                     Spacer(minLength:4)
@@ -745,7 +746,7 @@ struct MaxConversation: View {
         Image(systemName:symbol).font(.system(size:20,weight:.medium))
             .foregroundStyle(filled || appearance == .oled ? Color.white : Color.primary)
             .frame(width:44,height:44)
-            .background(filled ? Color.accentColor : composerFill,in:Circle())
+            .background(filled ? themePreset.controlFill(fallback:.accentColor) : composerFill,in:Circle())
             .overlay(Circle().strokeBorder(composerBorder,lineWidth:filled ? 0 : 0.8))
             .contentShape(Circle())
     }

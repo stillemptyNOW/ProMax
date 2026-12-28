@@ -28,11 +28,112 @@ enum NativeAppearance: String, CaseIterable, Hashable {
     }
 }
 
+// Device-local appearance preference. The ten IDs and source RGB values are
+// the existing Flutter ProMax preset catalog, not user-supplied colors.
+struct NativeThemeRGB: Equatable {
+    let hex: UInt32
+    var red: Double { Double((hex >> 16) & 255) / 255 }
+    var green: Double { Double((hex >> 8) & 255) / 255 }
+    var blue: Double { Double(hex & 255) / 255 }
+
+    private static func linear(_ value: Double) -> Double {
+        value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+    }
+    var luminance: Double {
+        0.2126 * Self.linear(red) + 0.7152 * Self.linear(green) + 0.0722 * Self.linear(blue)
+    }
+    func contrast(with background: Self) -> Double {
+        (max(luminance,background.luminance) + 0.05) / (min(luminance,background.luminance) + 0.05)
+    }
+
+    // Adjust only toward black/white, returning the first contrast-safe sRGB
+    // value. Pairs below use neutral app surfaces; 100 is a guaranteed bound.
+    func adjusted(against background: Self, toward target: Self, minimum: Double) -> Self {
+        if contrast(with:background) >= minimum { return self }
+        func mix(_ a: Double, _ b: Double, _ t: Double) -> UInt32 {
+            UInt32(((a + (b-a)*t)*255).rounded())
+        }
+        for step in 1...100 {
+            let t = Double(step)/100
+            let candidate = Self(hex:(mix(red,target.red,t)<<16) | (mix(green,target.green,t)<<8) | mix(blue,target.blue,t))
+            if candidate.contrast(with:background) >= minimum { return candidate }
+        }
+        return target
+    }
+}
+
+enum NativeThemePreset: String, CaseIterable, Hashable {
+    case system, graphite, aurora, sunset, ocean, forest, neon, sakura, winter, night
+
+    static let storageKey = "native.themePreset.v1"
+    static func restore(_ raw: String?) -> Self { raw.flatMap(Self.init(rawValue:)) ?? .system }
+
+    var title: String {
+        switch self {
+        case .system: return "Системная"
+        case .graphite: return "Графит"
+        case .aurora: return "Аврора"
+        case .sunset: return "Закат"
+        case .ocean: return "Океан"
+        case .forest: return "Лес"
+        case .neon: return "Неон"
+        case .sakura: return "Сакура"
+        case .winter: return "Зима"
+        case .night: return "Звёздная ночь"
+        }
+    }
+
+    var accentHex: UInt32? {
+        switch self {
+        case .system: return nil
+        case .graphite: return 0xE4E4EA
+        case .aurora: return 0x7B5CFF
+        case .sunset: return 0xFF6B4A
+        case .ocean: return 0x1FA2FF
+        case .forest: return 0x2E9E6B
+        case .neon: return 0x00E5FF
+        case .sakura: return 0xFF8FB8
+        case .winter: return 0x8EC5FF
+        case .night: return 0x5B6CFF
+        }
+    }
+
+    var previewHex: [UInt32] {
+        switch self {
+        case .system: return [0x8C9EFF,0x4DB6AC]
+        case .graphite: return [0x2A2C33,0x050506]
+        case .aurora: return [0x7B5CFF,0x22D3EE]
+        case .sunset: return [0xFF7A45,0xFF3D8B]
+        case .ocean: return [0x1FA2FF,0x12D8FA]
+        case .forest: return [0x2E9E6B,0x0B3D2E]
+        case .neon: return [0x00E5FF,0xFF00C8]
+        case .sakura: return [0xFF8FB8,0xC2185B]
+        case .winter: return [0x8EC5FF,0x2F5FB8]
+        case .night: return [0x1B1F4B,0x000000]
+        }
+    }
+
+    // Dynamic foreground and button fill are different roles: a luminous
+    // dark-mode accent is not a suitable background for white caption text.
+    func foreground(dark: Bool, highContrast: Bool = false) -> NativeThemeRGB? {
+        guard let accentHex else { return nil }
+        let background = NativeThemeRGB(hex:dark ? 0x1C1C1E : 0xF2F2F7)
+        return NativeThemeRGB(hex:accentHex).adjusted(against:background,
+            toward:NativeThemeRGB(hex:dark ? 0xFFFFFF : 0x000000),minimum:highContrast ? 7 : 4.5)
+    }
+    func whiteTextFill(highContrast: Bool = false) -> NativeThemeRGB? {
+        guard let accentHex else { return nil }
+        return NativeThemeRGB(hex:accentHex).adjusted(against:NativeThemeRGB(hex:0xFFFFFF),
+            toward:NativeThemeRGB(hex:0x000000),minimum:highContrast ? 7 : 4.5)
+    }
+}
+
 struct NativeSettingsPatch: Equatable {
     var showGreeting: Bool? = nil
     var confirmFirst: Bool? = nil
     var confirmCalls: Bool? = nil
     var appearance: NativeAppearance? = nil
+    var themePreset: NativeThemePreset? = nil
 
     fileprivate var fields: [String: Any] {
         var result: [String: Any] = [:]
@@ -40,6 +141,7 @@ struct NativeSettingsPatch: Equatable {
         if let confirmFirst { result["confirmFirst"] = confirmFirst }
         if let confirmCalls { result["confirmCalls"] = confirmCalls }
         if let appearance { result["appearance"] = appearance.rawValue }
+        if let themePreset { result["themePreset"] = themePreset.rawValue }
         return result
     }
 }
@@ -181,7 +283,7 @@ enum NativeSettingsLink {
         guard !settings.fields.isEmpty else { throw TransferError.malformed }
         // Keep existing v1 links readable by older native clients. OLED is a
         // new capability and must not be silently mapped to ordinary dark.
-        let version = settings.appearance == .oled ? 2 : 1
+        let version = settings.themePreset != nil ? 3 : (settings.appearance == .oled ? 2 : 1)
         let bytes = try TransferJSON.encode(["format":"ProMaxNativeSettings", "version":version, "settings":settings.fields], limit:maxLength)
         let link = prefixes[0] + "native\(version)." + base64url(bytes)
         guard link.utf8.count <= maxLength else { throw TransferError.tooLarge }
@@ -189,26 +291,30 @@ enum NativeSettingsLink {
     }
 
     static func preview(_ link: String, supportsAppearance: Bool) throws -> NativeSettingsPreview {
-        try preview(link, supportedAppearances: supportsAppearance ? Set(NativeAppearance.allCases) : [])
+        try preview(link, supportedAppearances: supportsAppearance ? Set(NativeAppearance.allCases) : [],
+                    supportedThemePresets:supportsAppearance ? Set(NativeThemePreset.allCases) : [])
     }
 
-    static func preview(_ link: String, supportedAppearances: Set<NativeAppearance>) throws -> NativeSettingsPreview {
+    static func preview(_ link: String, supportedAppearances: Set<NativeAppearance>,
+                        supportedThemePresets: Set<NativeThemePreset> = Set(NativeThemePreset.allCases)) throws -> NativeSettingsPreview {
         guard link.utf8.count <= maxLength else { throw TransferError.tooLarge }
         let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let prefix = prefixes.first(where: { trimmed.hasPrefix($0) }) else { throw TransferError.unsupported }
         let fragment = String(trimmed.dropFirst(prefix.count))
-        let nativeVersion = fragment.hasPrefix("native1.") ? 1 : fragment.hasPrefix("native2.") ? 2 : 0
+        let nativeVersion = fragment.hasPrefix("native1.") ? 1 : fragment.hasPrefix("native2.") ? 2 : fragment.hasPrefix("native3.") ? 3 : 0
         guard nativeVersion != 0 || fragment.hasPrefix("v1.") else { throw TransferError.unsupported }
         let payload = String(fragment.dropFirst(nativeVersion != 0 ? 8 : 3))
         guard !payload.isEmpty, payload.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95 }),
               let bytes = Data(base64Encoded: payload.replacingOccurrences(of:"-",with:"+").replacingOccurrences(of:"_",with:"/") + String(repeating:"=",count:(4-payload.count%4)%4)), base64url(bytes) == payload else { throw TransferError.malformed }
-        let document = try TransferJSON.object(bytes, limit:maxLength, exactVersion:nativeVersion == 2 ? "2" : "1")
+        let document = try TransferJSON.object(bytes, limit:maxLength, exactVersion:String(max(nativeVersion,1)))
         guard let settings = document["settings"] as? [String: Any], !settings.isEmpty else { throw TransferError.malformed }
-        if nativeVersion == 0 { return try legacy(document, settings, supportedAppearances:supportedAppearances) }
+        if nativeVersion == 0 { return try legacy(document, settings, supportedAppearances:supportedAppearances, supportedThemePresets:supportedThemePresets) }
         guard Set(document.keys) == ["format","version","settings"],
               document["format"] as? String == "ProMaxNativeSettings" else { throw TransferError.malformed }
-        // Version 2 is reserved for an OLED-bearing native document.
-        guard (nativeVersion == 2) == (settings["appearance"] as? String == "oled") else { throw TransferError.unsupported }
+        // Versions 1 and 2 retain their exact prior meaning. Version 3
+        // requires a named theme; it can also carry OLED or other old fields.
+        guard (nativeVersion == 3) == (settings["themePreset"] != nil),
+              nativeVersion == 3 || ((nativeVersion == 2) == (settings["appearance"] as? String == "oled")) else { throw TransferError.unsupported }
         var result = NativeSettingsPatch()
         var skipped: [String] = []
         for (key,value) in settings {
@@ -224,6 +330,10 @@ enum NativeSettingsLink {
                 guard let raw = value as? String, let appearance = NativeAppearance(rawValue:raw) else { throw TransferError.malformed }
                 if supportedAppearances.contains(appearance) { result.appearance = appearance }
                 else { skipped.append(key) }
+            case "themePreset":
+                guard let raw = value as? String, let preset = NativeThemePreset(rawValue:raw) else { throw TransferError.malformed }
+                if supportedThemePresets.contains(preset) { result.themePreset = preset }
+                else { skipped.append(key) }
             default: throw TransferError.unsupported
             }
         }
@@ -231,21 +341,31 @@ enum NativeSettingsLink {
         return NativeSettingsPreview(patch:result, skipped:skipped.sorted())
     }
 
-    // Only the exact appearance subset has a direct mapping from Flutter.
-    // app_amoled in system/light mode is not equivalent to an explicit OLED mode.
-    private static func legacy(_ document: [String: Any], _ settings: [String: Any], supportedAppearances: Set<NativeAppearance>) throws -> NativeSettingsPreview {
+    // Only exact old portable appearance identifiers map to native values.
+    // Do not fetch a server link, import arbitrary colors/glass/effects, or
+    // infer a color mode from a preset alone. Explicit app_amoled remains
+    // supported only with explicit dark mode, just as in v1/v2 clients.
+    private static func legacy(_ document: [String: Any], _ settings: [String: Any], supportedAppearances: Set<NativeAppearance>, supportedThemePresets: Set<NativeThemePreset>) throws -> NativeSettingsPreview {
         let keys = Set(settings.keys)
         guard Set(document.keys) == ["format","version","settings"], document["format"] as? String == "ProMax",
-              keys == ["app_theme_mode"] || keys == ["app_theme_mode","app_amoled"],
-              let raw = settings["app_theme_mode"] as? String, var appearance = NativeAppearance(rawValue:raw),
-              appearance != .oled else { throw TransferError.unsupported }
-        if keys.contains("app_amoled") {
-            guard let enabled = TransferJSON.bool(settings["app_amoled"]),
-                  !enabled || appearance == .dark else { throw TransferError.unsupported }
-            if enabled { appearance = .oled }
+              !keys.isEmpty, keys.isSubset(of:["app_theme_mode","app_amoled","promax_theme_preset"]),
+              !keys.contains("app_amoled") || keys.contains("app_theme_mode") else { throw TransferError.unsupported }
+        var result = NativeSettingsPatch()
+        if keys.contains("app_theme_mode") {
+            guard let raw = settings["app_theme_mode"] as? String, var appearance = NativeAppearance(rawValue:raw), appearance != .oled else { throw TransferError.unsupported }
+            if keys.contains("app_amoled") {
+                guard let enabled = TransferJSON.bool(settings["app_amoled"]), !enabled || appearance == .dark else { throw TransferError.unsupported }
+                if enabled { appearance = .oled }
+            }
+            guard supportedAppearances.contains(appearance) else { throw TransferError.unsupported }
+            result.appearance = appearance
         }
-        guard supportedAppearances.contains(appearance) else { throw TransferError.unsupported }
-        return NativeSettingsPreview(patch:NativeSettingsPatch(appearance:appearance), skipped:[])
+        if keys.contains("promax_theme_preset") {
+            guard let raw = settings["promax_theme_preset"] as? String, let preset = NativeThemePreset(rawValue:raw), supportedThemePresets.contains(preset) else { throw TransferError.unsupported }
+            result.themePreset = preset
+        }
+        guard !result.fields.isEmpty else { throw TransferError.unsupported }
+        return NativeSettingsPreview(patch:result, skipped:[])
     }
 
     private static func base64url(_ data: Data) -> String {

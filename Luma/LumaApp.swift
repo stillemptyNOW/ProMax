@@ -176,6 +176,17 @@ struct ProMaxApp: App {
     @StateObject private var session = ScreenshotFixture.makeSession()
     @StateObject private var incoming = NativeIncomingCoordinator()
     @AppStorage("appearance") private var appearance = 0
+    @AppStorage(NativeThemePreset.storageKey) private var themePresetRaw = NativeThemePreset.system.rawValue
+    // The existing screenshot fixture always begins at the original native
+    // default and edits only transient state, never real device preferences.
+    @State private var fixtureThemePreset = NativeThemePreset.system
+    private var themeSelection: Binding<NativeThemePreset> {
+        Binding(get:{ ScreenshotFixture.active ? fixtureThemePreset : NativeThemePreset.restore(themePresetRaw) },
+                set:{ value in
+                    if ScreenshotFixture.active { fixtureThemePreset = value }
+                    else { themePresetRaw = value.rawValue }
+                })
+    }
     @State private var updates = Updates()
     private var effectiveAppearance: NativeAppearance { ScreenshotFixture.appearanceOverride ?? NativeAppearance(storageValue:appearance) }
     var body: some Scene {
@@ -232,7 +243,9 @@ struct ProMaxApp: App {
             .environmentObject(session)
             .task { if !ScreenshotFixture.active && UserDefaults.standard.bool(forKey:"autoCheck") { await updates.check() } }
             .environment(updates)
-            .tint(.indigo)
+            .tint(themeSelection.wrappedValue.accent(fallback:.indigo))
+            .environment(\.proMaxThemePreset,themeSelection.wrappedValue)
+            .environment(\.proMaxThemeSelection,themeSelection)
             .environment(\.locale, Locale(identifier:"ru_RU"))
             .proMaxCanvas()
             .environment(\.proMaxAppearance,effectiveAppearance)

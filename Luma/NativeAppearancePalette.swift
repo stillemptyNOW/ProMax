@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 extension NativeAppearance {
     var colorScheme: ColorScheme? {
@@ -27,6 +28,46 @@ extension EnvironmentValues {
     var proMaxAppearance: NativeAppearance {
         get { self[ProMaxAppearanceKey.self] }
         set { self[ProMaxAppearanceKey.self] = newValue }
+    }
+}
+
+private struct ProMaxThemePresetKey: EnvironmentKey {
+    static let defaultValue = NativeThemePreset.system
+}
+private struct ProMaxThemeSelectionKey: EnvironmentKey {
+    static let defaultValue: Binding<NativeThemePreset>? = nil
+}
+
+extension EnvironmentValues {
+    var proMaxThemePreset: NativeThemePreset {
+        get { self[ProMaxThemePresetKey.self] }
+        set { self[ProMaxThemePresetKey.self] = newValue }
+    }
+    var proMaxThemeSelection: Binding<NativeThemePreset>? {
+        get { self[ProMaxThemeSelectionKey.self] }
+        set { self[ProMaxThemeSelectionKey.self] = newValue }
+    }
+}
+
+private extension NativeThemeRGB {
+    var uiColor: UIColor { UIColor(red:CGFloat(red),green:CGFloat(green),blue:CGFloat(blue),alpha:1) }
+}
+
+extension NativeThemePreset {
+    var previewColors: [Color] { previewHex.map { Color(uiColor:NativeThemeRGB(hex:$0).uiColor) } }
+
+    func accent(fallback: Color) -> Color {
+        guard self != .system else { return fallback }
+        return Color(uiColor:UIColor { traits in
+            self.foreground(dark:traits.userInterfaceStyle == .dark,
+                highContrast:traits.accessibilityContrast == .high)?.uiColor ?? .label
+        })
+    }
+    func controlFill(fallback: Color) -> Color {
+        guard self != .system else { return fallback }
+        return Color(uiColor:UIColor { traits in
+            self.whiteTextFill(highContrast:traits.accessibilityContrast == .high)?.uiColor ?? .black
+        })
     }
 }
 

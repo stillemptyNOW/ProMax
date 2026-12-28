@@ -30,6 +30,7 @@ private enum NativeListPalette {
 
 private struct ListAvatar:View {
     @Environment(\.proMaxAppearance) private var appearance
+    @Environment(\.proMaxThemePreset) private var themePreset
     let title:String
     let size:CGFloat
     var thumbnail:UIImage? = nil
@@ -49,7 +50,7 @@ private struct ListAvatar:View {
         .foregroundStyle(Color.primary)
         .frame(width:size,height:size)
         .overlay {
-            if storyRing { Circle().strokeBorder(Color.accentColor,lineWidth:1.6).padding(-2) }
+            if storyRing { Circle().strokeBorder(themePreset.accent(fallback:.accentColor),lineWidth:1.6).padding(-2) }
         }
         .accessibilityHidden(true)
     }
@@ -117,6 +118,7 @@ private struct ChatListCompactTitle:View {
 
 private struct NativeChatListRowView:View {
     @Environment(\.locale) private var locale
+    @Environment(\.proMaxThemePreset) private var themePreset
     let row:NativeListChatRow
     let editing:Bool
     let selected:Bool
@@ -131,7 +133,7 @@ private struct NativeChatListRowView:View {
             HStack(spacing:10) {
                 if editing {
                     Image(systemName:selected ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                        .foregroundStyle(selected ? themePreset.accent(fallback:.accentColor) : Color.secondary)
                         .font(.system(size:22)).frame(width:28)
                 }
                 ListAvatar(title:row.title,size:45)
@@ -156,7 +158,7 @@ private struct NativeChatListRowView:View {
                             Text(unread > 999 ? "999+" : String(unread))
                                 .font(.caption2.weight(.semibold)).monospacedDigit()
                                 .padding(.horizontal,6).frame(minHeight:20)
-                                .background(Color.accentColor,in:Capsule()).foregroundStyle(.white)
+                                .background(themePreset.controlFill(fallback:.accentColor),in:Capsule()).foregroundStyle(.white)
                         }
                     }
                 }

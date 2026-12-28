@@ -8,6 +8,7 @@ struct NativeSettingsTransferView: View {
     @AppStorage("confirmFirst") private var confirmFirst = true
     @AppStorage("confirmCalls") private var confirmCalls = true
     @AppStorage("appearance") private var appearance = 0
+    @Environment(\.proMaxThemeSelection) private var themeSelection
 
     @State private var exported = ""
     @State private var input = ""
@@ -21,7 +22,7 @@ struct NativeSettingsTransferView: View {
     }
     private var current: NativeSettingsPatch {
         NativeSettingsPatch(showGreeting:greeting, confirmFirst:confirmFirst,
-                            confirmCalls:confirmCalls, appearance:currentTheme)
+                            confirmCalls:confirmCalls, appearance:currentTheme, themePreset:themeSelection?.wrappedValue)
     }
 
     var body: some View {
@@ -80,6 +81,7 @@ struct NativeSettingsTransferView: View {
                     if let value = preview.patch.confirmFirst { change("Подтверждать первое сообщение",before:state(confirmFirst),after:state(value)) }
                     if let value = preview.patch.confirmCalls { change("Подтверждать звонки",before:state(confirmCalls),after:state(value)) }
                     if let value = preview.patch.appearance { change("Оформление",before:theme(currentTheme),after:theme(value)) }
+                    if let value = preview.patch.themePreset { change("Палитра ProMax",before:(themeSelection?.wrappedValue ?? .system).title,after:value.title) }
                     if !preview.skipped.isEmpty { Text("Не будут применены: " + preview.skipped.joined(separator:", ")).foregroundStyle(.secondary) }
                     Button("Применить настройки") { if previewBaseline == current { confirm = true } }
                 }
@@ -116,7 +118,8 @@ struct NativeSettingsTransferView: View {
         confirm = false
     }
     private func apply() {
-        guard let patch = preview?.patch, previewBaseline == current else {
+        guard let patch = preview?.patch, previewBaseline == current,
+              patch.themePreset == nil || themeSelection != nil else {
             invalidatePreview()
             status = "Настройки изменились. Проверьте ссылку повторно."
             return
@@ -130,6 +133,7 @@ struct NativeSettingsTransferView: View {
         if let value = patch.appearance {
             appearance = value.storageValue
         }
+        if let value = patch.themePreset, let themeSelection { themeSelection.wrappedValue = value }
         input = ""
         status = "Настройки применены."
     }

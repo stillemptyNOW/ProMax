@@ -139,6 +139,7 @@ private struct EditorTap: ViewModifier {
 struct ConversationBubble: View {
     @EnvironmentObject var session: MaxSession
     @Environment(\.proMaxAppearance) private var appearance
+    @Environment(\.proMaxThemePreset) private var themePreset
     let item: RemoteMessage
     let chat: Int
     let room: NativeDraftSendLedger.Room?
@@ -186,7 +187,7 @@ struct ConversationBubble: View {
     }
     private var value: String { overrideText ?? item.text }
     private var oled: Bool { appearance == .oled }
-    private var quoteAccent: Color { Color(red:0.59,green:0.72,blue:0.92) }
+    private var quoteAccent: Color { themePreset.accent(fallback:Color(red:0.59,green:0.72,blue:0.92)) }
     private var quoteAuthor: String? {
         guard let sender = item.quoteSender else { return nil }
         return sender == session.account ? "Вы" : session.names[sender]
@@ -354,14 +355,14 @@ struct ConversationBubble: View {
     @ViewBuilder private var forwardHeader: some View {
         if let origin = item.forwardAttribution {
             NativeForwardedHeader(attribution:origin,senderName:origin.originalSenderID.flatMap { session.names[$0] },
-                                  tint:own ? .white : .accentColor)
+                                  tint:own ? .white : themePreset.accent(fallback:.accentColor))
         }
     }
 
     private var standardBubble: some View {
         VStack(alignment:.leading,spacing:4) {
             forwardHeader
-            if !own, let name = session.names[item.sender] { Text(name).font(.caption.bold()).foregroundStyle(.indigo) }
+            if !own, let name = session.names[item.sender] { Text(name).font(.caption.bold()).foregroundStyle(themePreset.accent(fallback:.indigo)) }
             if item.forwardAttribution == nil, let quote = item.quote {
                 VStack(alignment:.leading,spacing:2) {
                     if let quoteAuthor { Text(quoteAuthor).font(.caption.bold()) }
@@ -384,7 +385,7 @@ struct ConversationBubble: View {
                 }
             }.font(.caption2)
         }.padding(12)
-            .background(own ? Color.indigo : Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:19))
+            .background(own ? themePreset.controlFill(fallback:.indigo) : Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:19))
             .foregroundStyle(own ? Color.white : Color.primary)
     }
 
@@ -424,7 +425,7 @@ struct ConversationBubble: View {
         .foregroundStyle(Color.white)
         .background { shape.fill(ProMaxOLEDPalette.canvas) }
         .overlay {
-            shape.stroke(Color.white.opacity(0.86),style:StrokeStyle(
+            shape.stroke(own ? themePreset.accent(fallback:Color.white.opacity(0.86)) : Color.white.opacity(0.86),style:StrokeStyle(
                 lineWidth:OutlineBubbleShape.lineWidth,lineJoin:.round))
                 .allowsHitTesting(false)
         }

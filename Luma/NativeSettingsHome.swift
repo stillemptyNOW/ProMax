@@ -242,6 +242,7 @@ private enum SettingsRoute: Hashable {
 struct NativeSettingsHome: View {
     @Environment(Updates.self) private var updates
     @Environment(\.proMaxAppearance) private var appearance
+    @Environment(\.proMaxThemePreset) private var themePreset
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var session: MaxSession
@@ -261,6 +262,7 @@ struct NativeSettingsHome: View {
     private var heroGlow: Color {
         // A faint graphite wash, not an opaque, full-width colored cover.
         if appearance == .oled { return .black }
+        if themePreset != .system { return themePreset.accent(fallback:.indigo).opacity(scheme == .dark ? 0.18 : 0.14) }
         return scheme == .dark ? Color(red:0.12,green:0.15,blue:0.19) : Color(red:0.36,green:0.42,blue:0.50).opacity(0.16)
     }
     private var profileAccessibilityValue: String { "\(heroTitle) · \(heroDetail)" }
@@ -778,6 +780,7 @@ private struct NativeChatSettings: View {
 private struct NativeAppearanceSettings: View {
     @Environment(\.proMaxAppearance) private var effectiveAppearance
     @Environment(\.nativeTabEditorLayout) private var tabEditorLayout
+    @Environment(\.proMaxThemePreset) private var themePreset
     @AppStorage("appearance") private var appearance = 0
 
     var body: some View {
@@ -806,7 +809,53 @@ private struct NativeAppearanceSettings: View {
                     .accessibilityIdentifier("native-tab-editor-open")
                 NavigationLink("Иконка приложения") { IconPicker() }.proMaxRow()
             }
+            Section {
+                NavigationLink { NativeThemePresetSettings() } label: {
+                    HStack {
+                        Text("Палитра ProMax")
+                        Spacer()
+                        Text(themePreset.title).foregroundStyle(.secondary)
+                    }
+                }.proMaxRow().accessibilityLabel("Палитра ProMax").accessibilityValue(Text(themePreset.title))
+                    .accessibilityIdentifier("native-theme-presets-open")
+            } header: {
+                Text("Цветовая тема")
+            } footer: {
+                Text("Цвета акцентов и сообщений. Светлая, тёмная и OLED выбираются отдельно.")
+            }
         }.proMaxList().proMaxBars().navigationTitle("Оформление")
+    }
+}
+
+private struct NativeThemePresetSettings: View {
+    @Environment(\.proMaxThemeSelection) private var selection
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(NativeThemePreset.allCases,id:\.self) { preset in
+                    Button { if let selection { selection.wrappedValue = preset } } label: {
+                        HStack(spacing:12) {
+                            RoundedRectangle(cornerRadius:10)
+                                .fill(LinearGradient(colors:preset.previewColors,startPoint:.topLeading,endPoint:.bottomTrailing))
+                                .frame(width:44,height:32)
+                                .overlay { RoundedRectangle(cornerRadius:10).strokeBorder(Color.primary.opacity(0.16)) }
+                                .accessibilityHidden(true)
+                            Text(preset.title).foregroundStyle(.primary)
+                            Spacer()
+                            if selection?.wrappedValue == preset {
+                                Image(systemName:"checkmark").foregroundStyle(.primary).accessibilityHidden(true)
+                            }
+                        }.frame(minHeight:44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(selection == nil).proMaxRow()
+                        .accessibilityAddTraits(selection?.wrappedValue == preset ? .isSelected : [])
+                        .accessibilityValue(selection?.wrappedValue == preset ? "Выбрана" : "Не выбрана")
+                        .accessibilityIdentifier("native-theme-preset-" + preset.rawValue)
+                }
+            } footer: {
+                Text("Палитра применяется сразу и хранится на этом iPhone. Системная возвращает исходные цвета ProMax. Атмосфера, анимированные эффекты и пользовательская настройка стекла пока не перенесены.")
+            }
+        }.proMaxList().proMaxBars().navigationTitle("Цветовая тема")
     }
 }
 
