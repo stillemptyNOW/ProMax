@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   ios:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     # Separate bounded screenshot and auxiliary UI gates must both have
     # time to finish and record their outcomes after compilation/unit tests.
     timeout-minutes: 80
