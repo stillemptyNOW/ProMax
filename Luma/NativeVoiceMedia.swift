@@ -16,6 +16,11 @@ enum NativeVoiceOutputRoute: Equatable { case speaker, receiver, external }
     func setSpeakerEnabled(_ enabled: Bool) throws
 }
 
+@MainActor protocol NativeVoiceEffectDriving: AnyObject {
+    var appliedVoiceEffect: NativeVoiceEffect? { get }
+    func requestVoiceEffect(_ effect: NativeVoiceEffect) -> Bool
+}
+
 @MainActor protocol NativeVoiceMediaDriving: AnyObject {
     var microphoneAuthorized: Bool { get }
     var onEvent: ((NativeVoiceMediaEvent) -> Void)? { get set }
@@ -58,6 +63,7 @@ import WebRTC
     var microphoneAuthorized: Bool { NativeVoiceMicrophonePermission.granted }
 
     private var factory: RTCPeerConnectionFactory?
+    private var voiceProcessor: ProMaxCallVoiceProcessor?
     private var peer: RTCPeerConnection?
     private var track: RTCAudioTrack?
     private var remoteSDP: String?
@@ -151,7 +157,9 @@ import WebRTC
             RTCIceServer(urlStrings: entry.urls, username: entry.username, credential: entry.credential)
         }
         _ = RTCInitializeSSL()
-        let factory = RTCPeerConnectionFactory()
+        let processor = ProMaxCallVoiceProcessor()
+        let factory = ProMaxVoiceFactory.make(processor: processor)
+        self.voiceProcessor = processor
         self.factory = factory
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
         guard let pc = factory.peerConnection(with:config, constraints:constraints, delegate:self) else {
@@ -286,13 +294,26 @@ import WebRTC
         RTCAudioSession.sharedInstance().isAudioEnabled = allowed
     }
 
+    var appliedVoiceEffect: NativeVoiceEffect? {
+        guard prepared, audioActive, microphoneAuthorized, !muted, track?.isEnabled == true,
+              let voiceProcessor else { return nil }
+        return NativeVoiceEffect(rawValue: voiceProcessor.appliedMode)
+    }
+
+    func requestVoiceEffect(_ effect: NativeVoiceEffect) -> Bool {
+        guard appliedVoiceEffect != nil else { return false }
+        return voiceProcessor?.requestMode(effect.rawValue) == true
+    }
+
     func close() {
         track?.isEnabled = false
+        voiceProcessor?.retire()
         track = nil
         let pc = peer; peer = nil
         pc?.delegate = nil
         pc?.close()
         factory = nil
+        voiceProcessor = nil
         remoteSDP = nil
         if prepared {
             let audio = RTCAudioSession.sharedInstance()
@@ -346,4 +367,4 @@ import WebRTC
     }
 }
 
-extension NativeVoiceWebRTCMedia: RTCPeerConnectionDelegate, NativeVoiceOutputRouting {}
+extension NativeVoiceWebRTCMedia: RTCPeerConnectionDelegate, NativeVoiceOutputRouting, NativeVoiceEffectDriving {}

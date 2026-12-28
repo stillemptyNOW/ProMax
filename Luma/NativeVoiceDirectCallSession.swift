@@ -270,6 +270,16 @@ struct NativeVoiceMuteIntent {
         } else { onPhase?(value) }
     }
 
+    var appliedVoiceEffect: NativeVoiceEffect? {
+        guard authorized, phase == .active else { return nil }
+        return (media as? NativeVoiceEffectDriving)?.appliedVoiceEffect
+    }
+
+    func requestVoiceEffect(_ effect: NativeVoiceEffect) -> Bool {
+        guard authorized, phase == .active else { return false }
+        return (media as? NativeVoiceEffectDriving)?.requestVoiceEffect(effect) == true
+    }
+
     var outputRoute: NativeVoiceOutputRoute? {
         guard phase == .active else { return nil }
         return (media as? NativeVoiceOutputRouting)?.outputRoute

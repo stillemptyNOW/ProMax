@@ -31,6 +31,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.stillemptynow.promax
         TARGETED_DEVICE_FAMILY: '1'
         GENERATE_INFOPLIST_FILE: YES
+        SWIFT_OBJC_BRIDGING_HEADER: Luma/ProMaxVoiceBridge.h
+        CLANG_CXX_LANGUAGE_STANDARD: c++17
         INFOPLIST_KEY_CFBundleDisplayName: ProMax
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES

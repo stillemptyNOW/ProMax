@@ -48,6 +48,19 @@ struct NativeCallIdentity: Equatable {
     }
 }
 
+enum NativeVoiceEffect: Int, CaseIterable {
+    case normal = 0, deep, helium, robot, radio
+    var title: String {
+        switch self {
+        case .normal: return "Обычный"
+        case .deep: return "Низкий"
+        case .helium: return "Гелий"
+        case .robot: return "Робот"
+        case .radio: return "Радио"
+        }
+    }
+}
+
 enum NativeCallSurfaceAction: Hashable {
     case answer, decline, cancel, end, mute, unmute, speakerOn, speakerOff
 
@@ -141,6 +154,7 @@ struct NativeCallSurfaceState: Equatable {
 // owner of answer/end/mute and audio activation.
 @MainActor final class NativeCallPresentation: ObservableObject {
     @Published private(set) var state: NativeCallSurfaceState
+    @Published private(set) var voiceEffect: NativeVoiceEffect?
     private let kit: NativeVoiceCallKit
     private let session: NativeVoiceDirectCallSession
     private let identity: NativeCallIdentity
@@ -220,6 +234,23 @@ struct NativeCallSurfaceState: Equatable {
                       error: issue ?? (phase == .prepared && session.bootstrap.role == .callee &&
                                       !session.microphoneAuthorized ? "Нет доступа к микрофону." : nil),
                       answerAllowed:session.canAnswerOrStart)
+        updateVoiceEffect()
+    }
+
+    // UI shows only the mode actually processed by the outgoing callback,
+    // not the user's pending selection. No synthetic preview uses this owner.
+    func updateVoiceEffect() {
+        let current = kit.isBound(to: session) ? session.appliedVoiceEffect : nil
+        if voiceEffect != current { voiceEffect = current }
+    }
+
+    func selectVoiceEffect(_ effect: NativeVoiceEffect) {
+        guard kit.isBound(to: session), session.requestVoiceEffect(effect) else {
+            issue = "Изменение голоса сейчас недоступно."
+            refresh()
+            return
+        }
+        updateVoiceEffect()
     }
 
     func perform(_ action: NativeCallSurfaceAction) async {

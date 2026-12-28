@@ -10,6 +10,8 @@ struct NativeCallSurface: View {
     var now: () -> ContinuousClock.Instant = { ContinuousClock().now }
     let onAction: (NativeCallSurfaceAction) -> Void
     let onDismiss: () -> Void
+    var voiceEffect: NativeVoiceEffect? = nil
+    var onVoiceEffect: ((NativeVoiceEffect) -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -187,6 +189,18 @@ struct NativeCallSurface: View {
             // Do not display camera, screen sharing, filters or a fake route
             // picker. Only actually supported controls are actionable.
             if state.phase == .active {
+                if state.interactive, let voiceEffect, let onVoiceEffect {
+                    Menu {
+                        ForEach(NativeVoiceEffect.allCases, id: \.rawValue) { effect in
+                            Button { onVoiceEffect(effect) } label: {
+                                Label(effect.title, systemImage: effect == voiceEffect ? "checkmark" : "waveform")
+                            }
+                        }
+                    } label: {
+                        Label("Изменить голос · \(voiceEffect.title)", systemImage: "waveform")
+                    }
+                    .accessibilityIdentifier("promax.nativeCall.voiceEffect")
+                }
                 if state.output == .external {
                     Label("Выход звука управляется через iOS", systemImage: "headphones")
                         .font(.footnote.weight(.medium))
@@ -288,7 +302,14 @@ struct NativeCallSurface: View {
     var body: some View {
         NativeCallSurface(state: presentation.state, avatar: avatar,
                           onAction: { action in Task { await presentation.perform(action) } },
-                          onDismiss: onDismiss)
+                          onDismiss: onDismiss, voiceEffect: presentation.voiceEffect,
+                          onVoiceEffect: { presentation.selectVoiceEffect($0) })
+        .task {
+            while !Task.isCancelled {
+                presentation.updateVoiceEffect()
+                do { try await Task.sleep(for: .milliseconds(300)) } catch { break }
+            }
+        }
         .interactiveDismissDisabled(!presentation.state.canDismiss)
     }
 }

@@ -733,6 +733,7 @@ final class PreviewCaptureTests: XCTestCase {
         wait(mic); wait(speaker); wait(end)
         XCTAssertTrue(mic.isHittable && speaker.isHittable && end.isHittable)
         XCTAssertFalse(nativeControl(app, "answer").exists)
+        XCTAssertFalse(nativeControl(app, "voiceEffect").exists)
         capture("26-NativeCallActive")
     }
 
