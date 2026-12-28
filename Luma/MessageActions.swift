@@ -209,6 +209,7 @@ struct ConversationBubble: View {
         OutlineBubbleGrouping.messageDate(item.time)?.formatted(date:.omitted,time:.shortened) ?? ""
     }
     private var messageText: Text { Text(MessageFormat.render(value,overrideText == nil ? item.spans : [])) }
+    @AppStorage(NativeLinkPreview.key) private var linkCards = NativeLinkPreview.defaultValue
     private var link: URL? { MessageFormat.link(value) }
     private var hasDemoMedia: Bool {
         #if DEBUG && targetEnvironment(simulator)
@@ -342,7 +343,7 @@ struct ConversationBubble: View {
     }
 
     @ViewBuilder private var linkPreview: some View {
-        if let link {
+        if (linkCards || ScreenshotFixture.active), let link {
             LinkCard(url:link).id(link).foregroundStyle(.primary).disabled(ScreenshotFixture.active)
                 .accessibilityElement(children:.contain)
                 .accessibilityLabel(Text(link.host ?? link.absoluteString))
@@ -402,7 +403,7 @@ struct ConversationBubble: View {
                     }
                     outlineFooter
                 }
-            } else if item.forwardAttribution != nil || link != nil || update || reaction != nil || overrideText != nil {
+            } else if item.forwardAttribution != nil || ((linkCards || ScreenshotFixture.active) && link != nil) || update || reaction != nil || overrideText != nil {
                 VStack(alignment:.trailing,spacing:3) {
                     VStack(alignment:.leading,spacing:3) {
                         forwardHeader

@@ -323,6 +323,7 @@ struct MaxConversation: View {
     @State private var askSearch = false
     @State private var confirm = false
     @AppStorage("confirmFirst") private var protect = true
+    @AppStorage(NativeLinkPreview.key) private var linkCards = NativeLinkPreview.defaultValue
     @AppStorage("showGreeting") private var greeting = false
     private var rows: [RemoteMessage] { session.messages[chat.id] ?? [] }
     private var bubbleWidth: CGFloat { horizontalSizeClass == .regular ? 390 : 288 }
@@ -448,7 +449,7 @@ struct MaxConversation: View {
                     }.disabled(!canCompose).accessibilityLabel("Отменить ответ")
                 }.padding(.horizontal,12).padding(.vertical,3).padding(.horizontal,12)
             }
-            if let url = MessageFormat.link(text) { LinkCard(url:url).id(url).padding(.horizontal,12) }
+            if linkCards, let url = MessageFormat.link(text) { LinkCard(url:url).id(url).padding(.horizontal,12) }
             if formatted {
                 let content = MessageFormat(text,enabled:true)
                 Text(MessageFormat.render(content.text,content.spans)).lineLimit(3).padding(.horizontal)

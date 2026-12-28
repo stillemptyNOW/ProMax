@@ -78,6 +78,9 @@ struct MessageFormat {
 }
 
 struct LinkCard:View {
+    @AppStorage(NativeLinkPreview.key) private var linkCards = NativeLinkPreview.defaultValue
+    @Environment(\.scenePhase) private var phase
+    @State private var failed = false
     let url:URL
     @State private var hidden = false
     @State private var title:String?
@@ -89,6 +92,7 @@ struct LinkCard:View {
                 Capsule().fill(Color.accentColor.opacity(0.85)).frame(width:2,height:38)
                 VStack(alignment:.leading,spacing:3) {
                     if let title { Text(title).font(.subheadline.weight(.semibold)).lineLimit(2) }
+                    else if failed { Text("Не удалось загрузить заголовок").font(.caption).foregroundStyle(.secondary) }
                     Text(url.host ?? "").font(title == nil ? .subheadline.weight(.semibold) : .caption)
                         .foregroundStyle(title == nil ? Color.primary : Color.secondary).lineLimit(1)
                     if title == nil && !url.path.isEmpty && url.path != "/" {
@@ -99,9 +103,9 @@ struct LinkCard:View {
                 if pending { ProgressView().controlSize(.small) }
                 Menu {
                     if title == nil && url.scheme == "https" && !pending {
-                        Button("Запросить заголовок у сайта",systemImage:"link") { fetchTitle() }
+                        Button(failed ? "Повторить запрос к сайту" : "Запросить заголовок у сайта",systemImage:"link") { fetchTitle() }
                     }
-                    Button("Скрыть предпросмотр",systemImage:"xmark") { hidden = true }
+                    Button("Скрыть предпросмотр",systemImage:"xmark") { cancelTitle(); hidden = true }
                 } label: {
                     Image(systemName:"ellipsis").font(.subheadline.weight(.semibold))
                         .frame(width:44,height:44).contentShape(Rectangle())
@@ -112,22 +116,38 @@ struct LinkCard:View {
             .background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:7))
             .accessibilityElement(children:.contain)
             .accessibilityIdentifier("rich-card-link")
-            .onDisappear { provider?.cancel() }
+            .onDisappear { cancelTitle() }
+            .onChange(of:phase) { _,next in if next != .active { cancelTitle() } }
         }
     }
 
+    private func cancelTitle() {
+        provider?.cancel()
+        provider = nil
+        pending = false
+    }
+
+    private var mayRequest: Bool {
+        !hidden && NativeLinkPreview.canRequest(url,enabled:linkCards,active:phase == .active,fixture:ScreenshotFixture.active)
+    }
+
     private func fetchTitle() {
-        guard url.scheme == "https", title == nil, !pending, !ScreenshotFixture.active else { return }
+        guard mayRequest, title == nil, !pending else { return }
         let loader = LPMetadataProvider()
         provider = loader
         pending = true
+        failed = false
         loader.shouldFetchSubresources = false
         loader.timeout = 7
-        Task {
+        Task { @MainActor in
+            guard provider === loader else { return }
+            defer { if provider === loader { cancelTitle() } }
+            guard mayRequest, !Task.isCancelled else { return }
             let info = try? await loader.startFetchingMetadata(for:url)
-            title = info?.title ?? "Заголовок недоступен"
-            pending = false
-            provider = nil
+            guard provider === loader, mayRequest, !Task.isCancelled else { return }
+            let value = info?.title?.trimmingCharacters(in:.whitespacesAndNewlines)
+            if let value, !value.isEmpty { title = value }
+            else { failed = true }
         }
     }
 }

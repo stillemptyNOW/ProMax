@@ -748,9 +748,16 @@ private struct NativeChatSettings: View {
             session.setEditorTapEnabled(enabled,for:scope)
         })
     }
+    @AppStorage(NativeLinkPreview.key) private var linkCards = NativeLinkPreview.defaultValue
     @AppStorage("showGreeting") private var greeting = false
     var body: some View {
         Form {
+            Section {
+                Toggle("Карточки ссылок",isOn:$linkCards).proMaxRow()
+                    .accessibilityIdentifier("settings-link-cards")
+            } footer: {
+                Text("Для всех аккаунтов на этом iPhone. Заголовок запрашивается у сайта только по вашей команде.")
+            }
             Section {
                 Toggle("Приветствие эмодзи",isOn:$greeting).proMaxRow()
             } footer: { Text("Приветствие добавляется в черновик. Оно не отправляется автоматически.") }
