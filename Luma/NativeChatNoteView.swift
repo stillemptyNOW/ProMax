@@ -51,9 +51,13 @@ struct NativeChatNoteView: View {
                     if dirty { confirmingClose=true } else { dismiss() }
                 }
             }
-            ToolbarItem(placement:.confirmationAction) {
-                Button("Сохранить",action:save).disabled(!canSave)
+            // This is an ordinary Save button, not an unconditional system
+            // confirmation action. Its actual enabled state follows the
+            // current admitted, dirty and valid local draft.
+            ToolbarItem(placement:.topBarTrailing) {
+                Button("Сохранить",action:save)
                     .accessibilityIdentifier("chat-note-save")
+                    .disabled(!canSave)
             }
         }
         .alert("Удалить личную заметку?",isPresented:$confirmingDelete) {

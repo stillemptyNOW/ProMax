@@ -35,15 +35,27 @@ final class NativeChatNoteUITests:XCTestCase {
             XCTAssertTrue(back.isHittable); back.tap()
             XCTAssertTrue(element("native-chat-row-41").waitForExistence(timeout:10))
         }
-        let editor=element("chat-note-editor"),save=element("chat-note-save")
+        let editor=element("chat-note-editor")
+        // Address the actual button in the note navigation bar rather than
+        // the first arbitrary AX node (which may be a toolbar wrapper).
+        let save=app.navigationBars["Личная заметка"].buttons["chat-note-save"].firstMatch
+        func assertSaveEnabled(_ expected:Bool,file:StaticString=#filePath,line:UInt=#line) {
+            let predicate=NSPredicate(format:"exists == true AND enabled == %@",NSNumber(value:expected))
+            let state=XCTNSPredicateExpectation(predicate:predicate,object:save)
+            XCTAssertEqual(XCTWaiter.wait(for:[state],timeout:5),.completed,
+                           "Expected actual note Save button enabled=\(expected); \(save.debugDescription); \(app.debugDescription)",file:file,line:line)
+            XCTAssertEqual(save.isEnabled,expected,file:file,line:line)
+        }
         enter("native-chat-row-41")
         let draft=element("composer-input")
         let initial=draft.value as? String
         openNote()
-        XCTAssertFalse(save.isEnabled)
+        XCTAssertFalse(element("chat-note-delete").exists)
+        assertSaveEnabled(false)
         editor.tap(); editor.typeText("Only local")
-        XCTAssertTrue(save.isEnabled); save.tap()
+        assertSaveEnabled(true); save.tap()
         XCTAssertTrue(element("chat-note-status").waitForExistence(timeout:5))
+        assertSaveEnabled(false)
         closeNote()
         XCTAssertEqual(draft.value as? String,initial)
         openNote()
@@ -53,12 +65,12 @@ final class NativeChatNoteUITests:XCTestCase {
         XCTAssertNotNil(edited)
         XCTAssertNotEqual(edited,"Only local")
         XCTAssertTrue(edited?.contains("!") == true)
-        XCTAssertTrue(save.isEnabled); save.tap()
+        assertSaveEnabled(true); save.tap()
         closeNote()
         backToChats()
         enter("native-chat-row-42")
         openNote()
-        XCTAssertFalse(save.isEnabled)
+        assertSaveEnabled(false)
         XCTAssertFalse(element("chat-note-delete").exists)
         XCTAssertNotEqual(editor.value as? String,edited)
         closeNote()
