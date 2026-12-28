@@ -27,10 +27,15 @@ final class NativeProMaxToolsTests: XCTestCase {
         if case .problem = Tools.preview("/pmchoose a|b",chooseIndex:{ _ in 8 }) {} else { XCTFail() }
     }
     func testBoundsFailClosed() {
-        for input in ["/pmfix","/pmchoose one","/pmchoose " + Array(repeating:"x",count:31).joined(separator:"|"),
-                      "/pmchecklist " + Array(repeating:"x",count:51).joined(separator:"|"),
-                      "/pmfix " + String(repeating:"🦊",count:4000),
-                      "/pmchecklist " + Array(repeating:String(repeating:"a",count:198),count:40).joined(separator:"|")] {
+        let tooManyChoices = Array(repeating:"x",count:31).joined(separator:"|")
+        let tooManyChecklistItems = Array(repeating:"x",count:51).joined(separator:"|")
+        let oversizedFix = String(repeating:"🦊",count:4000)
+        let longChecklistItem = String(repeating:"a",count:198)
+        let oversizedChecklist = Array(repeating:longChecklistItem,count:40).joined(separator:"|")
+        let inputs: [String] = ["/pmfix", "/pmchoose one", "/pmchoose " + tooManyChoices,
+                                "/pmchecklist " + tooManyChecklistItems, "/pmfix " + oversizedFix,
+                                "/pmchecklist " + oversizedChecklist]
+        for input in inputs {
             XCTAssertNotNil(Tools.command(in:input))
             if case .problem = Tools.preview(input) {} else { XCTFail("Expected bounded rejection") }
         }
