@@ -52,7 +52,7 @@ final class PreviewCaptureTests: XCTestCase {
     @MainActor private func assertGlassTranscriptUnderlay(_ screenshot:XCUIScreenshot,
                                                             header:XCUIElement,on app:XCUIApplication) {
         // Sample real rendered pixels, not a debug property. In the exact
-        // synthetic conversation the underlapping transcript casts a soft
+        // overflowing synthetic conversation the underlapping transcript casts a soft
         // backdrop into the central strip immediately above the title. Avoid
         // the title, left/right system indicators, and bright glyphs.
         guard let image = screenshot.image.cgImage, !app.frame.isEmpty else {
@@ -296,7 +296,16 @@ final class PreviewCaptureTests: XCTestCase {
         // every failed card still fails this XCTest and never gets a PNG.
         continueAfterFailure = true
         defer { continueAfterFailure = false }
-        if let screenshot=revealCard("Запрос E2EE",messageID:208,cardID:"rich-card-consent",on:app) { capture("10-RichChat-Consent",screenshot:screenshot) }
+        if let screenshot=revealCard("Запрос E2EE",messageID:208,cardID:"rich-card-consent",on:app) {
+            capture("10-RichChat-Consent",screenshot:screenshot)
+            // The validated tail frame of this existing, overflowing media
+            // transcript has real messages behind the native glass header.
+            // This witness does not depend on compact text wrapping or a
+            // particular iPhone height; keep the original pixel threshold.
+            let header=element("conversation-header-title",on:app)
+            wait(header)
+            assertGlassTranscriptUnderlay(screenshot,header:header,on:app)
+        }
         if let screenshot=revealCard("Пропущенный звонок",messageID:207,cardID:"rich-card-missedCall",on:app) { capture("11-RichChat-MissedCall",screenshot:screenshot) }
         if let screenshot=revealCard("example.invalid",messageID:206,cardID:"message-link-206",on:app) { capture("12-RichChat-Link",screenshot:screenshot) }
         if let screenshot=revealCard("Планы_на_неделю.pdf",messageID:205,cardID:"rich-card-file",on:app) { capture("13-RichChat-File",screenshot:screenshot) }
@@ -629,7 +638,10 @@ final class PreviewCaptureTests: XCTestCase {
                       "The latest actual text bubble must fit above the composer")
         let conversationScreenshot=XCUIScreen.main.screenshot()
         capture("03-Conversation",screenshot:conversationScreenshot)
-        assertGlassTranscriptUnderlay(conversationScreenshot,header:header,on:app)
+        // This compact-text history can fit below the header on larger
+        // devices. Preserve bottom alignment and all geometry checks here;
+        // the mandatory pixel-underlay witness is in the overflowing rich
+        // transcript test, using its authentic validated tail frame.
         // Exercise the real control near its top edge instead of merely
         // accepting a measured label or tapping the center of the disk.
         contact.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.08)).tap()
