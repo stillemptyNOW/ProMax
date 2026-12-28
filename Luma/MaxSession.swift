@@ -1499,6 +1499,21 @@ enum SessionKey {
                                            profile:profile, origins:origins, relayOnly:relayOnly)
     }
 
+    func incomingCallScope(noticeID: UUID) -> MaxCallInbox.Connection? {
+        guard callInbox.current?.noticeID == noticeID else { return nil }
+        return currentCallConnection
+    }
+
+    func takeIncomingVoiceForNotice(_ noticeID: UUID, policy: NativeIncomingProviderPolicy) throws
+        -> NativeVoiceDirectBootstrap {
+        guard let call = callInbox.current, call.noticeID == noticeID,
+              incomingCallScope(noticeID: noticeID) == policy.scope else {
+            throw NativeVoiceSessionError.unavailable
+        }
+        return try takeIncomingVoiceForAnswer(id: call.id, caller: call.caller,
+                     profile: policy.profile, origins: policy.origins, relayOnly: policy.relayOnly)
+    }
+
     private func event(_ frame: MaxFrame) {
         guard stage == .ready || stage == .syncing else { return }
         let data = frame.fields

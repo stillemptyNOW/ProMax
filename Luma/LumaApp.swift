@@ -174,6 +174,7 @@ final class PrivacySnapshotCoverView: UIView {
 struct ProMaxApp: App {
     @Environment(\.scenePhase) private var phase
     @StateObject private var session = ScreenshotFixture.makeSession()
+    @StateObject private var incoming = NativeIncomingCoordinator()
     @AppStorage("appearance") private var appearance = 0
     @State private var updates = Updates()
     private var effectiveAppearance: NativeAppearance { ScreenshotFixture.appearanceOverride ?? NativeAppearance(storageValue:appearance) }
@@ -182,9 +183,16 @@ struct ProMaxApp: App {
             Group {
                 if session.stage == .ready {
                     NativePrimaryTabs()
-                    .alert(item: $session.callInbox.current) { call in
+                    .alert(item: incoming.unavailableBinding(session)) { call in
                         let name = session.names[call.caller] ?? "MAX \(call.caller)"
-                        return Alert(title: Text("Входящий звонок MAX"), message: Text("\(name). Для ответа откройте MAX."), dismissButton: .default(Text("Закрыть")))
+                        return Alert(title: Text("Входящий звонок"), message: Text("\(name). Нативный ответ пока недоступен."), dismissButton: .default(Text("Закрыть")))
+                    }
+                    .fullScreenCover(item: incoming.presentationBinding) { owner in
+                        NativeCallScreen(presentation: owner.presentation,
+                                         onDismiss: { incoming.dismiss(owner.id) })
+                    }
+                    .task(id: session.callInbox.current?.noticeID) {
+                        await incoming.reconcile(session, noticeID: session.callInbox.current?.noticeID)
                     }
                     .task { await ScreenshotFixture.presentCall(session) }
                     .task(id: session.callInbox.current?.noticeID) {

@@ -738,9 +738,11 @@ final class PreviewCaptureTests: XCTestCase {
 
     @MainActor func testIncomingCall() {
         let app = launch("incomingCall")
-        let alert = app.alerts["Входящий звонок MAX"]
+        let alert = app.alerts["Входящий звонок"]
         wait(alert)
         wait(alert.buttons["Закрыть"])
+        wait(alert.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Нативный ответ пока недоступен.")).firstMatch)
+        XCTAssertFalse(alert.buttons["Принять"].exists)
         capture("04-IncomingCall")
     }
 
