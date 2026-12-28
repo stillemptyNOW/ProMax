@@ -234,6 +234,8 @@ struct MaxConversation: View {
     @Environment(\.proMaxAppearance) private var appearance
     @Environment(\.proMaxThemePreset) private var themePreset
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var transcriptViewportWidth: CGFloat?
     let chat: RemoteChat
     var bookmarkJump: BookmarkJump? = nil
     @State private var bookmarkMode = true
@@ -334,7 +336,10 @@ struct MaxConversation: View {
     @AppStorage(NativeLinkPreview.key) private var linkCards = NativeLinkPreview.defaultValue
     @AppStorage("showGreeting") private var greeting = false
     private var rows: [RemoteMessage] { session.messages[chat.id] ?? [] }
-    private var bubbleWidth: CGFloat { horizontalSizeClass == .regular ? 390 : 288 }
+    private var bubbleWidth: CGFloat {
+        NativeChatSurfaceMetrics.bubbleMaximumWidth(viewport:transcriptViewportWidth,
+            regular:horizontalSizeClass == .regular,accessibility:dynamicTypeSize.isAccessibilitySize)
+    }
     private var filtered: [RemoteMessage] {
         if let results, let resultsScope { return session.visibleRemoteMessages(results,in:resultsScope) }
         return session.visibleRemoteMessages(rows,in:chat.id).filter { search.isEmpty || $0.text.localizedCaseInsensitiveContains(search) }
@@ -392,7 +397,7 @@ struct MaxConversation: View {
                 transcriptRow(row.item,index:row.index,visible:visible,group:group)
             }
         }.nativeTranscriptTargets(snapshot:transcriptSnapshot)
-         .padding(.horizontal,10).padding(.vertical,5)
+         .padding(.horizontal,NativeChatSurfaceMetrics.transcriptInset).padding(.vertical,5)
     }
 
     private func transcriptRow(_ item:RemoteMessage,index:Int,visible:[RemoteMessage],group:Bool) -> some View {
@@ -435,6 +440,12 @@ struct MaxConversation: View {
             // Keep the transcript behind the material header, as in the
             // verified RC. The native toolbar owns its own tap targets.
             .accessibilityIdentifier("conversation-scroll")
+            .onGeometryChange(for:Optional<CGFloat>.self) { geometry in
+                NativeChatSurfaceMetrics.viewportWidth(geometry.size.width,
+                    leading:geometry.safeAreaInsets.leading,trailing:geometry.safeAreaInsets.trailing)
+            } action: { width in
+                if let width, width != transcriptViewportWidth { transcriptViewportWidth = width }
+            }
             .background { NativeConversationWallpaper(chat:chat.id,room:draftRoom) }
             .proMaxCanvas()
             .modifier(NativeTranscriptScroll(snapshot:transcriptSnapshot,request:transcriptJump,proxy:proxy,
@@ -762,7 +773,8 @@ struct MaxConversation: View {
     private func composerIcon(_ symbol:String, filled:Bool) -> some View {
         Image(systemName:symbol).font(.system(size:20,weight:.medium))
             .foregroundStyle(filled || appearance == .oled ? Color.white : Color.primary)
-            .frame(width:44,height:44)
+            .frame(width:NativeChatSurfaceMetrics.composerControlDiameter,
+                   height:NativeChatSurfaceMetrics.composerControlDiameter)
             .background(filled ? themePreset.controlFill(fallback:.accentColor) : composerFill,in:Circle())
             .overlay(Circle().strokeBorder(composerBorder,lineWidth:filled ? 0 : 0.8))
             .contentShape(Circle())
@@ -775,29 +787,40 @@ struct MaxConversation: View {
             && draftRoom?.chat == chat.id
     }
 
+    // One minimum-height capsule and one baseline. The field grows upward
+    // with text; the outside touch targets retain their 44pt dimensions.
+    private var composerField: some View {
+        HStack(alignment:.bottom,spacing:NativeChatSurfaceMetrics.composerInnerSpacing) {
+            TextField("Сообщение",text:textBinding,prompt:composerPrompt,axis:.vertical)
+                .lineLimit(1...6).padding(.leading,NativeChatSurfaceMetrics.composerInputLeading)
+                .padding(.vertical,NativeChatSurfaceMetrics.composerInputVertical)
+                .disabled(!canCompose || recording.busy)
+                .accessibilityLabel("Сообщение")
+                .accessibilityIdentifier("composer-input")
+            Menu {
+                ForEach(["😀","😂","❤️","👍","🔥","😢","🎉","👋"],id:\.self) { emoji in
+                    Button(emoji) { text += emoji }
+                }
+            } label: {
+                ComposerEmojiGlyph().stroke(appearance == .oled ? ConversationControlPalette.secondaryIcon : Color.secondary,
+                                            style:StrokeStyle(lineWidth:1.55,lineCap:.round,lineJoin:.round))
+                    .frame(width:21,height:21)
+                    .frame(width:NativeChatSurfaceMetrics.composerControlDiameter,
+                           height:NativeChatSurfaceMetrics.composerControlDiameter)
+                    .contentShape(Rectangle())
+            }.disabled(!canCompose || recording.busy).accessibilityLabel("Добавить эмодзи")
+        }.padding(.vertical,NativeChatSurfaceMetrics.composerBaselineInset)
+            .frame(minHeight:NativeChatSurfaceMetrics.composerMinimumHeight)
+            .background(composerFill,in:RoundedRectangle(cornerRadius:NativeChatSurfaceMetrics.composerCornerRadius))
+            .overlay(RoundedRectangle(cornerRadius:NativeChatSurfaceMetrics.composerCornerRadius)
+                .strokeBorder(composerBorder,lineWidth:0.8))
+    }
+
     private var composer: some View {
         let hasText = !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
-        return HStack(alignment:.bottom,spacing:8) {
-            options
-            HStack(alignment:.bottom,spacing:4) {
-                TextField("Сообщение",text:textBinding,prompt:composerPrompt,axis:.vertical)
-                    .lineLimit(1...6).padding(.leading,14).padding(.vertical,10)
-                    .disabled(!canCompose || recording.busy)
-                    .accessibilityLabel("Сообщение")
-                    .accessibilityIdentifier("composer-input")
-                Menu {
-                    ForEach(["😀","😂","❤️","👍","🔥","😢","🎉","👋"],id:\.self) { emoji in
-                        Button(emoji) { text += emoji }
-                    }
-                } label: {
-                    ComposerEmojiGlyph().stroke(appearance == .oled ? ConversationControlPalette.secondaryIcon : Color.secondary,
-                                                style:StrokeStyle(lineWidth:1.55,lineCap:.round,lineJoin:.round))
-                        .frame(width:21,height:21)
-                        .frame(width:44,height:44)
-                        .contentShape(Rectangle())
-                }.disabled(!canCompose || recording.busy).accessibilityLabel("Добавить эмодзи")
-            }.frame(minHeight:46).background(composerFill,in:RoundedRectangle(cornerRadius:23))
-                .overlay(RoundedRectangle(cornerRadius:23).strokeBorder(composerBorder,lineWidth:0.8))
+        return HStack(alignment:.bottom,spacing:NativeChatSurfaceMetrics.composerOuterSpacing) {
+            options.padding(.bottom,NativeChatSurfaceMetrics.composerBaselineInset)
+            composerField
             if toolboxEnabled && NativeProMaxTools.command(in:text) != nil {
                 Button {
                     toolboxReview = .open(draft:text,room:draftRoom,ledger:session.draftLedger,
@@ -806,6 +829,7 @@ struct MaxConversation: View {
                 .disabled(!toolboxActive || draftStatus != .editing)
                 .accessibilityLabel("Предпросмотр команды ProMax Tools")
                 .accessibilityIdentifier("toolbox-preview")
+                .padding(.bottom,NativeChatSurfaceMetrics.composerBaselineInset)
             } else if hasText {
                 Button {
                     if sendUnconfirmed || planning || (protect && rows.isEmpty) {
@@ -817,6 +841,7 @@ struct MaxConversation: View {
                 .disabled(!canCompose || sending || recording.busy)
                 .accessibilityLabel(sending ? "Отправляется" : sendUnconfirmed ? "Отправка не подтверждена" : "Отправить в MAX")
                 .accessibilityIdentifier("composer-send")
+                .padding(.bottom,NativeChatSurfaceMetrics.composerBaselineInset)
             } else {
                 ComposerModeControl(
                     mode:recording.mode, enabled:canCompose && !sending && !sendUnconfirmed,
@@ -832,6 +857,7 @@ struct MaxConversation: View {
                     drag:{ x,y in recording.drag(x:x,y:y) },
                     release:{ recording.release() },
                     cancel:{ recording.cancel() })
+                    .padding(.bottom,NativeChatSurfaceMetrics.composerBaselineInset)
             }
         }.buttonStyle(.plain).padding(.horizontal,12).padding(.vertical,6)
     }

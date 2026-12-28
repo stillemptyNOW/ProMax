@@ -140,6 +140,8 @@ struct ConversationBubble: View {
     @EnvironmentObject var session: MaxSession
     @Environment(\.proMaxAppearance) private var appearance
     @Environment(\.proMaxThemePreset) private var themePreset
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.layoutDirection) private var layoutDirection
     let item: RemoteMessage
     let chat: Int
     let room: NativeDraftSendLedger.Room?
@@ -210,6 +212,10 @@ struct ConversationBubble: View {
         OutlineBubbleGrouping.messageDate(item.time)?.formatted(date:.omitted,time:.shortened) ?? ""
     }
     private var messageText: Text { Text(MessageFormat.render(value,overrideText == nil ? item.spans : [])) }
+    private var separateMetadata: Bool {
+        NativeChatSurfaceMetrics.separateMetadata(text:value,rightToLeft:layoutDirection == .rightToLeft,
+                                                   accessibility:dynamicTypeSize.isAccessibilitySize)
+    }
     @AppStorage(NativeLinkPreview.key) private var linkCards = NativeLinkPreview.defaultValue
     private var link: URL? { MessageFormat.link(value) }
     private var hasDemoMedia: Bool {
@@ -259,7 +265,9 @@ struct ConversationBubble: View {
                     if standaloneDemo { standaloneMedia }
                     else { outlineBubble }
                 }.frame(maxWidth:maxBubbleWidth,alignment:own ? .trailing : .leading)
-            } else { standardBubble }
+            } else {
+                standardBubble.frame(maxWidth:maxBubbleWidth,alignment:own ? .trailing : .leading)
+            }
         }
         .modifier(EditorTap(scope:room.map { NativeChatListConnectionScope(owner:$0.account,generation:$0.generation) },
                             enabled:own && item.editable && link == nil && overrideText == nil && !ScreenshotFixture.active,
@@ -372,21 +380,30 @@ struct ConversationBubble: View {
             demoMedia
             if !hasDemoMedia || showsDemoCaption { messageText }
             linkPreview
-            HStack(spacing:5) {
-                if update { ProgressView().controlSize(.small) }
-                if let reaction { Text(reaction) }
-                if overrideText != nil { Label("Локально",systemImage:"iphone") }
-                if let date = OutlineBubbleGrouping.messageDate(item.time) {
-                    Text(date,style:.time).opacity(own ? 1 : 0.7)
-                }
-                if let receipt {
-                    ReceiptCheckGlyph.text(receipt,color:.white)
-                        .accessibilityLabel(Text(receiptDescription))
-                }
-            }.font(.caption2)
+            standardFooter
         }.padding(12)
             .background(own ? themePreset.controlFill(fallback:.indigo) : Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:19))
             .foregroundStyle(own ? Color.white : Color.primary)
+    }
+
+    @ViewBuilder private var standardFooterContents: some View {
+        if update { ProgressView().controlSize(.small) }
+        if let reaction { Text(reaction) }
+        if overrideText != nil { Label("Локально",systemImage:"iphone") }
+        if let date = OutlineBubbleGrouping.messageDate(item.time) {
+            Text(date,style:.time).opacity(own ? 1 : 0.7)
+        }
+        if let receipt {
+            ReceiptCheckGlyph.text(receipt,color:.white)
+                .accessibilityLabel(Text(receiptDescription))
+        }
+    }
+
+    private var standardFooter: some View {
+        ViewThatFits(in:.horizontal) {
+            HStack(spacing:5) { standardFooterContents }
+            VStack(alignment:.trailing,spacing:2) { standardFooterContents }
+        }.font(.caption2)
     }
 
     private var outlineBubble: some View {
@@ -411,6 +428,13 @@ struct ConversationBubble: View {
                         messageText.fixedSize(horizontal:false,vertical:true)
                         linkPreview
                     }
+                    outlineFooter
+                }
+            } else if separateMetadata {
+                // Keep the receipt/date separate from bidi text and very
+                // large type without changing either server-derived status.
+                VStack(alignment:.trailing,spacing:3) {
+                    messageText.fixedSize(horizontal:false,vertical:true)
                     outlineFooter
                 }
             } else {
@@ -483,9 +507,23 @@ struct ConversationBubble: View {
         if overrideText != nil { Label("Локально",systemImage:"iphone") }
     }
 
+    @ViewBuilder private var separatedTimeContents: some View {
+        Text(timeString).font(.caption2).foregroundColor(Color(white:0.59))
+        if let receipt { ReceiptCheckGlyph.text(receipt,color:.white) }
+    }
+
     @ViewBuilder private var outlineTime: some View {
         if !timeString.isEmpty {
-            metadataText.accessibilityLabel(Text(metadataAccessibility))
+            if separateMetadata {
+                ViewThatFits(in:.horizontal) {
+                    HStack(spacing:3) { separatedTimeContents }
+                    VStack(alignment:.trailing,spacing:2) { separatedTimeContents }
+                }
+                .accessibilityElement(children:.ignore)
+                .accessibilityLabel(Text(metadataAccessibility))
+            } else {
+                metadataText.accessibilityLabel(Text(metadataAccessibility))
+            }
         }
     }
 
