@@ -250,7 +250,8 @@ struct NativeCallSurfaceState: Equatable {
             refresh()
             return
         }
-        updateVoiceEffect()
+        issue = nil
+        refresh()
     }
 
     func perform(_ action: NativeCallSurfaceAction) async {

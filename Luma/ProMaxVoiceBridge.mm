@@ -4,6 +4,10 @@
 #import <WebRTC/RTCAudioDeviceModule.h>
 #include "ProMaxCaptureEffect.h"
 
+@interface ProMaxCallVoiceProcessor ()
+@property(nonatomic, strong) RTCDefaultAudioProcessingModule *ownedModule;
+@end
+
 @implementation ProMaxCallVoiceProcessor {
   ProMaxCaptureEffect _capture;
 }
@@ -31,6 +35,9 @@
   RTCDefaultAudioProcessingModule *apm =
       [[RTCDefaultAudioProcessingModule alloc] initWithConfig:nil
          capturePostProcessingDelegate:processor renderPreProcessingDelegate:nil];
+  // The SDK delegate is weak. Keep both wrapper and processor alive for
+  // the media owner until the peer/factory close.
+  processor.ownedModule = apm;
   // Retain normal platform audio device + voice processing. Only the
   // factory-owned outgoing APM delegate is custom, never inbound render.
   return [[RTCPeerConnectionFactory alloc]
