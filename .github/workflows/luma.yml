@@ -1,14 +1,14 @@
 name: ProMax iPhone
 on:
   push:
-    branches: [main, native/luma, dot/cloud-integration-20261227]
+    branches: [main, native/luma, dot/cloud-integration-20261227, dot/ios-b15-github-intel26-fix1]
     paths: ['Luma/**', 'LumaTests/**', 'LumaPreviewTests/**', 'project.yml', '.github/workflows/luma.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   ios:
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     # Separate bounded screenshot and auxiliary UI gates must both have
     # time to finish and record their outcomes after compilation/unit tests.
     timeout-minutes: 80
