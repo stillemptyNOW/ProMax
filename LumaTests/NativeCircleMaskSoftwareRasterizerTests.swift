@@ -31,7 +31,12 @@ final class NativeCircleMaskSoftwareRasterizerTests:XCTestCase {
         let bytes=try NativeCircleMaskSoftwareRasterizer.render(.cover)
         assertOpaque(bytes)
         XCTAssertTrue(stride(from:0,to:bytes.count,by:4).allSatisfy {
-            bytes[$0]==28 && bytes[$0+1]==23 && bytes[$0+2]==22 && bytes[$0+3]==255
+            let i: Int = $0
+            let b: UInt8 = bytes[i]
+            let g: UInt8 = bytes[i + 1]
+            let r: UInt8 = bytes[i + 2]
+            let a: UInt8 = bytes[i + 3]
+            return b == 28 && g == 23 && r == 22 && a == 255
         })
         XCTAssertEqual(try NativeCircleMaskSoftwareRasterizer.render(.cover),bytes)
     }
@@ -45,10 +50,18 @@ final class NativeCircleMaskSoftwareRasterizerTests:XCTestCase {
         // different flat opaque canvas. Both retain an opaque neutral edge.
         for bytes in [closed,open] {
             XCTAssertTrue(stride(from:0,to:bytes.count,by:4).contains {
-                bytes[$0]==43 && bytes[$0+1]==110 && bytes[$0+2]==242
+                let i: Int = $0
+                let b: UInt8 = bytes[i]
+                let g: UInt8 = bytes[i + 1]
+                let r: UInt8 = bytes[i + 2]
+                return b == 43 && g == 110 && r == 242
             })
             XCTAssertTrue(stride(from:0,to:bytes.count,by:4).contains {
-                bytes[$0]==33 && bytes[$0+1]==59 && bytes[$0+2]==184
+                let i: Int = $0
+                let b: UInt8 = bytes[i]
+                let g: UInt8 = bytes[i + 1]
+                let r: UInt8 = bytes[i + 2]
+                return b == 33 && g == 59 && r == 184
             })
             XCTAssertEqual(Array(bytes.prefix(4)),[26,19,14,255])
             XCTAssertEqual(Array(bytes.suffix(4)),[26,19,14,255])
