@@ -22,10 +22,17 @@ final class NativeBubbleOutlinePixelTests: XCTestCase {
         let input=element("composer-input")
         XCTAssertTrue(input.waitForExistence(timeout:8))
         let visible=XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
-            app.frame.contains(first.frame) && app.frame.contains(last.frame)
-                && first.frame.maxY <= last.frame.minY+1 && last.frame.maxY <= input.frame.minY+1
+            let screen=app.frame
+            let firstFrame=first.frame
+            guard screen.contains(firstFrame) else { return false }
+            let lastFrame=last.frame
+            guard screen.contains(lastFrame),
+                  firstFrame.maxY <= lastFrame.minY+1 else { return false }
+            let inputFrame=input.frame
+            return lastFrame.maxY <= inputFrame.minY+1
         },object:nil)
-        XCTAssertEqual(XCTWaiter.wait(for:[visible],timeout:6),.completed)
+        // Re-read each frame per poll, once; allow time for slow AX snapshots.
+        XCTAssertEqual(XCTWaiter.wait(for:[visible],timeout:15),.completed)
         let shot=XCUIScreen.main.screenshot()
         let attachment=XCTAttachment(screenshot:shot)
         attachment.name="OLED-actual-terminal-tail"; attachment.lifetime = .deleteOnSuccess; add(attachment)

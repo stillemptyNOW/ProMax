@@ -530,6 +530,7 @@ struct NativeChatListContent<ExtraMenu:View>:View {
                     Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary).frame(width:44,height:44)
                 }
                     .accessibilityLabel("Очистить поиск")
+                    .accessibilityIdentifier("native-chat-search-clear")
             }
         }.padding(.horizontal,13).frame(minHeight:44)
             .background(appearance == .oled ? NativeListPalette.graphite : Color.primary.opacity(0.065),in:Capsule())

@@ -196,7 +196,7 @@ final class PreviewCaptureTests: XCTestCase {
         XCTAssertTrue(contact.isHittable)
     }
 
-    @MainActor private func revealCard(_ title:String,messageID:Int,cardID:String,on app:XCUIApplication) -> XCUIScreenshot? {
+    @MainActor private func revealCard(_ title:String,messageID:Int,cardID:String,on app:XCUIApplication,preferCentered:Bool = false) -> XCUIScreenshot? {
         let bubble = element("message-\(messageID)",on:app)
         let card = element(cardID,on:app)
         let scroll = app.scrollViews.matching(identifier:"conversation-scroll").firstMatch
@@ -257,7 +257,10 @@ final class PreviewCaptureTests: XCTestCase {
                     if let prior=candidate {
                         return distance < prior.distance ? screenshot:prior.image
                     }
-                    if distance < 34 || attempt == 7 { return screenshot }
+                    // Once the whole card has passed every real geometry, label and hit
+                    // check, do not introduce a composition-only gesture. Only the
+                    // consent/header underlay pixel witness requests closer framing.
+                    if !preferCentered || distance < 34 || attempt == 7 { return screenshot }
                     candidate=(image:screenshot,distance:distance)
                 } else if let candidate {
                     // Exactly one optional framing move, not a second
@@ -296,7 +299,7 @@ final class PreviewCaptureTests: XCTestCase {
         // every failed card still fails this XCTest and never gets a PNG.
         continueAfterFailure = true
         defer { continueAfterFailure = false }
-        if let screenshot=revealCard("Запрос E2EE",messageID:208,cardID:"rich-card-consent",on:app) {
+        if let screenshot=revealCard("Запрос E2EE",messageID:208,cardID:"rich-card-consent",on:app,preferCentered:true) {
             capture("10-RichChat-Consent",screenshot:screenshot)
             // The validated tail frame of this existing, overflowing media
             // transcript has real messages behind the native glass header.
@@ -349,9 +352,9 @@ final class PreviewCaptureTests: XCTestCase {
         let empty=element("native-chat-empty",on:app)
         wait(empty)
         XCTAssertFalse(archivedChat.exists,"Normal search must not reveal a locally archived chat")
-        let clear=app.buttons["Очистить поиск"]
-        wait(clear)
-        clear.tap()
+        let initialClear=app.buttons["native-chat-search-clear"]
+        wait(initialClear)
+        initialClear.tap()
         search.tap()
         search.typeText("5")
         let lookup = app.buttons["Найти пользователя MAX по ID 5"]
@@ -372,10 +375,30 @@ final class PreviewCaptureTests: XCTestCase {
         let close=app.buttons["Закрыть"].firstMatch
         wait(close)
         close.tap()
-        wait(search)
-        wait(clear)
+        let closedProfile=XCTNSPredicateExpectation(predicate:NSPredicate { object,_ in
+            guard let element=object as? XCUIElement else { return false }
+            return !element.exists
+        },object:warning)
+        XCTAssertEqual(XCTWaiter.wait(for:[closedProfile],timeout:20),.completed,
+                       "Archived lookup profile must dismiss before clearing search")
+        let returnedSearch=app.textFields["native-chat-search"]
+        wait(returnedSearch)
+        XCTAssertEqual(returnedSearch.value as? String,"5","Returned search must retain the actual ID")
+        let returnedClear=app.buttons["native-chat-search-clear"]
+        wait(returnedClear)
         XCTAssertFalse(element("native-chat-row-48",on:app).exists)
-        clear.tap()
+        returnedClear.tap()
+        let emptySearch=XCTNSPredicateExpectation(predicate:NSPredicate { object,_ in
+            guard let field=object as? XCUIElement,field.exists,
+                  let value=field.value as? String else { return false }
+            // UIKit may expose an empty text field through its actual placeholder.
+            // Do not accept any other value or an unavailable AX snapshot.
+            return value.isEmpty || (field.placeholderValue == "Поиск по чатам или ID" &&
+                                     value == "Поиск по чатам или ID")
+        },object:returnedSearch)
+        XCTAssertEqual(XCTWaiter.wait(for:[emptySearch],timeout:20),.completed,
+                       "One real clear-button tap must empty the search field")
+        XCTAssertFalse(returnedClear.exists,"Clear control must disappear when the query is empty")
         wait(archive)
         archive.tap()
         let title=element("native-chat-list-title",on:app)

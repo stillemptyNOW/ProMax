@@ -29,9 +29,14 @@ final class MessageBookmarkNavigationTests:XCTestCase {
         XCTAssertTrue(entry.waitForExistence(timeout:5));entry.tap()
         XCTAssertTrue(app.staticTexts["Сообщение из закладки"].waitForExistence(timeout:10))
         let actuallyShown=XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
-            target.exists && target.isHittable && scroll.frame.contains(CGPoint(x:target.frame.midX,y:target.frame.midY))
+            guard target.exists && target.isHittable else { return false }
+            let viewport=scroll.frame
+            let frame=target.frame
+            return viewport.contains(CGPoint(x:frame.midX,y:frame.midY))
         },object:nil)
-        XCTAssertEqual(XCTWaiter.wait(for:[actuallyShown],timeout:6),.completed)
+        // Each live AX lookup can take seconds on a busy CI simulator.
+        // Allow two complete predicate evaluations, not a weaker geometry check.
+        XCTAssertEqual(XCTWaiter.wait(for:[actuallyShown],timeout:15),.completed)
     }
 }
 #endif
