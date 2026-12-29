@@ -1,27 +1,29 @@
 name: ProMax iPhone
 on:
   push:
-    branches: [main, native/luma, dot/cloud-integration-20261227]
+    branches: [main, native/luma, dot/cloud-integration-20261227, dot/ios-b15-github-intel26-isolated]
     paths: ['Luma/**', 'LumaTests/**', 'LumaPreviewTests/**', 'project.yml', '.github/workflows/luma.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   ios:
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     # Separate bounded screenshot and auxiliary UI gates must both have
     # time to finish and record their outcomes after compilation/unit tests.
-    timeout-minutes: 80
+    timeout-minutes: 220
     steps:
       - uses: actions/checkout@v5
       - name: Prepare Xcode
         run: |
           set -euo pipefail
-          xcode=$(ls -d /Applications/Xcode_26*.app | grep -viE 'beta|_rc|release_candidate' | sort -V | tail -1)
+          xcode=/Applications/Xcode_26.2.app
+          test -d "$xcode/Contents/Developer"
           sudo xcode-select -s "$xcode/Contents/Developer"
           xcodebuild -version | tee version.txt
-          grep -Eq '^Xcode 26([.]|$)' version.txt
-          xcrun --sdk iphoneos --show-sdk-version | grep -E '^26[.]'
+          grep -Fxq 'Xcode 26.2' version.txt
+          grep -Fxq 'Build version 17C52' version.txt
+          xcrun --sdk iphoneos --show-sdk-version | grep -Fx '26.2'
           curl -fsSL --retry 3 https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o generator.zip
           echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  generator.zip" | shasum -a 256 -c -
           unzip -q generator.zip
@@ -43,7 +45,7 @@ jobs:
           unit_root="UnitTest-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           mkdir "$unit_root"
           printf '%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$unit_root/context"
-          id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for key,v in reversed(list(json.load(sys.stdin)["devices"].items())) if "iOS-26-" in key for d in v if d["name"].startswith("iPhone")))')
+          id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for d in json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-26-2"] if d["name"] == "iPhone 17 Pro Max" and d.get("isAvailable") is True))')
           echo "PHONE=$id" >> "$GITHUB_ENV"
           # The two real Apple adapter tests previously started together and
           # neither completed. Serialize the simulator unit run to avoid
@@ -144,13 +146,13 @@ jobs:
           echo "preparing" > "$capture_root/attempt"
           # A failed unit step may not have selected a simulator. Select a
           # fresh available iOS 26 target for this preview-only route.
-          id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for key,v in reversed(list(json.load(sys.stdin)["devices"].items())) if "iOS-26-" in key for d in v if d["name"].startswith("iPhone")))')
+          id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for d in json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-26-2"] if d["name"] == "iPhone 17 Pro Max" and d.get("isAvailable") is True))')
           echo "PHONE=$id" >> "$GITHUB_ENV"
       - name: Capture interface on iOS Simulator (synthetic fixtures)
         id: capture_interface
         if: ${{ !cancelled() && steps.capture_context.outcome == 'success' }}
         continue-on-error: true
-        timeout-minutes: 35
+        timeout-minutes: 75
         run: |
           set -euo pipefail
           # Keep the attempt marker on disk because an interrupted capture
@@ -160,7 +162,8 @@ jobs:
           echo "attempts=0" >> "$GITHUB_OUTPUT"
           echo "ax_retry=false" >> "$GITHUB_OUTPUT"
           prepare_simulator() {
-            xcrun simctl boot "$PHONE" || true
+            xcrun simctl shutdown "$PHONE" || true
+            xcrun simctl boot "$PHONE"
             xcrun simctl bootstatus "$PHONE" -b
             xcrun simctl ui "$PHONE" appearance dark
             xcrun simctl status_bar "$PHONE" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
@@ -174,41 +177,142 @@ jobs:
           }
           capture() {
             local bundle="$1" log="$2" action="$3"
-            xcodebuild -project ProMax.xcodeproj -scheme ProMax -configuration Debug -destination "platform=iOS Simulator,id=$PHONE" -derivedDataPath build -parallel-testing-enabled NO -only-testing:ProMaxPreviewTests/PreviewCaptureTests -resultBundlePath "$bundle" "$action" 2>&1 | tee "$log"
+            shift 3
+            [[ ! -e "$bundle" && ! -L "$bundle" && ! -e "$log" && ! -L "$log" ]] || return 1
+            xcodebuild -project ProMax.xcodeproj -scheme ProMax -configuration Debug -destination "platform=iOS Simulator,id=$PHONE" -derivedDataPath build -parallel-testing-enabled NO "$@" -resultBundlePath "$bundle" "$action" 2>&1 | tee "$log"
           }
-          prepare_simulator
-          echo "first" > "$capture_root/attempt"
-          echo "attempts=1" >> "$GITHUB_OUTPUT"
-          echo "result_bundle=$capture_root/PreviewResults.xcresult" >> "$GITHUB_OUTPUT"
-          if capture "$capture_root/PreviewResults.xcresult" "$capture_root/PreviewCapture.log" test; then
-            exit 0
-          else
-            first_status=$?
-          fi
-          # Retry at most once, only for the observed XCUI runner
-          # initialization failure, before any UI test case has started.
-          # An actual failing UI test or compilation error is not retried.
-          if [ "$first_status" -eq 65 ] &&
-             grep -Fq 'XCTDaemonErrorDomain Code=18 "Timed out waiting for AX loaded notification"' "$capture_root/PreviewCapture.log" &&
-             ! grep -Eq 'Test Case .+ (started|passed|failed)|Assertion Failure:' "$capture_root/PreviewCapture.log"; then
-            echo "::warning::XCUI Accessibility initialization timed out; restarting the CI simulator for one retry."
-            echo "ax_retry=true" >> "$GITHUB_OUTPUT"
-            # Once retry is chosen, never fall back to the first AX-failed
-            # bundle, even if reboot/retry itself is interrupted.
-            echo "retry-pending" > "$capture_root/attempt"
-            xcrun simctl shutdown "$PHONE" || true
+          valid_bundle() {
+            [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/Info.plist" ] && [ ! -L "$1/Info.plist" ] &&
+              [ "$1/Info.plist" -nt "$capture_root/context" ]
+          }
+          # #63: Settings hung before the badge-specific assertions; the next
+          # profile case failed terminating that same app. Isolate both from
+          # the long general suite and from each other; no actual test retries.
+          xcrun xcresulttool merge --help
+          scope=ProMaxPreviewTests/PreviewCaptureTests
+          failed=0
+          missing=0
+          retried=0
+          selected_bundles=()
+          selected_logs=()
+          for shard in general badge profile; do
+            case "$shard" in
+              general)
+                action=test
+                selection=(
+                  "-only-testing:$scope/testCallHistory"
+                  "-only-testing:$scope/testChatListAndConversation"
+                  "-only-testing:$scope/testComposerKeyboardKeepsControlsVisible"
+                  "-only-testing:$scope/testContacts"
+                  "-only-testing:$scope/testIncomingCall"
+                  "-only-testing:$scope/testLocalArchiveAndRestore"
+                  "-only-testing:$scope/testLogin"
+                  "-only-testing:$scope/testNativeCallActiveSurface"
+                  "-only-testing:$scope/testNativeCallIncomingSurface"
+                  "-only-testing:$scope/testNativeCallOutgoingSurface"
+                  "-only-testing:$scope/testOfflineAndError"
+                  "-only-testing:$scope/testRichMediaConversation"
+                  "-only-testing:$scope/testSettingsAndLocalProfile"
+                ) ;;
+              badge)
+                action=test-without-building
+                selection=("-only-testing:$scope/testProMaxBadgeConsentAndRevocation") ;;
+              profile)
+                action=test-without-building
+                selection=("-only-testing:$scope/testRichContactProfile") ;;
+            esac
             prepare_simulator
-            echo "retry" > "$capture_root/attempt"
-            echo "attempts=2" >> "$GITHUB_OUTPUT"
-            echo "result_bundle=$capture_root/PreviewRetryResults.xcresult" >> "$GITHUB_OUTPUT"
-            if capture "$capture_root/PreviewRetryResults.xcresult" "$capture_root/PreviewRetry.log" test-without-building; then
-              exit 0
+            bundle="$capture_root/$shard.xcresult"
+            log="$capture_root/$shard.log"
+            if capture "$bundle" "$log" "$action" "${selection[@]}"; then
+              status=0
             else
-              retry_status=$?
-              exit "$retry_status"
+              status=$?
             fi
+            if [ -f "$log" ]; then cat "$log" >> "$capture_root/PreviewCapture.log"; fi
+            # Keep the original single, pre-test AX initialization retry for
+            # the entire suite. Never retry a shard that began any test case.
+            if [ "$retried" -eq 0 ] && [ "$status" -eq 65 ] &&
+               grep -Fq 'XCTDaemonErrorDomain Code=18 "Timed out waiting for AX loaded notification"' "$log" &&
+               ! grep -Eq 'Test Case .+ (started|passed|failed|skipped)|Assertion Failure:' "$log"; then
+              echo "::warning::XCUI Accessibility initialization timed out before any $shard test; restarting once."
+              retried=1
+              echo "retry-pending" > "$capture_root/attempt"
+              echo "ax_retry=true" >> "$GITHUB_OUTPUT"
+              prepare_simulator
+              bundle="$capture_root/$shard-retry.xcresult"
+              log="$capture_root/$shard-retry.log"
+              if capture "$bundle" "$log" test-without-building "${selection[@]}"; then
+                status=0
+              else
+                status=$?
+              fi
+              if [ -f "$log" ]; then cat "$log" >> "$capture_root/PreviewRetry.log"; fi
+            fi
+            if [ "$status" -ne 0 ]; then failed=1; fi
+            if valid_bundle "$bundle" && [ -f "$log" ] && [ ! -L "$log" ] && [ "$log" -nt "$capture_root/context" ]; then
+              selected_bundles+=("$bundle")
+              selected_logs+=("$log")
+            else
+              echo "::error::Missing or stale result bundle or log for visual shard $shard"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then exit 1; fi
+          # Merge only the three selected fresh bundles. Do not select any
+          # merged bundle until the tool actually produces it successfully.
+          if [ "$retried" -eq 1 ]; then
+            merged="$capture_root/PreviewRetryResults.xcresult"
+            marker=retry
+            attempts=2
+          else
+            merged="$capture_root/PreviewResults.xcresult"
+            marker=first
+            attempts=1
           fi
-          exit "$first_status"
+          [[ ! -e "$merged" && ! -L "$merged" ]]
+          xcrun xcresulttool merge "${selected_bundles[@]}" --output-path "$merged" 2>&1 | tee -a "$capture_root/PreviewCapture.log"
+          valid_bundle "$merged"
+          echo "$marker" > "$capture_root/attempt"
+          echo "attempts=$attempts" >> "$GITHUB_OUTPUT"
+          echo "result_bundle=$merged" >> "$GITHUB_OUTPUT"
+          xcrun xcresulttool get test-results summary --path "$merged" > "$capture_root/merged-summary.json"
+          # The selectors must form an exact partition, and Xcode must
+          # report exactly one start and pass for every expected method.
+          # Cross-check the merged result independently; no missing, skipped
+          # or duplicated test can be accepted by an exit-0 alone.
+          if ! python3 - "$capture_root/merged-summary.json" "${selected_logs[@]}" <<'PY'
+          import json, re, sys
+          from collections import Counter
+          from pathlib import Path
+          general = {
+              "testCallHistory", "testChatListAndConversation",
+              "testComposerKeyboardKeepsControlsVisible", "testContacts",
+              "testIncomingCall", "testLocalArchiveAndRestore", "testLogin",
+              "testNativeCallActiveSurface", "testNativeCallIncomingSurface",
+              "testNativeCallOutgoingSurface", "testOfflineAndError",
+              "testRichMediaConversation", "testSettingsAndLocalProfile",
+          }
+          groups = (general, {"testProMaxBadgeConsentAndRevocation"}, {"testRichContactProfile"})
+          if len(sys.argv) != 5:
+              raise SystemExit("Expected three selected visual logs")
+          pattern = re.compile(r"^\s*Test Case '-\[([^ ]+) ([^\]]+)\]' (started|passed|failed|skipped)\b", re.M)
+          for path, group in zip(sys.argv[2:], groups):
+              expected = Counter(("ProMaxPreviewTests.PreviewCaptureTests", test, state)
+                                 for test in group for state in ("started", "passed"))
+              actual = Counter(pattern.findall(Path(path).read_text(errors="replace")))
+              if actual != expected:
+                  raise SystemExit(f"Visual shard test identity/count/result mismatch: {path}\nexpected {expected}\nactual {actual}")
+          summary = json.loads(Path(sys.argv[1]).read_text())
+          required = {"totalTestCount": 15, "passedTests": 15, "failedTests": 0, "skippedTests": 0}
+          if any(type(summary.get(k)) is not int or summary[k] != v for k, v in required.items()):
+              raise SystemExit(f"Merged visual test outcome mismatch: {summary!r}")
+          print("Verified 15/15 exact visual test methods in three fresh shards and merged xcresult")
+          PY
+          then
+            failed=1
+          fi
+          exit "$failed"
       - name: Export and verify interface screenshots
         id: export_interface
         if: ${{ !cancelled() && steps.capture_context.outcome == 'success' && (steps.capture_interface.outcome == 'success' || steps.capture_interface.outcome == 'failure' || steps.capture_interface.outcome == 'cancelled') }}
@@ -441,14 +545,15 @@ jobs:
       - name: Test remaining native UI regressions
         id: auxiliary_ui
         if: ${{ !cancelled() && steps.capture_context.outcome == 'success' }}
-        timeout-minutes: 18
+        timeout-minutes: 90
         run: |
           set -euo pipefail
           [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
           aux_root="AuxiliaryUI-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           mkdir "$aux_root"
           printf '%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$aux_root/context"
-          xcrun simctl boot "$PHONE" || true
+          xcrun simctl shutdown "$PHONE" || true
+          xcrun simctl boot "$PHONE"
           xcrun simctl bootstatus "$PHONE" -b
           xcrun simctl ui "$PHONE" appearance dark
           # The target includes all current and future UI test classes; only
@@ -517,3 +622,4 @@ jobs:
         with:
           name: ProMax-iOS
           path: ProMax-ios-unsigned.ipa
+
