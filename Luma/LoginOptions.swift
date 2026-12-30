@@ -351,10 +351,22 @@ struct LoginDevice: Codable, Equatable, Identifiable {
 enum LoginCodeFailure: String, Error {
     case unavailable = "MAX отключил вход по телефону для этого подключения. Запрос кода не отправлен."
     case malformed = "Не удалось проверить доступность входа по телефону. Запрос кода не отправлен."
-    case denied = "MAX отклонил запрос кода. Причина не распознана."
+    case denied = "MAX вернул ошибку при запросе кода (A17-E). Причина не распознана."
+    case notFound = "MAX ответил «не найдено» на запрос кода (A17-N)."
+    case inconsistent = "Не удалось подтвердить запрос кода: ответ MAX неоднозначен (A17-R). Перед новой попыткой проверьте сообщения MAX и SMS."
     case limited = "MAX сообщил о слишком частых запросах. Подождите перед следующей попыткой."
     case invalidPhone = "MAX сообщил, что номер указан неверно. Проверьте страну и номер."
     case verification = "MAX требует дополнительную проверку. Откройте официальный клиент MAX."
+
+    // A success-shaped reply with an error member is not a successful challenge.
+    // Only keep a known refusal when it does not conflict with a challenge.
+    static func unexpectedAcknowledgement(_ fields: Fields) -> Self {
+        guard fields["token"] == nil || fields["token"] is NSNull,
+              let error = fields["error"] as? String,
+              !error.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .inconsistent }
+        let known = refusal(fields)
+        return known == .denied ? .inconsistent : known
+    }
 
     // Match only recognizable descriptions. Never persist or display arbitrary
     // server text, which can contain a phone number, challenge or link.

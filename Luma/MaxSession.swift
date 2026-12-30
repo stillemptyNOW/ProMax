@@ -608,7 +608,7 @@ enum SessionKey {
                 beforeTransmit: { self.logoutEpoch == epoch && self.generation == connection &&
                                   self.stage == .code && self.account == 0 && !Task.isCancelled })
             guard epoch == logoutEpoch, connection == generation else { return }
-            guard Self.authReplySucceeded(result) else { throw LoginCodeFailure.refusal(result) }
+            guard Self.authReplySucceeded(result) else { throw LoginCodeFailure.unexpectedAcknowledgement(result) }
             guard let token = result["token"] as? String,
                   !token.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { throw WireError.malformed }
             challenge = token
@@ -616,6 +616,11 @@ enum SessionKey {
         } catch {
             guard epoch == logoutEpoch, connection == generation else { return }
             if let refusal = error as? LoginCodeFailure {
+                if refusal == .inconsistent {
+                    // Neither the old nor a replacement challenge is proven current.
+                    close()
+                    stage = .initial
+                }
                 issue = refusal.rawValue
             } else {
                 // A missing/invalid ACK does not prove which challenge is active.
@@ -695,7 +700,7 @@ enum SessionKey {
                 })
                 guard epoch == logoutEpoch else { return }
                 guard connection == generation else { throw WireError.disconnected }
-                guard Self.authReplySucceeded(result) else { throw LoginCodeFailure.refusal(result) }
+                guard Self.authReplySucceeded(result) else { throw LoginCodeFailure.unexpectedAcknowledgement(result) }
                 guard let token = result["token"] as? String, !token.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { throw WireError.malformed }
                 challenge = token
                 codeRetry = ("+" + phone, codeClock.advanced(by:.seconds(30)))
@@ -832,9 +837,15 @@ enum SessionKey {
 
     // The receive loop already matched socket and sequence.
     static func codeRefusal(_ frame: MaxFrame, pendingOpcode: Int, admitted: Bool) -> LoginCodeFailure? {
-        guard admitted, pendingOpcode == 17, frame.opcode == 17,
-              frame.cmd == 2 || frame.cmd == 3 || (frame.cmd == 1 && !authReplySucceeded(frame.fields)) else { return nil }
-        return .refusal(frame.fields)
+        guard admitted, pendingOpcode == 17, frame.opcode == 17 else { return nil }
+        switch frame.cmd {
+        case 2:
+            let reason = LoginCodeFailure.refusal(frame.fields)
+            return reason == .denied ? .notFound : reason
+        case 3: return .refusal(frame.fields)
+        case 1 where !authReplySucceeded(frame.fields): return .unexpectedAcknowledgement(frame.fields)
+        default: return nil
+        }
     }
 
     private func login(_ token: String) async throws {

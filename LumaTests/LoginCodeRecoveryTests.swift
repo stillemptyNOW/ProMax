@@ -139,9 +139,54 @@ import XCTest
         XCTAssertNil(session.secondsUntilCodeResend)
     }
 
+    func testConflictingResendReplyRetiresOldChallengeInsteadOfCheckingIt() async {
+        let session = MaxSession()
+        var now = ContinuousClock().now
+        var ops: [Int] = []
+        session.fixtureCodeClock = { now }
+        session.fixture = { op, body in
+            ops.append(op)
+            if body?["type"] as? String == "RESEND" {
+                return ["token":"private-new","error":false,"message":"private response"]
+            }
+            return ["token":"private-old"]
+        }
+        await session.authenticate(phone)
+        XCTAssertEqual(session.stage,.code)
+        now = now.advanced(by:.seconds(31))
+        await session.resendLoginCode()
+        XCTAssertEqual(session.stage,.initial)
+        XCTAssertEqual(session.issue,LoginCodeFailure.inconsistent.rawValue)
+        XCTAssertNil(session.secondsUntilCodeResend)
+        XCTAssertEqual(session.account,0)
+        await session.resendLoginCode()
+        await session.authenticate("123456") // cannot verify a stale challenge
+        XCTAssertEqual(ops,[17,17])
+    }
+
+    func testCodeReplyClassificationIsCorrelatedAndNeverExposesPayload() throws {
+        let cases: [(Int, Fields, LoginCodeFailure?)] = [
+            (1,["error":false,"token":"private"],.inconsistent),
+            (1,["error":"e","token":"private","title":"Слишком много попыток"],.inconsistent),
+            (1,["error":"e","title":"Слишком много попыток. private"],.limited),
+            (1,["token":"private"],nil),
+            (2,["error":"private"],.notFound),
+            (2,["title":"Слишком много попыток. private"],.limited),
+            (3,["title":"private"],.denied)
+        ]
+        for (command,payload,expected) in cases {
+            let frame = try MaxFrame.parse(MaxFrame.pack(17,7,payload,cmd:command))
+            let result = MaxSession.codeRefusal(frame,pendingOpcode:17,admitted:true)
+            XCTAssertEqual(result,expected)
+            XCTAssertFalse(result?.rawValue.contains("private") == true)
+            XCTAssertNil(MaxSession.codeRefusal(frame,pendingOpcode:17,admitted:false))
+            XCTAssertNil(MaxSession.codeRefusal(frame,pendingOpcode:18,admitted:true))
+        }
+    }
+
     func testCmdNotFoundIsARefusalNotAnUncertainDelivery() async throws {
         let frame = try MaxFrame.parse(MaxFrame.pack(17,7,["token":"not-a-success"],cmd:2))
-        XCTAssertEqual(MaxSession.codeRefusal(frame,pendingOpcode:17,admitted:true), .denied)
+        XCTAssertEqual(MaxSession.codeRefusal(frame,pendingOpcode:17,admitted:true), .notFound)
         XCTAssertNil(MaxSession.codeRefusal(frame,pendingOpcode:17,admitted:false))
     }
 }

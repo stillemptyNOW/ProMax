@@ -1,7 +1,7 @@
 name: ProMax iPhone
 on:
   push:
-    branches: [main, native/luma, dot/cloud-integration-20261227, dot/ios-b15-github-intel26-phone-input]
+    branches: [main, native/luma, dot/cloud-integration-20261227, dot/ios-b15-github-intel26-phone-input, dot/ios-auth-diagnostic-20261230]
     paths: ['Luma/**', 'LumaTests/**', 'LumaPreviewTests/**', 'project.yml', '.github/workflows/luma.yml']
   workflow_dispatch:
 permissions:
@@ -620,6 +620,6 @@ jobs:
         uses: actions/upload-artifact@v4
         if: ${{ success() && !cancelled() && steps.record_gates.outcome == 'success' && steps.release_compile.outcome == 'success' && steps.unit_test.outcome == 'success' && steps.capture_interface.outcome == 'success' && steps.export_interface.outcome == 'success' && steps.auxiliary_ui.outcome == 'success' }}
         with:
-          name: ProMax-iOS
+          name: ProMax-iOS-Auth-Diagnostic
           path: ProMax-ios-unsigned.ipa
 

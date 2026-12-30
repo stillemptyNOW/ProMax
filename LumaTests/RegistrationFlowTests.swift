@@ -62,7 +62,7 @@ import XCTest
         XCTAssertNil(MaxSession.codeRefusal(refused,pendingOpcode:18,admitted:true))
         XCTAssertNil(MaxSession.codeRefusal(try packet(3,18,fields),pendingOpcode:17,admitted:true))
         XCTAssertNil(MaxSession.codeRefusal(try packet(1,17,fields),pendingOpcode:17,admitted:true))
-        XCTAssertEqual(MaxSession.codeRefusal(try packet(1,17,["error":false]),pendingOpcode:17,admitted:true),.denied)
+        XCTAssertEqual(MaxSession.codeRefusal(try packet(1,17,["error":false]),pendingOpcode:17,admitted:true),.inconsistent)
     }
 
     func testPhoneFlagBlocksOnlyCurrentAttempt() async throws {
@@ -86,10 +86,11 @@ import XCTest
 
     func testRefusalAndUnconfirmedRequestNeverRetryOrExposePayload() async {
         let cases: [(Fields?,LoginCodeFailure?)] = [
-            (["error":"test","localizedMessage":"Слишком много попыток. secret","token":"fake"],.limited),
+            (["error":"test","localizedMessage":"Слишком много попыток. secret","token":"fake"],.inconsistent),
+            (["error":"test","localizedMessage":"Слишком много попыток. secret"],.limited),
             (["error":"test","localizedMessage":"Key: secret","title":"Неверный номер телефона +70000000000"],.invalidPhone),
             (["error":"test","message":"CAPTCHA required secret"],.verification),
-            (["error":"secret","message":"https://example.invalid/secret"],.denied),
+            (["error":"secret","message":"https://example.invalid/secret"],.inconsistent),
             (["token":"  "],nil),
             (nil,nil)
         ]
