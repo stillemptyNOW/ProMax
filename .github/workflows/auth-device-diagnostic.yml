@@ -1,0 +1,96 @@
+name: ProMax iPhone - diagnostic only (unsigned, not a release)
+on:
+  push:
+    branches: ['dot/ipa-diagnostic-20261230-a17']
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: macos-26-intel
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the exact diagnostic source and unchanged release gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = '0582f5b87d44afe511e3406384ee70b52fe27b5b'
+          test "$(git rev-parse HEAD^:)" = '4579af5a11da761a7eb62631ebb3098e0819fcc0'
+          test "$(git diff --name-status --no-renames HEAD^ HEAD)" = "$(printf 'A\t%s' '.github/workflows/auth-device-diagnostic.yml')"
+      - name: Prepare Xcode
+        run: |
+          set -euo pipefail
+          xcode=/Applications/Xcode_26.2.app
+          test -d "$xcode/Contents/Developer"
+          sudo xcode-select -s "$xcode/Contents/Developer"
+          xcodebuild -version | tee version.txt
+          grep -Fxq 'Xcode 26.2' version.txt
+          grep -Fxq 'Build version 17C52' version.txt
+          xcrun --sdk iphoneos --show-sdk-version | grep -Fx '26.2'
+          curl -fsSL --retry 3 https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o generator.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  generator.zip" | shasum -a 256 -c -
+          unzip -q generator.zip
+          ./xcodegen/bin/xcodegen generate
+      - name: Compile
+        id: release_compile
+        run: |
+          set -euo pipefail
+          xcodebuild -project ProMax.xcodeproj -scheme ProMax -configuration Release -destination generic/platform=iOS -derivedDataPath build CODE_SIGNING_ALLOWED=NO build | tee log | grep -E 'error:|warning:|BUILD '
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/ProMax.app Payload/
+          zip -qr ProMax-ios-unsigned.ipa Payload
+          unzip -tq ProMax-ios-unsigned.ipa
+      - name: Test
+        id: unit_test
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          unit_root="UnitTest-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir "$unit_root"
+          printf '%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$unit_root/context"
+          id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for d in json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-26-2"] if d["name"] == "iPhone 17 Pro Max" and d.get("isAvailable") is True))')
+          echo "PHONE=$id" >> "$GITHUB_ENV"
+          # The two real Apple adapter tests previously started together and
+          # neither completed. Serialize the simulator unit run to avoid
+          # competing test workers; keep every assertion and the exit code.
+          # Preserve the full report (the old grep hid the failing reason).
+          xcodebuild -project ProMax.xcodeproj -scheme ProMax -destination "platform=iOS Simulator,id=$id" -derivedDataPath build -parallel-testing-enabled NO -only-testing:ProMaxTests -resultBundlePath "$unit_root/Tests.xcresult" test 2>&1 | tee "$unit_root/xcodebuild.log"
+      - name: Verify native test count and package identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          summary="UnitTest-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/unit-summary.json"
+          xcrun xcresulttool get test-results summary --path "UnitTest-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/Tests.xcresult" > "$summary"
+          mkdir diagnostic-artifact
+          mv ProMax-ios-unsigned.ipa diagnostic-artifact/ProMax-auth-A17-diagnostic-unsigned.ipa
+          python3 - "$summary" <<'PY'
+          import hashlib, json, os, plistlib, subprocess, sys, zipfile
+          from pathlib import Path
+          summary=json.loads(Path(sys.argv[1]).read_text())
+          if not (summary.get('result')=='Passed' and summary.get('passedTests')==528 and summary.get('failedTests')==0 and summary.get('skippedTests')==0):
+              raise SystemExit('Expected 528 passing native unit tests; observed: '+str({k:summary.get(k) for k in ('result','passedTests','failedTests','skippedTests')}))
+          dst=Path('diagnostic-artifact')
+          ipa=dst/'ProMax-auth-A17-diagnostic-unsigned.ipa'
+          with zipfile.ZipFile(ipa) as z:
+              if z.testzip() is not None: raise SystemExit('Invalid IPA ZIP')
+              meta=plistlib.loads(z.read('Payload/ProMax.app/Info.plist'))
+              if (meta.get('CFBundleIdentifier'),meta.get('CFBundleShortVersionString'),str(meta.get('CFBundleVersion')),meta.get('CFBundleSupportedPlatforms'))!=('io.github.stillemptynow.promax','0.1.0','15',['iPhoneOS']):
+                  raise SystemExit('Unexpected bundle identity or platform')
+              if z.getinfo('Payload/ProMax.app/'+meta['CFBundleExecutable']).file_size<=0: raise SystemExit('Missing app binary')
+          digest=hashlib.sha256(ipa.read_bytes()).hexdigest()
+          manifest={'diagnostic_only':True,'public_release':False,'release_gates_passed':False,'source_parent':'0582f5b87d44afe511e3406384ee70b52fe27b5b','source_commit':os.environ['GITHUB_SHA'],'tree':subprocess.check_output(['git','rev-parse','HEAD:'],text=True).strip(),'run_id':os.environ['GITHUB_RUN_ID'],'run_attempt':os.environ['GITHUB_RUN_ATTEMPT'],'device_compile':'passed','native_unit_tests':{k:summary[k] for k in ('result','passedTests','failedTests','skippedTests')},'full_ui_suite_this_run':'not run','full_ui_suite_at_source':{'run_url':'https://github.com/stillemptyNOW/ProMax/actions/runs/52698527612','status':'failed','failed_scenarios':['Contacts screenshot','IncomingCall screenshot','BetaLoginFlowUITests refusal label']},'signed_for_device':False,'live_sms_or_login_verified':False,'filename':ipa.name,'sha256':digest,'bundle_id':meta['CFBundleIdentifier'],'version':meta['CFBundleShortVersionString'],'build':meta['CFBundleVersion'],'minimum_os':meta.get('MinimumOSVersion')}
+          (dst/'diagnostic.json').write_text(json.dumps(manifest,indent=2)+'\n')
+          (dst/'SHA256.txt').write_text(digest+'  '+ipa.name+'\n')
+          print('Device diagnostic package SHA256:',digest)
+          PY
+      - name: Upload diagnostic only - not a verified release
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProMax-auth-A17-diagnostic-only-unsigned
+          path: diagnostic-artifact/
+          retention-days: 7
+          if-no-files-found: error
